@@ -158,25 +158,30 @@ class ChatViewModel @Inject constructor(
             // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
             // older pages are prepended on demand via loadOlderMessages().
             viewModelScope.launch {
-                combine(
-                    olderPages,
-                    chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
-                ) { older, latest ->
-                    (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
-                }
-                    .collect { messages ->
-                        Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                messages = messages
-                            )
-                        }
-                        // This chat screen is actively observing the table, so
-                        // anything arriving now is being seen — keep the badge
-                        // cleared live instead of accumulating until re-entry.
-                        chatRepo.markChatAsRead(peerId)
+                try {
+                    combine(
+                        olderPages,
+                        chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
+                    ) { older, latest ->
+                        (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
                     }
+                        .collect { messages ->
+                            Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    messages = messages
+                                )
+                            }
+                            // This chat screen is actively observing the table, so
+                            // anything arriving now is being seen — keep the badge
+                            // cleared live instead of accumulating until re-entry.
+                            chatRepo.markChatAsRead(peerId)
+                        }
+                } catch (e: Exception) {
+                    Logger.e("ChatViewModel -> Failed to observe messages for peer $peerId", e)
+                    _uiState.update { it.copy(isLoading = false, sendError = context.getString(R.string.error_unknown)) }
+                }
             }
 
             // Batched album attachments: one IN query per change of the visible groupIds
