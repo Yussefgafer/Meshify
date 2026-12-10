@@ -3,6 +3,7 @@ package com.p2p.meshify.feature.settings
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
+import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.coEvery
@@ -45,8 +46,9 @@ import org.junit.Test
  *     success count via onComplete.
  *   - `clearMockData` deletes every known mock peer's messages + chat rows and
  *     reports completion.
- *   - `clearAllData` reads attachments + all chats, then deletes them, and still
- *     invokes onComplete even when the DAO throws (error path).
+ *   - `clearAllData` wipes all messages + attachments + the pending queue +
+ *     every chat row, and still invokes onComplete even when a DAO throws
+ *     (error path).
  *
  * Limitations:
  *   - The exact count of per-peer messages and the deterministic peer list are
@@ -65,6 +67,7 @@ class DeveloperViewModelTest {
 
     private lateinit var chatDao: ChatDao
     private lateinit var messageDao: MessageDao
+    private lateinit var pendingMessageDao: PendingMessageDao
     private lateinit var vm: DeveloperViewModel
     private var currentVm: DeveloperViewModel? = null
 
@@ -86,6 +89,7 @@ class DeveloperViewModelTest {
     fun setUp() {
         chatDao = mockk(relaxed = true)
         messageDao = mockk(relaxed = true)
+        pendingMessageDao = mockk(relaxed = true)
 
         every { chatDao.getAllChats() } returns allChatsFlow
         coEvery { messageDao.getAllAttachments() } returns emptyList()
@@ -95,7 +99,9 @@ class DeveloperViewModelTest {
         coEvery { chatDao.insertChat(any()) } returns Unit
         coEvery { messageDao.insertMessage(any()) } returns Unit
 
-        vm = DeveloperViewModel(chatDao, messageDao).also { currentVm = it }
+        coEvery { pendingMessageDao.deleteAll() } returns Unit
+
+        vm = DeveloperViewModel(chatDao, messageDao, pendingMessageDao).also { currentVm = it }
     }
 
     // ===== insertMockConversations =====
@@ -132,16 +138,22 @@ class DeveloperViewModelTest {
     // ===== clearAllData =====
 
     @Test
-    fun `clearAllData — reads attachments and chats then deletes them, reports via onComplete`() = runTest {
+    fun `clearAllData — deletes all messages attachments pending queue and chats, reports via onComplete`() = runTest {
+        allChatsFlow.value = listOf(
+            ChatEntity(peerId = "peer-a", peerName = "A", lastMessage = null, lastTimestamp = 1L)
+        )
         val deferred = CompletableDeferred<Unit>()
         vm.clearAllData { deferred.complete(Unit) }
         runCurrent()
         deferred.await()
 
-        coVerify(exactly = 1) { messageDao.getAllAttachments() }
         coVerify(exactly = 1) { chatDao.getAllChats() }
-        coVerify(exactly = 1) { messageDao.deleteMessages(any()) }
-        coVerify(exactly = 1) { messageDao.deleteAllMessagesForChat("") }
+        // The wipe must cover every message — not just one chat id.
+        coVerify(exactly = 1) { messageDao.deleteAllMessages() }
+        coVerify(exactly = 1) { messageDao.deleteAllAttachments() }
+        coVerify(exactly = 1) { pendingMessageDao.deleteAll() }
+        coVerify(exactly = 0) { messageDao.deleteAllMessagesForChat(any()) }
+        coVerify(exactly = 1) { chatDao.deleteChatById(any()) }
     }
 
     @Test

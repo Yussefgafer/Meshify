@@ -14,8 +14,9 @@ import com.p2p.meshify.core.data.local.entity.*
  * Version History:
  * - v1: Initial schema (chats, messages, attachments, pending)
  * - v2: Added indexes for performance
- * - v3: Added groupId index for grouped message queries
- * - v4: Added groupId index (C4 fix - 80-90% query speed improvement)
+ * - v3: Added the groupId column + index for grouped message queries
+ * - v4: Version bump only — v3 and v4 schemas are IDENTICAL (same identity
+ *   hash), so the migration is a deliberate no-op
  * - v5: Added trusted_peers table for TOFU security
  * - v6: Added unreadCount column to chats table for unread badges
  * - v7: Dropped trusted_peers table (TOFU security model removed)
@@ -37,16 +38,93 @@ abstract class MeshifyDatabase : RoomDatabase() {
     abstract fun pendingMessageDao(): PendingMessageDao
 
     companion object {
+        /**
+         * v1 -> v2 "added indexes for performance". The pre-v2 schema was never
+         * exported, so create every index the current schema needs that is
+         * still missing; IF NOT EXISTS keeps already-present ones untouched.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_chats_lastTimestamp ON chats (lastTimestamp)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_chatId ON messages (chatId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_chatId_timestamp ON messages (chatId, timestamp)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_senderId ON messages (senderId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_status ON messages (status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_message_attachments_messageId ON message_attachments (messageId)")
+            }
+        }
+
+        /**
+         * v2 -> v3 adds the groupId column used by grouped (album) messages.
+         * The column existence check keeps the migration safe against both
+         * plausible v2 shapes (column shipped earlier or with this version).
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val hasGroupId = db.query("PRAGMA table_info(messages)").use { cursor ->
+                    (0 until cursor.count).any { i ->
+                        cursor.moveToPosition(i) && cursor.getString(1) == "groupId"
+                    }
+                }
+                if (!hasGroupId) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN groupId TEXT")
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_groupId ON messages (groupId)")
+            }
+        }
+
+        /** v3 -> v4: identical schemas (verified: same identity hash), no-op. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Deliberate no-op — v3 and v4 are structurally identical.
+            }
+        }
+
+        /** v4 -> v5: adds the trusted_peers table. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `trusted_peers` " +
+                        "(`peerId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `publicKeyHex` TEXT NOT NULL, " +
+                        "`firstSeenAt` INTEGER NOT NULL, `lastSeenAt` INTEGER NOT NULL, `trustLevel` TEXT NOT NULL, " +
+                        "`oobVerified` INTEGER NOT NULL, PRIMARY KEY(`peerId`))"
+                )
+            }
+        }
+
+        /** v5 -> v6: adds the unread counter to chats. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chats ADD COLUMN unreadCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** v6 -> v7: drops the trusted_peers table (TOFU model removed). */
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS trusted_peers")
             }
         }
 
+        /** v7 -> v8: adds encryptedPayload to pending_messages for encrypted retry. */
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE pending_messages ADD COLUMN encryptedPayload BLOB DEFAULT NULL")
             }
         }
+
+        /**
+         * The complete chain, in order. AppModule registers these with Room so
+         * every old version upgrades in place instead of crashing.
+         */
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+        )
     }
 }

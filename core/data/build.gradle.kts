@@ -10,6 +10,15 @@ android {
     namespace = "com.p2p.meshify.core.data"
     compileSdk = 37
 
+    sourceSets {
+        // MigrationTestHelper reads the exported Room schema JSONs from the
+        // unit-test assets; point the test assets at the exported schemas so
+        // they are always current instead of copied by hand.
+        getByName("test") {
+            assets.srcDir("$projectDir/schemas")
+        }
+    }
+
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

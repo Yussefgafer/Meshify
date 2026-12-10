@@ -3,6 +3,7 @@ package com.p2p.meshify.feature.settings
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.p2p.meshify.domain.repository.ThemeMode
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +24,28 @@ class DialogsAndSheetsTest {
     @Test fun `SettingsNameDialog error shows`() {
         rule.setContent { DxThemeSettings { SettingsNameDialog(displayName="Bob", errorText="Too short", onConfirm={}, onDismiss={}) } }
         rule.onNodeWithText("Too short").assertIsDisplayed()
+    }
+
+    /**
+     * SND-01 regression: saving an invalid name must keep the dialog open (so
+     * the error stays visible) and only report the value via onConfirm.
+     */
+    @Test fun `SettingsNameDialog confirm keeps dialog open with error visible`() {
+        var confirmed: String? = null
+        rule.setContent {
+            DxThemeSettings {
+                SettingsNameDialog(
+                    displayName = "",
+                    errorText = "Name cannot be empty",
+                    onConfirm = { confirmed = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("confirm must report the typed value", "", confirmed)
+        rule.onNodeWithText("Edit Display Name").assertIsDisplayed()
+        rule.onNodeWithText("Name cannot be empty").assertIsDisplayed()
     }
 
     @Test fun `SettingsLanguageDialog shows English and Arabic`() {
@@ -56,14 +79,19 @@ class DialogsAndSheetsTest {
     @Test fun `DeveloperScreen sections exist`() {
         val mockDaoChat = io.mockk.mockk<com.p2p.meshify.core.data.local.dao.ChatDao>(relaxed=true)
         val mockDaoMsg = io.mockk.mockk<com.p2p.meshify.core.data.local.dao.MessageDao>(relaxed=true)
-        val vm = DeveloperViewModel(mockDaoChat, mockDaoMsg)
+        val mockDaoPending = io.mockk.mockk<com.p2p.meshify.core.data.local.dao.PendingMessageDao>(relaxed=true)
+        val vm = DeveloperViewModel(mockDaoChat, mockDaoMsg, mockDaoPending)
         rule.setContent { DxThemeSettings { DeveloperScreen(viewModel=vm, onBackClick={}) } }
         rule.onNodeWithText("Developer", substring=true).assertIsDisplayed()
         rule.onNodeWithText("MOCK DATA").assertIsDisplayed()
     }
 
     @Test fun `DeveloperScreen renders without crash`() {
-        val vm = DeveloperViewModel(io.mockk.mockk(relaxed=true), io.mockk.mockk(relaxed=true))
+        val vm = DeveloperViewModel(
+            io.mockk.mockk(relaxed=true),
+            io.mockk.mockk(relaxed=true),
+            io.mockk.mockk(relaxed=true)
+        )
         rule.setContent { DxThemeSettings { DeveloperScreen(viewModel=vm, onBackClick={}) } }
         rule.onNodeWithText("Developer", substring = true).assertIsDisplayed()
     }

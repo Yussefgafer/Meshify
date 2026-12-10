@@ -354,4 +354,66 @@ class MessageRepositoryTest {
         out.collect { collected += it }
         assertEquals(1, collected.size)
     }
+
+    /**
+     * The wire payload must carry the real media type and the original file
+     * name so the receiving side can restore an IMAGE (instead of a generic
+     * ".bin" FILE) and keep the name.
+     */
+    @Test
+    fun sendFileMessage_peerOnline_carriesMediaTypeAndFileNameOnPayload() = runTest(UnconfinedTestDispatcher()) {
+        val scheduler = testScheduler
+        val lan = FakeTransport("lan")
+        val s = setup(scheduler, lan, onlinePeers = setOf("peerA"))
+
+        val result = s.repo.sendFileMessage(
+            peerId = "peerA",
+            peerName = "Bob",
+            fileBytes = "hello".toByteArray(),
+            fileName = "photo.jpg",
+            fileType = MessageType.IMAGE,
+            replyToId = null
+        )
+
+        assertTrue("online send must succeed", result.isSuccess)
+        assertEquals(1, lan.sentPayloads.size)
+        val payload = lan.sentPayloads.single().second
+        assertEquals(MessageType.IMAGE.name, payload.mediaType)
+        assertEquals("photo.jpg", payload.fileName)
+        assertEquals(Payload.PayloadType.FILE, payload.type)
+    }
+
+    /**
+     * The streaming send path (sendFileWithProgress) must put the same metadata
+     * on the wire — a video keeps PayloadType.VIDEO, everything else rides as
+     * FILE with an explicit mediaType label.
+     */
+    @Test
+    fun sendFileWithProgress_peerOnline_carriesMediaTypeAndFileNameOnPayload() = runTest(UnconfinedTestDispatcher()) {
+        val scheduler = testScheduler
+        val lan = FakeTransport("lan")
+        val s = setup(scheduler, lan, onlinePeers = setOf("peerA"))
+
+        val temp = java.io.File.createTempFile("holiday", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val result = s.repo.sendFileWithProgress(
+                messageId = "m-77",
+                peerId = "peerA",
+                peerName = "Bob",
+                file = temp,
+                fileType = MessageType.IMAGE,
+                caption = "",
+                replyToId = null
+            )
+
+            assertTrue("online send must succeed", result.isSuccess)
+            assertEquals(1, lan.sentPayloads.size)
+            val payload = lan.sentPayloads.single().second
+            assertEquals(MessageType.IMAGE.name, payload.mediaType)
+            assertEquals(temp.name, payload.fileName)
+            assertEquals(Payload.PayloadType.FILE, payload.type)
+        } finally {
+            temp.delete()
+        }
+    }
 }

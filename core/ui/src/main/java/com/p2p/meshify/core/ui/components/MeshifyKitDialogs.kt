@@ -86,7 +86,13 @@ fun FullImageViewer(imagePath: String, onDismiss: () -> Unit) {
 }
 
 /**
- * Simple text input dialog for editing display name.
+ * Simple text input dialog for editing a text value.
+ *
+ * The confirm button only runs [onConfirm]: it does NOT dismiss the dialog.
+ * The caller owns dismissal — it must call [onDismiss] once the value is
+ * accepted (e.g. after an async validation succeeded). This keeps validation
+ * errors visible: a rejected value leaves [errorText] on screen because the
+ * dialog stays open until the caller closes it.
  */
 @Composable
 fun MeshifyTextInputDialog(
@@ -114,7 +120,7 @@ fun MeshifyTextInputDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(); onDismiss() }) {
+            TextButton(onClick = onConfirm) {
                 Text(stringResource(R.string.dialog_btn_save), fontWeight = FontWeight.Bold)
             }
         },

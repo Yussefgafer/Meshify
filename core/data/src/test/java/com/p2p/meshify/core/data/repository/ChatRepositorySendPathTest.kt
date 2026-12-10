@@ -19,8 +19,10 @@ import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import java.nio.ByteBuffer
 import io.mockk.coEvery
+import io.mockk.slot
 import io.mockk.coVerify
 import io.mockk.every
+import org.junit.Assert.assertEquals
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
@@ -213,7 +215,11 @@ class ChatRepositorySendPathTest {
      */
     @Test
     fun `retry failed message — delivers from pending queue and clears pending entry`() = runTest {
-        val repo = newRepo()
+        // The stored ciphertext may be stale (peer key rotated since enqueue),
+        // so the retry re-encrypts with the current key — supply one.
+        val cipher = mockk<MessageCipher>(relaxed = true)
+        coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success("fresh-retry-payload".toByteArray())
+        val repo = newRepo(cipher)
         val messageId = "m-1"
         coEvery { pendingMessageDao.getById(messageId) } returns PendingMessageEntity(
             id = messageId,
@@ -238,6 +244,11 @@ class ChatRepositorySendPathTest {
         val result = repo.retryFailedMessage(messageId, "Alice")
 
         assertTrue(result.isSuccess)
+        val sentPayload = slot<Payload>()
+        coVerify(exactly = 1) {
+            transport.sendPayload(eq("peer-a"), capture(sentPayload))
+        }
+        assertEquals("fresh-retry-payload".toByteArray().contentEquals(sentPayload.captured.data), true)
         // finalizeSent clears the queue entry and marks the message SENT.
         coVerify(exactly = 1) { pendingMessageDao.deleteById(messageId) }
         coVerify(exactly = 1) { messageDao.updateMessageStatus(messageId, MessageStatus.SENT) }
@@ -288,6 +299,24 @@ class ChatRepositorySendPathTest {
         buf.putLong(timestamp)
         buf.putShort(ty.size.toShort()); buf.put(ty)
         return buf.array()
+    }
+
+    /**
+     * When the peer looks online but no transport can actually carry the
+     * payload, the message must NOT stay stuck in SENDING — it has to land on
+     * FAILED and be queued for retry, otherwise the row sits in SENDING
+     * forever and the retry path never picks it up.
+     */
+    @Test
+    fun `sendMessage — no available transport marks FAILED and queues for retry`() = runTest {
+        every { transportManager.selectBestTransport(any()) } returns emptyList()
+
+        val repo = newRepo()
+        val result = repo.sendMessage("peer-a", "Alice", "hi", null)
+
+        assertTrue("send must report failure", result.isFailure)
+        coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+        coVerify(exactly = 1) { pendingMessageDao.insert(any()) }
     }
 
     /** A serialized MessageEnvelope starts [short senderLen][sender bytes]… ciphertext would not match. */

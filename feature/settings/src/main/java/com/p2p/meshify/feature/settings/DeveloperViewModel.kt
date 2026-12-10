@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
+import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
@@ -17,14 +18,19 @@ import javax.inject.Inject
 @HiltViewModel
 class DeveloperViewModel @Inject constructor(
     private val chatDao: ChatDao,
-    private val messageDao: MessageDao
+    private val messageDao: MessageDao,
+    private val pendingMessageDao: PendingMessageDao
 ) : ViewModel() {
 
     fun clearAllData(onComplete: () -> Unit) {
         viewModelScope.launch {
             try {
-                messageDao.deleteMessages(messageDao.getAllAttachments().map { it.messageId ?: "" }.filter { it.isNotEmpty() })
-                messageDao.deleteAllMessagesForChat("")
+                // Wipe messages of every chat (the old implementation deleted
+                // only chatId == "" and left every conversation's text behind),
+                // then attachments, the pending queue and the chat rows.
+                messageDao.deleteAllMessages()
+                messageDao.deleteAllAttachments()
+                pendingMessageDao.deleteAll()
                 val chats = chatDao.getAllChats().firstOrNull() ?: emptyList()
                 chats.forEach { chatDao.deleteChatById(it.peerId) }
                 onComplete()

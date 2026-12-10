@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.p2p.meshify.core.ui.components.DeleteConfirmationDialog
 import com.p2p.meshify.core.ui.components.FullImageViewer
 import com.p2p.meshify.core.ui.components.MeshifySelectionDialog
@@ -12,6 +13,7 @@ import com.p2p.meshify.core.ui.components.MeshifyTextInputDialog
 import com.p2p.meshify.core.ui.components.SeedColorPickerGrid
 import com.p2p.meshify.core.ui.components.ThemeSelectionBottomSheet
 import com.p2p.meshify.domain.repository.ThemeMode
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -69,6 +71,33 @@ class MeshifyKitDialogsTest {
             }
         }
         rule.onNodeWithText("Too short").assertIsDisplayed()
+    }
+
+    /**
+     * MKD-01 regression: confirm must NOT dismiss the dialog. The caller owns
+     * dismissal (only on a successful validation), otherwise a validation
+     * error can never be seen — the dialog closes on the same tap that
+     * triggers validation.
+     */
+    @Test fun `MeshifyTextInputDialog confirm runs onConfirm and keeps the dialog open`() {
+        var confirmCount = 0
+        var dismissCount = 0
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                MeshifyTextInputDialog(
+                    title="Rename",
+                    value="value",
+                    onValueChange={},
+                    onConfirm={ confirmCount++ },
+                    onDismiss={ dismissCount++ },
+                    errorText=null
+                )
+            }
+        }
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("confirm must run exactly once", 1, confirmCount)
+        assertEquals("confirm must not dismiss the dialog", 0, dismissCount)
+        rule.onNodeWithText("Rename").assertIsDisplayed()
     }
 
     @Test fun `MeshifySelectionDialog renders selected option`() {

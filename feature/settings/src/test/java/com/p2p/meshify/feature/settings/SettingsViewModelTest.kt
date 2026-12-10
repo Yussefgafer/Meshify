@@ -211,6 +211,28 @@ class SettingsViewModelTest {
         assertEquals("Name cannot be empty", vm.settingsUiState.value.displayNameError)
     }
 
+    /**
+     * SND-01 contract: the name dialog closes only when the save succeeded, so
+     * [SettingsViewModel.updateDisplayName] must invoke onSaved exactly once on
+     * success and never on a validation failure.
+     */
+    @Test
+    fun `updateDisplayName — onSaved runs only on success`() = runTest {
+        var saveCount = 0
+        coEvery { repository.updateDisplayName("Ok") } returns Unit
+        coEvery { repository.updateDisplayName("Bad") } throws IllegalArgumentException("nope")
+        val vm = newVm()
+        runCurrent()
+
+        vm.updateDisplayName("Ok") { saveCount++ }
+        runCurrent()
+        assertEquals("onSaved must fire on success", 1, saveCount)
+
+        vm.updateDisplayName("Bad") { saveCount++ }
+        runCurrent()
+        assertEquals("onSaved must not fire on validation failure", 1, saveCount)
+    }
+
     // ===== set* delegate methods =====
 
     @Test

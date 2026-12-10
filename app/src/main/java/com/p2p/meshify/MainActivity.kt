@@ -352,7 +352,8 @@ class MainActivity : ComponentActivity() {
                                                         @Suppress("UNCHECKED_CAST")
                                                         return DeveloperViewModel(
                                                             chatDao = database.chatDao(),
-                                                            messageDao = database.messageDao()
+                                                            messageDao = database.messageDao(),
+                                                            pendingMessageDao = database.pendingMessageDao()
                                                         ) as T
                                                     }
                                                 }

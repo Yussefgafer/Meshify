@@ -30,14 +30,8 @@ object AppModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MeshifyDatabase {
-        val migration5to6 = object : Migration(5, 6) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE chats ADD COLUMN unreadCount INTEGER NOT NULL DEFAULT 0")
-            }
-        }
-
         return Room.databaseBuilder(context, MeshifyDatabase::class.java, "meshify.db")
-            .addMigrations(migration5to6, MeshifyDatabase.MIGRATION_6_7, MeshifyDatabase.MIGRATION_7_8)
+            .addMigrations(*MeshifyDatabase.MIGRATIONS)
             .build()
     }
 

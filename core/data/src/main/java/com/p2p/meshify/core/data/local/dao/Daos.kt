@@ -86,11 +86,28 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE id IN (:messageIds)")
     suspend fun deleteMessages(messageIds: List<String>)
 
+    /** Wipes every message regardless of chat (used by the developer "clear all data" action). */
+    @Query("DELETE FROM messages")
+    suspend fun deleteAllMessages()
+
+    /** Wipes every attachment row, including orphans with no parent message. */
+    @Query("DELETE FROM message_attachments")
+    suspend fun deleteAllAttachments()
+
     @Query("DELETE FROM message_attachments WHERE messageId IN (:messageIds)")
     suspend fun deleteAttachmentsForMessages(messageIds: List<String>)
 
     @Query("UPDATE messages SET isDeletedForMe = 1 WHERE id = :messageId")
     suspend fun markAsDeletedForMe(messageId: String)
+
+    /**
+     * Counts still-visible messages referencing [mediaPath]. Used to decide
+     * whether a deleted message's media file may leave the disk: forwarded
+     * and album copies share one stored file, so the file survives while any
+     * live row still points at it.
+     */
+    @Query("SELECT COUNT(*) FROM messages WHERE mediaPath = :mediaPath AND isDeletedForMe = 0 AND isDeletedForEveryone = 0")
+    suspend fun countByMediaPath(mediaPath: String): Int
 
     @Query("UPDATE messages SET isDeletedForEveryone = 1, deletedAt = :deletedAt, deletedBy = :deletedBy WHERE id = :messageId")
     suspend fun markAsDeletedForEveryone(messageId: String, deletedAt: Long, deletedBy: String)
@@ -144,6 +161,10 @@ interface PendingMessageDao {
 
     @Query("DELETE FROM pending_messages WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    /** Wipes the whole pending queue (used by the developer "clear all data" action). */
+    @Query("DELETE FROM pending_messages")
+    suspend fun deleteAll()
 
     // FIX: Get all pending messages (for debugging/utility)
     @Query("SELECT * FROM pending_messages ORDER BY timestamp ASC")

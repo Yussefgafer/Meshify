@@ -260,7 +260,11 @@ fun SettingsScreen(
         SettingsNameDialog(
             displayName = state.displayName,
             errorText = state.displayNameError,
-            onConfirm = { viewModel.updateDisplayName(it) },
+            // Close only on success: a validation failure keeps the dialog
+            // open with the error visible.
+            onConfirm = { name ->
+                viewModel.updateDisplayName(name) { showNameDialog = false }
+            },
             onDismiss = { showNameDialog = false }
         )
     }

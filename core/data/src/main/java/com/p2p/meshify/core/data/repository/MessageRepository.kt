@@ -93,7 +93,10 @@ class MessageRepository(
             replyToId = replyToId
         )
 
-        return saveAndSend(peerId, peerName, message, Payload.PayloadType.FILE, fileBytes)
+        // Videos ride as PayloadType.VIDEO, everything else as FILE with the real
+        // media type in the metadata block so the receiver can restore it.
+        val payloadType = if (fileType == MessageType.VIDEO) Payload.PayloadType.VIDEO else Payload.PayloadType.FILE
+        return saveAndSend(peerId, peerName, message, payloadType, fileBytes, fileName = fileName)
     }
 
     /**
@@ -198,13 +201,15 @@ class MessageRepository(
             // Update status to SENDING
             messageDao.updateMessageStatus(message.id, MessageStatus.SENDING)
 
-            // Create payload
+            // Create payload (real media type + original file name ride along)
             val payload = Payload(
                 id = message.id,
                 senderId = message.senderId,
                 timestamp = message.timestamp,
-                type = Payload.PayloadType.FILE,
-                data = fileBytes
+                type = if (fileType == MessageType.VIDEO) Payload.PayloadType.VIDEO else Payload.PayloadType.FILE,
+                data = fileBytes,
+                mediaType = fileType.name,
+                fileName = file.name
             )
 
             // Send payload with timeout
@@ -278,7 +283,8 @@ class MessageRepository(
         peerName: String,
         message: MessageEntity,
         payloadType: Payload.PayloadType,
-        data: ByteArray
+        data: ByteArray,
+        fileName: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanName = parseName(peerName)
         try {
@@ -311,13 +317,15 @@ class MessageRepository(
                 return@withContext Result.success(Unit)
             }
 
-            // Step 5: Send payload with timeout
+            // Step 5: Send payload with timeout (media type + original name in metadata)
             val payload = Payload(
                 id = message.id,
                 senderId = message.senderId,
                 timestamp = message.timestamp,
                 type = payloadType,
-                data = data
+                data = data,
+                mediaType = if (payloadType == Payload.PayloadType.TEXT) null else message.type.name,
+                fileName = if (payloadType == Payload.PayloadType.TEXT) null else fileName
             )
 
             Logger.d("MessageRepository -> Updating message status to SENDING")

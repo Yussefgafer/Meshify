@@ -107,7 +107,17 @@ class ChatRepositoryImpl(
         pendingMessageDao = pendingMessageDao,
         messageDao = messageDao,
         transportManager = transportManager,
-        fileManager = fileManager
+        fileManager = fileManager,
+        // Never replay a stored ciphertext on retry — the peer's key may have
+        // changed since the message was queued. Re-encrypt the plaintext
+        // envelope with the current key; null means the key is unavailable and
+        // the retry must fail (never silently downgrade to plaintext).
+        textReencryptor = { peerId, envelope ->
+            when (val result = messageCipher?.encryptFor(peerId, envelope)) {
+                is com.p2p.meshify.core.crypto.EncryptResult.Success -> result.ciphertext
+                else -> null
+            }
+        }
     )
 
     private val messageAttachmentRepository: MessageAttachmentRepository = MessageAttachmentRepository(
@@ -259,12 +269,14 @@ class ChatRepositoryImpl(
 
         var hasFailure = false
         attachments.forEach { (bytes, type) ->
+            // Forward the real attachment type so each file keeps its media type and
+            // original name in the metadata block.
             val result = messageRepository.sendFileMessage(
                 peerId = peerId,
                 peerName = peerName,
                 fileBytes = bytes,
                 fileName = caption.ifBlank { "Media" },
-                fileType = if (type == MessageType.VIDEO) MessageType.VIDEO else MessageType.FILE,
+                fileType = type,
                 replyToId = replyToId
             )
             if (result.isFailure) {
@@ -306,10 +318,31 @@ class ChatRepositoryImpl(
                     ?: return Result.failure(Exception("No available transport"))
                 transport.sendPayload(message.chatId, payload)
             }
+            removeMediaIfUnreferenced(message)
             Result.success(Unit)
         } catch (e: Exception) {
             Logger.e("ChatRepository -> Failed to delete message: $messageId", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Deleting a message must also remove its media file from disk — but only
+     * while no still-visible row references it, because forwarded and album
+     * copies share one stored file. Never throws: media cleanup failure must
+     * not fail the user-visible delete.
+     */
+    private suspend fun removeMediaIfUnreferenced(message: MessageEntity) {
+        val mediaPath = message.mediaPath ?: return
+        try {
+            if (messageDao.countByMediaPath(mediaPath) > 0) return
+            if (File(mediaPath).delete()) {
+                Logger.d("ChatRepository -> Removed media file for deleted message ${message.id}", tag = "ChatRepository")
+            } else {
+                Logger.w("ChatRepository -> Media file already absent: $mediaPath", tag = "ChatRepository")
+            }
+        } catch (e: Exception) {
+            Logger.w("ChatRepository -> Could not remove media file for ${message.id}: ${e.message}", tag = "ChatRepository")
         }
     }
 
@@ -639,42 +672,81 @@ class ChatRepositoryImpl(
     // ==================== Incoming Payload Handling ====================
 
     override suspend fun handleIncomingPayload(peerId: String, payload: Payload) {
-        if (!processedPayloadIds.add(payload.id)) {
+        if (payload.id in processedPayloadIds) {
             Logger.d("ChatRepository -> Dropping duplicate payload ${payload.id}", tag = "ChatRepository")
             return
         }
-        when (payload.type) {
-            Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(peerId, payload)
-            Payload.PayloadType.DELETE_REQUEST -> handleDeleteRequest(peerId, payload)
-            Payload.PayloadType.REACTION -> handleReaction(peerId, payload)
-            Payload.PayloadType.TEXT -> handlePlaintextMessage(peerId, payload)
-            Payload.PayloadType.HANDSHAKE -> handleHandshake(peerId, payload)
-            Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(peerId, payload)
-            Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(peerId, payload)
-            Payload.PayloadType.FILE, Payload.PayloadType.VIDEO -> handleFilePayload(peerId, payload)
-            else -> Logger.w("ChatRepository -> Unhandled payload type: ${payload.type} from $peerId")
+        // The dedupe id is only recorded AFTER successful processing. A handler
+        // that fails (e.g. a FILE that could not be saved) must leave the id
+        // unrecorded so the sender's redelivery is actually retried — burning
+        // the id up-front would drop the message permanently whenever the
+        // first attempt failed.
+        val handled = try {
+            when (payload.type) {
+                Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(peerId, payload)
+                Payload.PayloadType.DELETE_REQUEST -> handleDeleteRequest(peerId, payload)
+                Payload.PayloadType.REACTION -> handleReaction(peerId, payload)
+                Payload.PayloadType.TEXT -> handlePlaintextMessage(peerId, payload)
+                Payload.PayloadType.HANDSHAKE -> handleHandshake(peerId, payload)
+                Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(peerId, payload)
+                Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(peerId, payload)
+                Payload.PayloadType.FILE, Payload.PayloadType.VIDEO -> handleFilePayload(peerId, payload)
+                else -> {
+                    Logger.w("ChatRepository -> Unhandled payload type: ${payload.type} from $peerId")
+                    true
+                }
+            }
+        } catch (e: Exception) {
+            Logger.e("ChatRepository -> Failed to handle payload ${payload.id} from $peerId", e, "ChatRepository")
+            false
+        }
+        if (handled) {
+            processedPayloadIds.add(payload.id)
         }
     }
 
-    private suspend fun handleSystemCommand(peerId: String, payload: Payload) {
+    private suspend fun handleSystemCommand(peerId: String, payload: Payload): Boolean {
         val command = String(payload.data)
         if (command.startsWith("ACK_")) {
             val messageId = command.removePrefix("ACK_")
             messageDao.updateMessageStatus(messageId, MessageStatus.DELIVERED)
         }
+        return true
     }
 
-    private suspend fun handleDeleteRequest(peerId: String, payload: Payload) {
+    private suspend fun handleDeleteRequest(peerId: String, payload: Payload): Boolean {
+        // A remote delete-for-everyone is authorized only when the target message
+        // belongs to the requesting peer's chat AND the request's deletedBy
+        // matches the message's original sender. Without both checks any peer
+        // that learns a message id could delete it for everyone.
         val req = Json.decodeFromString<DeleteRequest>(String(payload.data))
+        val message = messageDao.getMessageById(req.messageId)
+        if (message == null) {
+            Logger.w(
+                "ChatRepository -> Delete request for unknown message ${req.messageId} from $peerId; ignoring",
+                tag = "ChatRepository"
+            )
+            return true
+        }
+        if (message.chatId != peerId || message.senderId != req.deletedBy) {
+            Logger.w(
+                "ChatRepository -> Rejecting unauthorized delete-for-everyone for ${req.messageId} from $peerId " +
+                    "(message chat=${message.chatId}, sender=${message.senderId}, deletedBy=${req.deletedBy})",
+                tag = "ChatRepository"
+            )
+            return true
+        }
         messageDao.markAsDeletedForEveryone(req.messageId, req.deletedAt, req.deletedBy)
+        return true
     }
 
-    private suspend fun handleReaction(peerId: String, payload: Payload) {
+    private suspend fun handleReaction(peerId: String, payload: Payload): Boolean {
         val update = Json.decodeFromString<ReactionUpdate>(String(payload.data))
         messageDao.updateReaction(update.messageId, update.reaction)
+        return true
     }
 
-    private suspend fun handlePlaintextMessage(peerId: String, payload: Payload) {
+    private suspend fun handlePlaintextMessage(peerId: String, payload: Payload): Boolean {
         try {
             val envelopeData: ByteArray = if (payload.isEncrypted && messageCipher != null) {
                 try {
@@ -687,11 +759,19 @@ class ChatRepositoryImpl(
                         tag = "ChatRepository"
                     )
                     val placeholder = context.getString(R.string.error_decryption_failed)
-                    val saveResult = saveIncomingMessage(peerId, placeholder, null, MessageType.TEXT, payload.timestamp, payload.id)
+                    val saveResult = saveIncomingMessage(
+                        peerId = peerId,
+                        senderId = payload.senderId,
+                        text = placeholder,
+                        mediaPath = null,
+                        type = MessageType.TEXT,
+                        timestamp = payload.timestamp,
+                        messageId = payload.id
+                    )
                     if (saveResult.isSuccess) {
                         Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
                     }
-                    return
+                    return saveResult.isSuccess
                 }
             } else {
                 payload.data
@@ -700,7 +780,15 @@ class ChatRepositoryImpl(
             val envelope = deserializeMessageEnvelope(envelopeData)
             val text = envelope.text
 
-            val saveResult = saveIncomingMessage(peerId, text, null, MessageType.TEXT, payload.timestamp, payload.id)
+            val saveResult = saveIncomingMessage(
+                peerId = peerId,
+                senderId = payload.senderId,
+                text = text,
+                mediaPath = null,
+                type = MessageType.TEXT,
+                timestamp = payload.timestamp,
+                messageId = payload.id
+            )
 
             if (saveResult.isSuccess) {
                 sendSystemCommand(payload.senderId, "ACK_${payload.id}")
@@ -708,72 +796,112 @@ class ChatRepositoryImpl(
             } else {
                 Logger.e("Failed to save incoming message from $peerId", tag = "ChatRepository")
             }
+            return saveResult.isSuccess
         } catch (e: Exception) {
             Logger.e("Failed to process plaintext message from $peerId", e, "ChatRepository")
-            saveIncomingMessage(
+            val placeholderResult = saveIncomingMessage(
                 peerId = peerId,
+                senderId = payload.senderId,
                 text = context.getString(R.string.error_message_processing_failed),
                 mediaPath = null,
                 type = MessageType.TEXT,
                 timestamp = payload.timestamp,
                 messageId = "processing_failed_${UUID.randomUUID()}"
             )
+            return placeholderResult.isSuccess
         }
     }
 
-    private suspend fun handleHandshake(peerId: String, payload: Payload) {
-        try {
-            val handshake = Json.decodeFromString<Handshake>(String(payload.data))
+    private suspend fun handleHandshake(peerId: String, payload: Payload): Boolean {
+        // The chat row must be keyed on the TRANSPORT peer id — the same key the
+        // text/file save paths, the pending queue and the UI use. Keying on
+        // the wire sender id instead would split one conversation into two
+        // rows (and strand the handshake-triggered pending retry, which looks
+        // entries up by the peer id they were queued under).
+        return try {
+            val rawData = String(payload.data)
+            val handshake = if (rawData.startsWith("{")) {
+                Json.decodeFromString<Handshake>(rawData)
+            } else {
+                Handshake(name = rawData.removePrefix("HELO_"))
+            }
             val cleanName = parseName(handshake.name)
-            val preservedUnread = chatDao.getChatById(payload.senderId)?.unreadCount ?: 0
+            val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
             chatDao.insertChat(
-                ChatEntity(payload.senderId, cleanName, "Connected", payload.timestamp)
+                ChatEntity(peerId, cleanName, "Connected", payload.timestamp)
                     .copy(unreadCount = preservedUnread)
             )
 
             scope.launch {
                 try {
-                    retryPendingMessages(payload.senderId)
+                    retryPendingMessages(peerId)
                 } catch (e: Exception) {
-                    Logger.e("Failed to retry pending messages for ${payload.senderId}", e, "ChatRepository")
+                    Logger.e("Failed to retry pending messages for $peerId", e, "ChatRepository")
                 }
             }
+            true
         } catch (e: Exception) {
             Logger.e("Failed to process handshake from $peerId", e, "ChatRepository")
+            false
         }
     }
 
-    private suspend fun handleAvatarRequest(peerId: String, payload: Payload) {
+    private suspend fun handleAvatarRequest(peerId: String, payload: Payload): Boolean {
         Logger.d("ChatRepository -> Avatar request received from $peerId (handled by LanTransport)")
+        return true
     }
 
-    private suspend fun handleAvatarResponse(peerId: String, payload: Payload) {
+    private suspend fun handleAvatarResponse(peerId: String, payload: Payload): Boolean {
         Logger.d("ChatRepository -> Avatar response received from $peerId (handled by LanTransport)")
+        return true
     }
 
-    private suspend fun handleFilePayload(peerId: String, payload: Payload) {
+    private suspend fun handleFilePayload(peerId: String, payload: Payload): Boolean {
         try {
             val fileBytes = payload.data
-            val messageType = when (payload.type) {
+            // The V5 metadata block carries the real media type; the wire type is only
+            // a coarse FILE/VIDEO hint, so metadata wins. An unknown value (or
+            // TEXT, which a FILE payload must never map back to) falls back to
+            // the wire-type chain.
+            val metadataType = payload.mediaType
+                ?.let { name -> runCatching { MessageType.valueOf(name) }.getOrNull() }
+                ?.takeIf { it != MessageType.TEXT }
+            val messageType = metadataType ?: when (payload.type) {
                 Payload.PayloadType.VIDEO -> MessageType.VIDEO
-                Payload.PayloadType.FILE -> MessageType.FILE
                 else -> MessageType.FILE
             }
 
-            // Determine file extension based on type
-            val extension = when (messageType) {
+            // Extension: the sender's original file name first, then per-type defaults.
+            val originalExt = payload.fileName
+                ?.substringAfterLast('.', "")
+                ?.lowercase()
+                ?.takeIf { it.isNotBlank() && it.length <= 8 && it.all { c -> c.isLetterOrDigit() } }
+            val extension = originalExt ?: when (messageType) {
                 MessageType.VIDEO -> "mp4" // Default to mp4 for videos
                 MessageType.IMAGE -> "jpg" // Default to jpg for images
                 else -> "bin" // Default to bin for generic files
             }
 
-            // Save file to disk
-            val fileName = "received_${payload.id}.$extension"
+            // Store under a unique name that still embeds the sender's original
+            // name so exports show it; unsafe characters are stripped here and
+            // again by FileManagerImpl.sanitizeFileName on write.
+            val safeOriginalName = payload.fileName
+                ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                ?.trim('.', '_')
+                ?.takeIf { it.isNotBlank() }
+            val fileName = when {
+                safeOriginalName != null && safeOriginalName.contains('.') ->
+                    "received_${payload.id}_$safeOriginalName"
+                safeOriginalName != null ->
+                    "received_${payload.id}_$safeOriginalName.$extension"
+                else ->
+                    "received_${payload.id}.$extension"
+            }
             val savedPath = fileManager.saveMedia(fileName, fileBytes)
 
             if (savedPath == null) {
                 Logger.e("ChatRepository -> Failed to save received file from $peerId")
-                return
+                return false
             }
 
             Logger.d("ChatRepository -> File saved successfully: $savedPath (${fileBytes.size} bytes)")
@@ -817,8 +945,10 @@ class ChatRepositoryImpl(
                 .onFailure { Logger.w("ChatRepository -> Failed to send ACK for ${payload.id}: ${it.message}") }
 
             Logger.d("ChatRepository -> File payload processed successfully from $peerId")
+            return true
         } catch (e: Exception) {
             Logger.e("ChatRepository -> Failed to handle file payload from $peerId", e)
+            return false
         }
     }
 
@@ -874,6 +1004,10 @@ class ChatRepositoryImpl(
 
     private suspend fun saveIncomingMessage(
         peerId: String,
+        // The wire sender id (the sender's stable device UUID) — NOT the transport
+        // peer id — is the message's sender. Delete/reaction authorization and
+        // the "who sent this" bookkeeping compare against it.
+        senderId: String,
         text: String?,
         mediaPath: String?,
         type: MessageType,
@@ -886,7 +1020,7 @@ class ChatRepositoryImpl(
             val message = MessageEntity(
                 id = messageId,
                 chatId = peerId,
-                senderId = peerId,
+                senderId = senderId,
                 text = text,
                 mediaPath = mediaPath,
                 type = type,
@@ -988,6 +1122,20 @@ class ChatRepositoryImpl(
             messageDao.updateMessageStatus(messageId, MessageStatus.SENDING)
             val transports = transportManager.selectBestTransport(peerId)
             if (transports.isEmpty()) {
+                // The row was just moved to SENDING. Without an explicit FAILED transition
+                // and a pending-queue entry it would sit in SENDING forever and
+                // the retry path would never pick it up.
+                messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+                pendingMessageDao.insert(
+                    com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
+                        id = messageId,
+                        recipientId = peerId,
+                        recipientName = cleanName,
+                        content = message.text ?: "[Message]",
+                        type = MessageType.TEXT,
+                        encryptedPayload = payloadData
+                    )
+                )
                 Result.failure(Exception("No available transport"))
             } else {
                 val results = transports.map { transport ->

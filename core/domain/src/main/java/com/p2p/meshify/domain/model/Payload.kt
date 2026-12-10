@@ -13,7 +13,15 @@ data class Payload(
     val timestamp: Long = System.currentTimeMillis(),
     val type: PayloadType,
     val data: ByteArray,
-    val isEncrypted: Boolean = false
+    val isEncrypted: Boolean = false,
+    /**
+     * Real media type ("IMAGE", "VIDEO", …) so the receiver can restore it —
+     * the wire [type] only distinguishes TEXT/FILE/VIDEO and every non-video
+     * file used to arrive as a generic FILE. Null on peers predating this field.
+     */
+    val mediaType: String? = null,
+    /** Original file name on the sender. Null on peers predating this field. */
+    val fileName: String? = null
 ) {
     // ByteArray forces manual equals/hashCode — data class would use reference equality
     override fun equals(other: Any?): Boolean {

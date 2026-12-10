@@ -213,4 +213,110 @@ class PayloadSerializerTest {
         val result = PayloadSerializer.deserializeSafe(buffer.array())
         assertTrue(result is DeserializeResult.Error)
     }
+
+    @Test
+    fun serialize_then_deserializeSafe_roundTrips_fileMetadata() {
+        val payload = Payload(
+            id = UUID.randomUUID().toString(),
+            senderId = UUID.randomUUID().toString(),
+            timestamp = 4242L,
+            type = Payload.PayloadType.FILE,
+            data = byteArrayOf(7, 7),
+            mediaType = "IMAGE",
+            fileName = "photo.jpg"
+        )
+
+        val result = PayloadSerializer.deserializeSafe(PayloadSerializer.serialize(payload))
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals("IMAGE", restored.mediaType)
+        assertEquals("photo.jpg", restored.fileName)
+        assertArrayEquals(byteArrayOf(7, 7), restored.data)
+    }
+
+    @Test
+    fun serialize_then_deserializeSafe_omitsMetadataBlockWhenAbsent() {
+        val payload = Payload(
+            id = UUID.randomUUID().toString(),
+            senderId = UUID.randomUUID().toString(),
+            timestamp = 1L,
+            type = Payload.PayloadType.FILE,
+            data = byteArrayOf(1)
+        )
+
+        val result = PayloadSerializer.deserializeSafe(PayloadSerializer.serialize(payload))
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals(null, restored.mediaType)
+        assertEquals(null, restored.fileName)
+    }
+
+    /**
+     * A V4 frame carries no metadata block; a V5 reader must still accept it
+     * and leave the metadata fields null (older peers keep working).
+     */
+    @Test
+    fun deserializeSafe_v4Payload_withoutMetadataBlock_defaultsToNull() {
+        val msg = UUID.randomUUID()
+        val snd = UUID.randomUUID()
+        // layout: len | ver=4 | timestamp | typeLen | "FILE" | msgUUID | sndUUID | flag | data
+        val buffer = ByteBuffer.allocate(58)
+        buffer.putInt(58)
+        buffer.putInt(4) // V4 — has isEncrypted, still no metadata block
+        buffer.putLong(0L)
+        buffer.putInt(4)
+        buffer.put("FILE".toByteArray())
+        buffer.putLong(msg.mostSignificantBits)
+        buffer.putLong(msg.leastSignificantBits)
+        buffer.putLong(snd.mostSignificantBits)
+        buffer.putLong(snd.leastSignificantBits)
+        buffer.put(0)
+        buffer.put(42)
+
+        val result = PayloadSerializer.deserializeSafe(buffer.array())
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals(Payload.PayloadType.FILE, restored.type)
+        assertEquals(null, restored.mediaType)
+        assertEquals(null, restored.fileName)
+        assertArrayEquals(byteArrayOf(42), restored.data)
+    }
+
+    /**
+     * A V5 frame whose metadata block is corrupt must NOT fail the payload:
+     * the file bytes still matter more than the optional label.
+     */
+    @Test
+    fun deserializeSafe_v5Payload_corruptMetadata_stillYieldsPayloadWithoutMetadata() {
+        val msg = UUID.randomUUID()
+        val snd = UUID.randomUUID()
+        val meta = "not-json".toByteArray()
+        // base frame 57 bytes + metaLen(4) + meta(8) + data(1)
+        val total = 57 + 4 + meta.size + 1
+        val buffer = ByteBuffer.allocate(total)
+        buffer.putInt(total)
+        buffer.putInt(5) // V5 — carries the metadata block
+        buffer.putLong(0L)
+        buffer.putInt(4)
+        buffer.put("FILE".toByteArray())
+        buffer.putLong(msg.mostSignificantBits)
+        buffer.putLong(msg.leastSignificantBits)
+        buffer.putLong(snd.mostSignificantBits)
+        buffer.putLong(snd.leastSignificantBits)
+        buffer.put(0)
+        buffer.putInt(meta.size) // metaLen matches the bytes that follow…
+        buffer.put(meta) // …but they are not JSON, so metadata must degrade to null
+        buffer.put(42)
+
+        val result = PayloadSerializer.deserializeSafe(buffer.array())
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals(null, restored.mediaType)
+        assertEquals(null, restored.fileName)
+        assertArrayEquals(byteArrayOf(42), restored.data)
+    }
 }

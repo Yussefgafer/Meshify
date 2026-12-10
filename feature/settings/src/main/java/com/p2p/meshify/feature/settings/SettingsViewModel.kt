@@ -84,11 +84,17 @@ class SettingsViewModel @Inject constructor(
 
     val appVersion: String = settingsRepository.getAppVersion()
 
-    fun updateDisplayName(name: String) {
+    /**
+     * Validates and saves the display name. [onSaved] runs only when the save
+     * succeeded, so the name dialog can stay open (with its error text) on a
+     * rejected value and close on success.
+     */
+    fun updateDisplayName(name: String, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
             try {
                 settingsRepository.updateDisplayName(name)
                 _settingsUiState.value = _settingsUiState.value.copy(displayNameError = null)
+                onSaved()
             } catch (e: IllegalArgumentException) {
                 _settingsUiState.value = _settingsUiState.value.copy(displayNameError = e.message)
             }
