@@ -15,7 +15,7 @@ sealed class TransportEvent {
         val rssi: Int? = null, // RSSI signal strength in dBm (optional)
         val transportType: TransportType = TransportType.LAN // Which transport discovered this device
     ) : TransportEvent()
-    data class DeviceLost(val deviceId: String) : TransportEvent()
+    data class DeviceLost(val deviceId: String, val transportType: TransportType = TransportType.LAN) : TransportEvent()
     data class ConnectionEstablished(val deviceId: String) : TransportEvent()
     data class ConnectionLost(val deviceId: String, val reason: String?) : TransportEvent()
     data class PayloadReceived(val deviceId: String, val payload: Payload) : TransportEvent()

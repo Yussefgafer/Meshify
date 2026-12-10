@@ -61,6 +61,8 @@ class DiscoveryViewModel @Inject constructor(
 
     // MINOR FIX m3: Use Map for O(1) lookup instead of O(n) indexOfFirst
     private val peerMap = mutableMapOf<String, PeerDevice>()
+    // Track which transports have seen each peer — remove only when all transports are lost
+    private val peerTransports = mutableMapOf<String, MutableSet<com.p2p.meshify.domain.model.TransportType>>()
 
     init {
         observeTransportEvents()
@@ -108,6 +110,10 @@ class DiscoveryViewModel @Inject constructor(
         val bestName = mergeName(existingPeer?.name, event.deviceName)
         val bestAddress = existingPeer?.address ?: event.address
 
+        // Track this transport for the peer
+        val transports = peerTransports.getOrPut(event.deviceId) { mutableSetOf() }
+        transports.add(event.transportType)
+
         val updatedPeer = PeerDevice(
             id = event.deviceId,
             name = bestName,
@@ -148,7 +154,25 @@ class DiscoveryViewModel @Inject constructor(
     }
 
     private fun handleDeviceLost(event: TransportEvent.DeviceLost) {
-        // MINOR FIX m3: O(1) map removal
+        // Remove this transport from the peer's tracked transports
+        val transports = peerTransports[event.deviceId]
+        if (transports != null) {
+            transports.remove(event.transportType)
+            // Remove the peer only when all transports are lost
+            if (transports.isNotEmpty()) {
+                // Still visible on another transport — update the peer's transport type
+                val existingPeer = peerMap[event.deviceId]
+                if (existingPeer != null) {
+                    val remainingTransport = transports.single()
+                    val updatedPeer = existingPeer.copy(transportType = remainingTransport)
+                    peerMap[event.deviceId] = updatedPeer
+                    _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
+                }
+                return
+            }
+            // All transports lost — remove the peer entirely
+            peerTransports.remove(event.deviceId)
+        }
         peerMap.remove(event.deviceId)
         _uiState.update {
             it.copy(

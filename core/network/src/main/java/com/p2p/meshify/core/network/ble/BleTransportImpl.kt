@@ -531,7 +531,7 @@ class BleTransportImpl(
                 // removed and the real peer appears with its advertised name and signal.
                 val advertisedName = bleScanner?.getLastNameFor(linkKey)
                 val advertisedRssi = bleScanner?.getLastRssiFor(linkKey)
-                staleIds.forEach { _events.emit(TransportEvent.DeviceLost(it)) }
+                staleIds.forEach { _events.emit(TransportEvent.DeviceLost(it, com.p2p.meshify.domain.model.TransportType.BLE)) }
                 staleIds.forEach { macByMeshId.remove(it, linkKey) }
                 registerAlias(senderIdentity, linkKey)
                 pendingLinkMacs.remove(linkKey)
@@ -682,7 +682,7 @@ class BleTransportImpl(
             // ble_* id starts clean and does not collide with a dead meshId.
             macByMeshId.remove(meshId)
             Logger.w("BLE Scan expiry for $meshId (no advertisement seen for ${SCAN_EXPIRY_MS}ms)", tag = TAG)
-            _events.emit(TransportEvent.DeviceLost(meshId))
+            _events.emit(TransportEvent.DeviceLost(meshId, com.p2p.meshify.domain.model.TransportType.BLE))
         }
     }
 

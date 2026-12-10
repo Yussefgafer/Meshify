@@ -612,7 +612,7 @@ class LanTransportImpl(
                     updateOnlinePeers()
 
                     scope.launch {
-                        _events.emit(TransportEvent.DeviceLost(targetDeviceId))
+                        _events.emit(TransportEvent.DeviceLost(targetDeviceId, com.p2p.meshify.domain.model.TransportType.LAN))
                     }
                 }
             }
@@ -695,7 +695,7 @@ class LanTransportImpl(
                     }
                     _typingPeers.update { it - peerId }
                     updateOnlinePeers()
-                    _events.emit(TransportEvent.DeviceLost(peerId))
+                    _events.emit(TransportEvent.DeviceLost(peerId, com.p2p.meshify.domain.model.TransportType.LAN))
                 }
             }
         }

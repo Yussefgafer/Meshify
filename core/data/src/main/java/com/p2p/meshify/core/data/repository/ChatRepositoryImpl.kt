@@ -305,9 +305,12 @@ class ChatRepositoryImpl(
         return try {
             if (deleteType == DeleteType.DELETE_FOR_ME) {
                 messageDao.markAsDeletedForMe(messageId)
+                removeMediaIfUnreferenced(message)
+                Result.success(Unit)
             } else {
-                messageDao.markAsDeletedForEveryone(messageId, System.currentTimeMillis(), message.senderId)
-
+                // Send the delete request first, mark locally only after success.
+                // This prevents the UI from showing the message as deleted while
+                // the peer still has it (e.g. transport failure or no network).
                 val request = DeleteRequest(messageId, deleteType, message.senderId)
                 val payload = Payload(
                     senderId = message.senderId,
@@ -317,9 +320,12 @@ class ChatRepositoryImpl(
                 val transport = transportManager.selectBestTransport(message.chatId).firstOrNull()
                     ?: return Result.failure(Exception("No available transport"))
                 transport.sendPayload(message.chatId, payload)
+
+                // Mark locally only after the send succeeded
+                messageDao.markAsDeletedForEveryone(messageId, System.currentTimeMillis(), message.senderId)
+                removeMediaIfUnreferenced(message)
+                Result.success(Unit)
             }
-            removeMediaIfUnreferenced(message)
-            Result.success(Unit)
         } catch (e: Exception) {
             Logger.e("ChatRepository -> Failed to delete message: $messageId", e)
             Result.failure(e)

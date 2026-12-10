@@ -925,19 +925,19 @@ class ChatViewModel @Inject constructor(
         searchCollectionJob = viewModelScope.launch {
             _searchQuery
                 .debounce(SEARCH_DEBOUNCE_MS.milliseconds)
-                .collect { query ->
+                .flatMapLatest { query ->
                     if (query.isBlank()) {
-                        _searchResults.value = emptyList()
+                        kotlinx.coroutines.flow.flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
                     } else {
                         chatRepo.searchMessagesInChat(peerId, query.trim())
                             .catch { e ->
                                 Logger.e("ChatViewModel -> Search failed", e)
-                                _searchResults.value = emptyList()
-                            }
-                            .collect { results ->
-                                _searchResults.value = results
+                                kotlinx.coroutines.flow.flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
                             }
                     }
+                }
+                .collect { results ->
+                    _searchResults.value = results
                 }
         }
     }
