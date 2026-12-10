@@ -1,7 +1,9 @@
 package com.p2p.meshify.core.network
 
 import android.content.Context
-import android.net.wifi.WifiManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -30,35 +32,65 @@ class WifiStateCheckerImplTest {
         unmockkStatic(android.util.Log::class)
     }
 
-    private fun mockContext(wifiEnabled: Boolean): Context {
-        val wifiManager = mockk<WifiManager>(relaxed = true)
-        every { wifiManager.isWifiEnabled } returns wifiEnabled
+    private fun capabilities(wifi: Boolean = false, ethernet: Boolean = false): NetworkCapabilities {
+        val caps = mockk<NetworkCapabilities>(relaxed = true)
+        every { caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) } returns wifi
+        every { caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } returns ethernet
+        return caps
+    }
+
+    private fun mockContext(
+        network: Network?,
+        caps: NetworkCapabilities?
+    ): Context {
+        val connectivityManager = mockk<ConnectivityManager>(relaxed = true)
+        every { connectivityManager.activeNetwork } returns network
+        if (network != null && caps != null) {
+            every { connectivityManager.getNetworkCapabilities(network) } returns caps
+        }
         val appContext = mockk<Context>(relaxed = true)
-        every { appContext.getSystemService(Context.WIFI_SERVICE) } returns wifiManager
+        every { appContext.getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
         val context = mockk<Context>(relaxed = true)
         every { context.applicationContext } returns appContext
-        every { context.getSystemService(Context.WIFI_SERVICE) } returns wifiManager
+        every { context.getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
         return context
     }
 
     @Test
-    fun isWifiEnabled_whenEnabled_returnsTrue() {
-        val checker = WifiStateCheckerImpl(mockContext(wifiEnabled = true))
+    fun isWifiEnabled_whenOnWifi_returnsTrue() {
+        val network = mockk<Network>(relaxed = true)
+        val checker = WifiStateCheckerImpl(mockContext(network, capabilities(wifi = true)))
         assertTrue(checker.isWifiEnabled)
     }
 
     @Test
-    fun isWifiEnabled_whenDisabled_returnsFalse() {
-        val checker = WifiStateCheckerImpl(mockContext(wifiEnabled = false))
+    fun isWifiEnabled_whenOnEthernet_returnsTrue() {
+        val network = mockk<Network>(relaxed = true)
+        val checker = WifiStateCheckerImpl(mockContext(network, capabilities(ethernet = true)))
+        assertTrue(checker.isWifiEnabled)
+    }
+
+    @Test
+    fun isWifiEnabled_whenNoNetwork_returnsFalse() {
+        val checker = WifiStateCheckerImpl(mockContext(null, null))
         assertFalse(checker.isWifiEnabled)
     }
 
     @Test
-    fun isWifiEnabled_checksWifiManagerEachTime() {
-        val wifiManager = mockk<WifiManager>(relaxed = true)
-        every { wifiManager.isWifiEnabled } returnsMany listOf(true, false, true)
+    fun isWifiEnabled_whenNotOnLan_returnsFalse() {
+        val network = mockk<Network>(relaxed = true)
+        val checker = WifiStateCheckerImpl(mockContext(network, capabilities()))
+        assertFalse(checker.isWifiEnabled)
+    }
+
+    @Test
+    fun isWifiEnabled_checksActiveNetworkEachTime() {
+        val network = mockk<Network>(relaxed = true)
+        val connectivityManager = mockk<ConnectivityManager>(relaxed = true)
+        every { connectivityManager.activeNetwork } returnsMany listOf<Network?>(network, null, network)
+        every { connectivityManager.getNetworkCapabilities(network) } returns capabilities(wifi = true)
         val appContext = mockk<Context>(relaxed = true)
-        every { appContext.getSystemService(Context.WIFI_SERVICE) } returns wifiManager
+        every { appContext.getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
         val context = mockk<Context>(relaxed = true)
         every { context.applicationContext } returns appContext
 

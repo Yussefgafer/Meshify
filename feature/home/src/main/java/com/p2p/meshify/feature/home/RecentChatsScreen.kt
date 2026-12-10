@@ -195,9 +195,9 @@ fun EmptyChatsState(padding: PaddingValues) {
 }
 
 /**
- * Loading state composable with circular progress indicator.
- * Follows MD3E guidelines for loading indicators.
+ * Loading state composable with the MD3E contained loading indicator.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LoadingState(
     padding: PaddingValues,
@@ -209,19 +209,11 @@ private fun LoadingState(
             .padding(padding),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
+        ContainedLoadingIndicator(
             modifier = Modifier
                 .size(48.dp)
-                .semantics { this.contentDescription = contentDescription },
-            shape = MeshifyDesignSystem.Shapes.IconContainer,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(32.dp),
-                color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 3.dp
-            )
-        }
+                .semantics { this.contentDescription = contentDescription }
+        )
     }
 }
 

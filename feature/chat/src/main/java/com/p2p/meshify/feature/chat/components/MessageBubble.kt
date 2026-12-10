@@ -25,9 +25,10 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,10 +72,6 @@ private val StatusIconSize = 14.dp
 private val StatusIconSizeSmall = 12.dp
 
 /**
- * Status indicator stroke width for the sending spinner */
-private val StatusIconStrokeWidth = 1.5.dp
-
-/**
  * Status icon alpha for queued (dim, waiting) */
 private const val StatusAlphaQueued = 0.5f
 
@@ -100,7 +97,7 @@ private const val StatusAlphaDefault = 0.7f
  * @param onImageClick Called when an image inside the bubble is tapped (receives file path)
  * @param onReactionClick Called when a reaction badge is tapped (receives reaction string or null)
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MessageBubble(
     message: MessageEntity,
@@ -270,7 +267,7 @@ fun MessageBubble(
                         // Upload progress indicator (only if uploading)
                         uploadProgress?.let { progress ->
                             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
-                            LinearProgressIndicator(
+                            LinearWavyProgressIndicator(
                                 progress = { progress / 100f },
                                 modifier = Modifier.fillMaxWidth(),
                                 color = MaterialTheme.colorScheme.primary,
@@ -345,6 +342,7 @@ fun MessageBubble(
  * Displays different icons based on the message status: queued, sending, sent, delivered,
  * received, read, or failed.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StatusIcon(status: MessageStatus, tint: Color) {
     when (status) {
@@ -356,11 +354,10 @@ fun StatusIcon(status: MessageStatus, tint: Color) {
         )
         MessageStatus.SENDING -> {
             val sendingDesc = stringResource(R.string.message_status_sending)
-            CircularProgressIndicator(
+            LoadingIndicator(
                 modifier = Modifier
                     .size(StatusIconSizeSmall)
                     .semantics { contentDescription = sendingDesc },
-                strokeWidth = StatusIconStrokeWidth,
                 color = tint
             )
         }

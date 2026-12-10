@@ -97,7 +97,7 @@ data class ForwardDialogState(
  * - Multi-select support
  * - Progress indicator during forwarding
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ForwardMessageDialog(
     state: ForwardDialogState,
@@ -224,8 +224,8 @@ fun ForwardMessageDialog(
                 
                 // Loading indicator during forwarding
                 if (state.isForwarding) {
-                    LinearProgressIndicator(
-                        progress = state.forwardProgress.toFloat() / state.selectedPeerIds.size.coerceAtLeast(1),
+                    LinearWavyProgressIndicator(
+                        progress = { state.forwardProgress.toFloat() / state.selectedPeerIds.size.coerceAtLeast(1) },
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.primaryContainer
@@ -367,9 +367,8 @@ fun ForwardMessageDialog(
                     ) {
                         if (state.isForwarding) {
                             // Loading state with progress
-                            CircularProgressIndicator(
+                            LoadingIndicator(
                                 modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(Modifier.width(8.dp))

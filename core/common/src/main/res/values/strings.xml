@@ -308,6 +308,8 @@
     
     <!-- Chat Loading State -->
     <string name="chat_loading_desc">Loading messages</string>
+    <string name="chat_messages_load_error_title">Messages could not be loaded</string>
+    <string name="chat_messages_load_error_desc">The connection was interrupted. Try again.</string>
 
     <!-- Chat Error States - P0-02 -->
     <string name="chat_error_send_failed">Failed to send message</string>
@@ -349,6 +351,7 @@
 
     <!-- Discovery Screen -->
     <string name="discovery_screen_title">Nearby</string>
+    <string name="discovery_scanning_desc">Scanning for nearby devices</string>
     <string name="discovery_no_devices">No devices nearby</string>
     <string name="discovery_wifi_hint">Make sure Wi-Fi is enabled on other devices</string>
 

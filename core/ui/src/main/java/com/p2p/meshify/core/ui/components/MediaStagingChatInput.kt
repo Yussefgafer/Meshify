@@ -33,7 +33,8 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -79,6 +80,7 @@ import java.io.File
  * - Send enabled when text OR attachments exist
  * - Loading bar during send operation
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MediaStagingChatInput(
     textState: TextFieldValue,
@@ -282,9 +284,8 @@ fun MediaStagingChatInput(
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     if (isSending) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {

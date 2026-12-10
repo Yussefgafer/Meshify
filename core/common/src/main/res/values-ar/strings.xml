@@ -323,6 +323,8 @@
 
     <!-- Chat Loading State -->
     <string name="chat_loading_desc">جارٍ تحميل الرسائل</string>
+    <string name="chat_messages_load_error_title">تعذّر تحميل الرسائل</string>
+    <string name="chat_messages_load_error_desc">انقطع الاتصال. حاول مرة أخرى.</string>
 
     <!-- Chat Error States - P0-02 -->
     <string name="chat_error_send_failed">فشل إرسال الرسالة</string>
@@ -365,6 +367,7 @@
 
     <!-- Discovery Screen -->
     <string name="discovery_screen_title">الأجهزة القريبة</string>
+    <string name="discovery_scanning_desc">جارٍ البحث عن أجهزة قريبة</string>
     <string name="discovery_no_devices">لا توجد أجهزة قريبة</string>
     <string name="discovery_wifi_hint">تأكد من تفعيل الواي فاي على الأجهزة الأخرى</string>
 

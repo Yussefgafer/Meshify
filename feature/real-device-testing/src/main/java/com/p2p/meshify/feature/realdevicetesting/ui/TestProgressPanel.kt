@@ -15,9 +15,10 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +37,7 @@ import com.p2p.meshify.feature.realdevicetesting.model.TestResult
 import com.p2p.meshify.feature.realdevicetesting.model.TestScenario
 import com.p2p.meshify.feature.realdevicetesting.model.TestStatus
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TestProgressPanel(
     scenarios: List<TestScenario>,
@@ -82,14 +83,13 @@ fun TestProgressPanel(
                 )
             }
             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
-            LinearProgressIndicator(
+            LinearWavyProgressIndicator(
                 progress = { progressFraction },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp),
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                color = MaterialTheme.colorScheme.primary,
-                strokeCap = StrokeCap.Round
+                color = MaterialTheme.colorScheme.primary
             )
             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Sm))
 
@@ -100,9 +100,8 @@ fun TestProgressPanel(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(
+                    LoadingIndicator(
                         modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.padding(start = MeshifyDesignSystem.Spacing.Sm))
@@ -142,9 +141,8 @@ fun TestProgressPanel(
                                 StatusIcon(it.status)
                             }
                         } else if (isCurrent) {
-                            CircularProgressIndicator(
+                            LoadingIndicator(
                                 modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         } else {

@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -22,7 +21,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -37,10 +37,11 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,7 +52,7 @@ import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.SignalStrength
 import com.p2p.meshify.domain.model.TransportType
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DiscoveryScreen(
     viewModel: DiscoveryViewModel,
@@ -118,8 +119,8 @@ fun DiscoveryScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Wi-Fi disabled state (CHECK FIRST)
-            if (!uiState.isWifiEnabled) {
+            // Only LAN_ONLY truly requires Wi-Fi; BLE can discover without it.
+            if (uiState.showWifiRequired) {
                 WifiDisabledState(
                     onOpenSettings = {
                         val intent = Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
@@ -137,23 +138,16 @@ fun DiscoveryScreen(
                         onRetry = { viewModel.refresh() }
                     )
                 } else if (uiState.isSearching && uiState.discoveredPeers.isEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize()
+                    // MD3E: the loading indicator is the focus of the screen.
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        // Modern linear progress indicator with MD3E motion
-                        LinearProgressIndicator(
+                        val scanningDesc = stringResource(R.string.discovery_scanning_desc)
+                        ContainedLoadingIndicator(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                        )
-
-                        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-
-                        EmptyDiscoveryState(
-                            modifier = Modifier.fillMaxSize()
+                                .size(56.dp)
+                                .semantics { contentDescription = scanningDesc }
                         )
                     }
                 } else if (uiState.discoveredPeers.isEmpty()) {

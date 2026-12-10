@@ -54,9 +54,9 @@ class TransportEventTest {
 
     @Test
     fun deviceLost_equality() {
-        val a = TransportEvent.DeviceLost("peerA")
-        val b = TransportEvent.DeviceLost("peerA")
-        val c = TransportEvent.DeviceLost("peerB")
+        val a = TransportEvent.DeviceLost("peerA", TransportType.LAN)
+        val b = TransportEvent.DeviceLost("peerA", TransportType.LAN)
+        val c = TransportEvent.DeviceLost("peerB", TransportType.LAN)
         assertEquals(a, b)
         assertNotEquals(a, c)
     }
@@ -116,7 +116,7 @@ class TransportEventTest {
     fun sealedWhen_exhaustive() {
         val events: List<TransportEvent> = listOf(
             TransportEvent.DeviceDiscovered("a", "A", "addr"),
-            TransportEvent.DeviceLost("a"),
+            TransportEvent.DeviceLost("a", TransportType.LAN),
             TransportEvent.ConnectionEstablished("a"),
             TransportEvent.ConnectionLost("a", null),
             TransportEvent.PayloadReceived("a", Payload(senderId = "a", type = Payload.PayloadType.TEXT, data = ByteArray(0))),

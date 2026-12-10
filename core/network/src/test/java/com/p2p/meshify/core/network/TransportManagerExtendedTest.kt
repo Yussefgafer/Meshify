@@ -5,6 +5,7 @@ import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.domain.model.TransportMode
+import com.p2p.meshify.domain.model.TransportType
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -275,7 +276,7 @@ class TransportManagerExtendedTest {
             val e1 = awaitItem()
             assertTrue(e1 is TransportEvent.DeviceDiscovered)
 
-            ble.emit(TransportEvent.DeviceLost("peerA"))
+            ble.emit(TransportEvent.DeviceLost("peerA", TransportType.BLE))
             scope.advanceUntilIdle()
             val e2 = awaitItem()
             assertTrue(e2 is TransportEvent.DeviceLost)

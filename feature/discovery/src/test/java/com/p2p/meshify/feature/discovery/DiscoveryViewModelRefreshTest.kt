@@ -4,7 +4,9 @@ import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.domain.model.PeerDevice
+import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.model.TransportType
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.coVerify
 import io.mockk.every
@@ -31,6 +33,7 @@ class DiscoveryViewModelRefreshTest {
 
     private lateinit var transportManager: TransportManager
     private lateinit var wifiStateChecker: WifiStateChecker
+    private lateinit var settings: ISettingsRepository
     private lateinit var eventsFlow: MutableSharedFlow<TransportEvent>
 
     @Before
@@ -38,14 +41,17 @@ class DiscoveryViewModelRefreshTest {
         eventsFlow = MutableSharedFlow(extraBufferCapacity = 64)
         transportManager = mockk(relaxed = true)
         wifiStateChecker = mockk(relaxed = true)
+        settings = mockk(relaxed = true)
         every { transportManager.getAllEventsFlow() } returns eventsFlow
         every { transportManager.discoveredPeers } returns MutableStateFlow(emptyMap())
         every { wifiStateChecker.isWifiEnabled } returns true
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
+        every { settings.bleEnabled } returns MutableStateFlow(false)
     }
 
     @Test
     fun refresh_setsRefreshingAndSearchingBeforeStoppingDiscovery() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.refresh()
@@ -59,7 +65,7 @@ class DiscoveryViewModelRefreshTest {
 
     @Test
     fun refresh_restartsDiscoveryAfterCleanupDelay() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.refresh()
@@ -76,7 +82,7 @@ class DiscoveryViewModelRefreshTest {
 
     @Test
     fun refresh_finishesLifecycleAfterScanDelay() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         // Let the init fallback elapse so it is not conflated with refresh's own
         // DISCOVERY_SCAN_DELAY_MS window.
@@ -106,7 +112,7 @@ class DiscoveryViewModelRefreshTest {
 
     @Test
     fun refresh_clearsErrorMessagesBeforeRestartingDiscovery() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         eventsFlow.emit(TransportEvent.Error("previous fatal error"))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -136,7 +142,7 @@ class DiscoveryViewModelRefreshTest {
     @Test
     fun refresh_checksWifiState() = runTest {
         every { wifiStateChecker.isWifiEnabled } returns false
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.refresh()
@@ -149,14 +155,14 @@ class DiscoveryViewModelRefreshTest {
 
     @Test
     fun mergeAcrossThreeDiscoveriesKeepsStrongestNameAndBothTransports() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         eventsFlow.emit(discovered("shared", "Peer_abcd", -80, TransportType.LAN))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         eventsFlow.emit(discovered("other", "Temporary", -45, TransportType.BLE))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        eventsFlow.emit(TransportEvent.DeviceLost("other"))
+        eventsFlow.emit(TransportEvent.DeviceLost("other", TransportType.BLE))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         eventsFlow.emit(discovered("shared", "Alice", -55, TransportType.BLE))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -171,14 +177,14 @@ class DiscoveryViewModelRefreshTest {
 
     @Test
     fun deviceLostForOneTransportDoesNotRemovePeerDiscoveredOnAnotherTransport() = runTest {
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         eventsFlow.emit(discovered("shared", "Alice", -70, TransportType.LAN))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         eventsFlow.emit(discovered("shared", "Alice", -65, TransportType.BLE))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
-        eventsFlow.emit(TransportEvent.DeviceLost("shared"))
+        eventsFlow.emit(TransportEvent.DeviceLost("shared", TransportType.BLE))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         eventsFlow.emit(discovered("shared", "Alice", -60, TransportType.LAN))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -201,7 +207,7 @@ class DiscoveryViewModelRefreshTest {
         )
         every { transportManager.discoveredPeers } returns MutableStateFlow(mapOf("seeded" to seededPeer))
 
-        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         assertEquals(listOf(seededPeer), viewModel.uiState.value.discoveredPeers)

@@ -11,7 +11,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.domain.model.PeerDevice
+import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.model.TransportType
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.every
 import io.mockk.mockk
@@ -42,12 +44,16 @@ class DiscoveryScreenTest {
         every { tm.discoveredPeers } returns MutableStateFlow(emptyMap())
         val wifi = mockk<WifiStateChecker>(relaxed = true)
         every { wifi.isWifiEnabled } returns isWifiEnabled
-        val vm = DiscoveryViewModel(tm, wifi)
+        val settings = mockk<ISettingsRepository>(relaxed = true)
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
+        every { settings.bleEnabled } returns MutableStateFlow(false)
+        val vm = DiscoveryViewModel(tm, wifi, settings)
         injectDiscoveryState(vm, "_uiState", DiscoveryUiState(
             discoveredPeers = peers,
             isSearching = isSearching,
             errorMessage = error,
             isWifiEnabled = isWifiEnabled,
+            showWifiRequired = !isWifiEnabled,
             isRefreshing = isRefreshing
         ))
         return vm
@@ -67,10 +73,10 @@ class DiscoveryScreenTest {
         compose.onNodeWithText("Retry").assertIsDisplayed()
     }
 
-    @Test fun searchingWithEmptyShowsProgressEmpty() {
+    @Test fun searchingWithEmptyShowsCenteredIndicator() {
         val vm = createVm(isSearching = true, peers = emptyList())
         compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
-        compose.onNodeWithText("No devices nearby").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Scanning for nearby devices")).assertIsDisplayed()
     }
 
     @Test fun emptyShowsNoDevices() {

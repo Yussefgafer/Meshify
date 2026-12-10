@@ -28,6 +28,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -54,6 +57,11 @@ data class HistoryPrepended(val count: Int)
 /** Maximum number of transport type entries to keep in state map */
 private const val TRANSPORT_HISTORY_MAX_SIZE = 100
 
+/** Backoff for re-subscribing to the live message window after a failure */
+private const val OBSERVATION_RETRY_BASE_MS = 1_000L
+private const val OBSERVATION_RETRY_MAX_MS = 16_000L
+private const val OBSERVATION_MAX_BACKOFF_SHIFT = 4
+
 data class ChatUiState(
     val isLoading: Boolean = true,
     val messages: List<MessageEntity> = emptyList(),
@@ -72,6 +80,9 @@ data class ChatUiState(
     val uploadError: String? = null,
     val transportUsed: Map<String, TransportType> = emptyMap(),
     val successMessage: String? = null,
+    /** Live message-window observation failed; shown with a retry action.
+     *  Kept separate from sendError whose retry replays a failed message. */
+    val messagesError: String? = null,
     /** Set when the peer's handshake signaled no encryption support; the send
      *  is blocked until the user explicitly confirms "send unencrypted". */
     val pendingUnencryptedSend: PendingUnencryptedSend? = null
@@ -148,6 +159,21 @@ class ChatViewModel @Inject constructor(
     // ConcurrentHashMap for thread safety — invokeOnCompletion may run on a different dispatcher
     private val uploadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    private var messageObservationJob: Job? = null
+
+    // Older-than-window pages, prepended on demand by [loadOlderMessages].
+    // Declared BEFORE init {}: the window collector below starts eagerly on
+    // Dispatchers.Main.immediate and reads olderPages during construction.
+    // Declaring it after init leaves its backing field null at that point and
+    // combine() crashes with NPE on null Flow.collect.
+    private val olderPages = MutableStateFlow<List<MessageEntity>>(emptyList())
+    private var isLoadingOlder = false
+    private var hasNoMoreHistory = false
+
+    // One-shot events for the screen to restore scroll position after a history prepend
+    private val _historyPrepends = MutableSharedFlow<HistoryPrepended>(extraBufferCapacity = 8)
+    val historyPrepends: SharedFlow<HistoryPrepended> = _historyPrepends.asSharedFlow()
+
     init {
         initialDraft?.takeIf { it.isNotBlank() }?.let { draft ->
             _uiState.update { it.copy(inputText = draft, draftText = draft) }
@@ -157,32 +183,7 @@ class ChatViewModel @Inject constructor(
         } else {
             // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
             // older pages are prepended on demand via loadOlderMessages().
-            viewModelScope.launch {
-                try {
-                    combine(
-                        olderPages,
-                        chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
-                    ) { older, latest ->
-                        (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
-                    }
-                        .collect { messages ->
-                            Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
-                            _uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    messages = messages
-                                )
-                            }
-                            // This chat screen is actively observing the table, so
-                            // anything arriving now is being seen — keep the badge
-                            // cleared live instead of accumulating until re-entry.
-                            chatRepo.markChatAsRead(peerId)
-                        }
-                } catch (e: Exception) {
-                    Logger.e("ChatViewModel -> Failed to observe messages for peer $peerId", e)
-                    _uiState.update { it.copy(isLoading = false, sendError = context.getString(R.string.error_unknown)) }
-                }
-            }
+            observeMessageWindow()
 
             // Batched album attachments: one IN query per change of the visible groupIds
             // instead of one query per album bubble. Entries for groups still visible persist.
@@ -244,6 +245,73 @@ class ChatViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Observes the live message window and re-subscribes on failure.
+     *
+     * A collect that throws (or completes) used to end the only subscriber,
+     * leaving the chat empty for the rest of this ViewModel's lifetime. The
+     * loop below keeps it alive with capped exponential backoff, exposes a
+     * retryable error, and treats badge clearing as best-effort so a DB write
+     * failure there cannot kill the window observer.
+     */
+    private fun observeMessageWindow() {
+        messageObservationJob?.cancel()
+        messageObservationJob = viewModelScope.launch {
+            var backoffStep = 0
+            while (isActive) {
+                try {
+                    combine(
+                        olderPages,
+                        chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
+                    ) { older, latest ->
+                        (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
+                    }.collect { messages ->
+                        backoffStep = 0
+                        Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
+                        _uiState.update {
+                            it.copy(isLoading = false, messages = messages, messagesError = null)
+                        }
+                        // This screen is actively observing the table, so keep the
+                        // badge cleared live. Failure here is non-fatal: never let
+                        // it tear down the message observer.
+                        try {
+                            chatRepo.markChatAsRead(peerId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Logger.w("ChatViewModel -> Could not mark chat as read for $peerId: ${e.message}")
+                        }
+                    }
+                    // Room flows never complete normally; resubscribe anyway rather
+                    // than leaving a permanently empty window.
+                    Logger.w("ChatViewModel -> Message window observer completed for $peerId; resubscribing")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e("ChatViewModel -> Failed to observe messages for peer $peerId (attempt ${backoffStep + 1})", e)
+                }
+
+                _uiState.update {
+                    it.copy(isLoading = false, messagesError = context.getString(R.string.chat_messages_load_error_desc))
+                }
+                val backoff = minOf(
+                    OBSERVATION_RETRY_BASE_MS shl minOf(backoffStep, OBSERVATION_MAX_BACKOFF_SHIFT),
+                    OBSERVATION_RETRY_MAX_MS
+                )
+                backoffStep = minOf(backoffStep + 1, OBSERVATION_MAX_BACKOFF_SHIFT)
+                delay(backoff)
+                _uiState.update { it.copy(isLoading = true) }
+            }
+        }
+    }
+
+    /** Explicit retry from the error state — clears the error and shows the
+     *  loading indicator before cancelling any pending backoff. */
+    fun retryMessageObservation() {
+        _uiState.update { it.copy(messagesError = null, isLoading = true) }
+        observeMessageWindow()
     }
 
     fun onInputChanged(text: String) {
@@ -628,15 +696,6 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
-
-    // One-shot events for the screen to restore scroll position after a history prepend
-    private val _historyPrepends = MutableSharedFlow<HistoryPrepended>(extraBufferCapacity = 8)
-    val historyPrepends: SharedFlow<HistoryPrepended> = _historyPrepends.asSharedFlow()
-
-    // Older-than-window pages, prepended on demand by [loadOlderMessages]
-    private val olderPages = MutableStateFlow<List<MessageEntity>>(emptyList())
-    private var isLoadingOlder = false
-    private var hasNoMoreHistory = false
 
     /**
      * Loads one page of messages older than the oldest currently loaded message.

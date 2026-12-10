@@ -5,7 +5,9 @@ import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.domain.model.PeerDevice
+import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.model.TransportType
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.every
 import io.mockk.mockk
@@ -72,6 +74,7 @@ class DiscoveryViewModelTest {
     private val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
     private lateinit var transportManager: TransportManager
     private lateinit var wifiStateChecker: WifiStateChecker
+    private lateinit var settings: ISettingsRepository
     private var currentVm: DiscoveryViewModel? = null
 
     @Before
@@ -90,14 +93,17 @@ class DiscoveryViewModelTest {
     fun setUp() {
         transportManager = mockk(relaxed = true)
         wifiStateChecker = mockk(relaxed = true)
+        settings = mockk(relaxed = true)
 
         every { transportManager.getAllEventsFlow() } returns eventsFlow
         every { transportManager.discoveredPeers } returns MutableStateFlow(emptyMap())
         every { wifiStateChecker.isWifiEnabled } returns true
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
+        every { settings.bleEnabled } returns MutableStateFlow(false)
     }
 
     private fun newVm(): DiscoveryViewModel =
-        DiscoveryViewModel(transportManager, wifiStateChecker).also { currentVm = it }
+        DiscoveryViewModel(transportManager, wifiStateChecker, settings).also { currentVm = it }
 
     private fun discovered(deviceId: String, name: String, rssi: Int?, transportType: TransportType) =
         TransportEvent.DeviceDiscovered(
@@ -137,7 +143,7 @@ class DiscoveryViewModelTest {
         runCurrent()
         assertEquals(2, vm.uiState.value.discoveredPeers.size)
 
-        eventsFlow.emit(TransportEvent.DeviceLost("p1"))
+        eventsFlow.emit(TransportEvent.DeviceLost("p1", TransportType.LAN))
         runCurrent()
 
         val peers = vm.uiState.value.discoveredPeers
@@ -241,7 +247,7 @@ class DiscoveryViewModelTest {
         )
         every { transportManager.discoveredPeers } returns MutableStateFlow(seeded)
 
-        val vm = DiscoveryViewModel(transportManager, wifiStateChecker)
+        val vm = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         runCurrent()
 
         val peers = vm.uiState.value.discoveredPeers
@@ -259,6 +265,43 @@ class DiscoveryViewModelTest {
 
         assertFalse(vm.uiState.value.isWifiEnabled)
         assertFalse(vm.uiState.value.canDiscover)
+    }
+
+    @Test
+    fun `BLE_ONLY with Wi-Fi off still allows discovery`() = runTest {
+        every { wifiStateChecker.isWifiEnabled } returns false
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.BLE_ONLY)
+        every { settings.bleEnabled } returns MutableStateFlow(true)
+
+        val vm = newVm()
+        runCurrent()
+
+        assertTrue(vm.uiState.value.canDiscover)
+        assertFalse(vm.uiState.value.showWifiRequired)
+    }
+
+    @Test
+    fun `MULTI_PATH with BLE only and no Wi-Fi still allows discovery`() = runTest {
+        every { wifiStateChecker.isWifiEnabled } returns false
+        every { settings.bleEnabled } returns MutableStateFlow(true)
+
+        val vm = newVm()
+        runCurrent()
+
+        assertTrue(vm.uiState.value.canDiscover)
+        assertFalse(vm.uiState.value.showWifiRequired)
+    }
+
+    @Test
+    fun `LAN_ONLY with Wi-Fi off blocks discovery and shows Wi-Fi requirement`() = runTest {
+        every { wifiStateChecker.isWifiEnabled } returns false
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.LAN_ONLY)
+
+        val vm = newVm()
+        runCurrent()
+
+        assertFalse(vm.uiState.value.canDiscover)
+        assertTrue(vm.uiState.value.showWifiRequired)
     }
 
     @Test

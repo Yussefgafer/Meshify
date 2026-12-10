@@ -13,6 +13,7 @@ import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.model.TransportMode
+import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
 import io.mockk.coEvery
@@ -274,7 +275,7 @@ class MeshifyAppTest {
         testScheduler.advanceUntilIdle()
 
         eventsFlow.emit(TransportEvent.DeviceDiscovered("d1", "Peer One", "10.0.0.1", rssi = -42))
-        eventsFlow.emit(TransportEvent.DeviceLost("d1"))
+        eventsFlow.emit(TransportEvent.DeviceLost("d1", TransportType.LAN))
         eventsFlow.emit(TransportEvent.ConnectionEstablished("d1"))
         eventsFlow.emit(TransportEvent.ConnectionLost("d1", reason = null))
         eventsFlow.emit(TransportEvent.Error("oops", null))

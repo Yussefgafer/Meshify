@@ -128,7 +128,7 @@ class TransportManagerTest {
             lan.emit(TransportEvent.DeviceDiscovered("peerA", "Alice", "10.0.0.2"))
             scope.advanceUntilIdle()
             awaitItem()
-            lan.emit(TransportEvent.DeviceLost("peerA"))
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.LAN))
             scope.advanceUntilIdle()
             assertEquals(emptyMap<String, PeerDevice>(), awaitItem())
             cancelAndIgnoreRemainingEvents()

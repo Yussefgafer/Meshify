@@ -12,6 +12,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,14 +109,15 @@ class LanTransportFailureIntegrationTest {
             Result.failure(SocketTimeoutException("timeout"))
         val payload = payload()
         val lostEvents = mutableListOf<TransportEvent>()
-        val collector = CoroutineScope(Dispatchers.Default).launch {
+        // UNDISPATCHED subscribes synchronously before the first send, so no
+        // DeviceLost event is lost when the machine is loaded.
+        val collector = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) {
             transport.events.collect { event ->
                 if (event is TransportEvent.DeviceLost && event.deviceId == "peer") {
                     lostEvents += event
                 }
             }
         }
-
         repeat(AppConfig.FAILURE_MAX_FAILURES - 1) {
             transport.sendPayload("peer", payload)
             delay(10)
@@ -145,14 +147,15 @@ class LanTransportFailureIntegrationTest {
             Result.failure(SocketTimeoutException("timeout"))
         val payload = payload()
         val lostEvents = mutableListOf<TransportEvent>()
-        val collector = CoroutineScope(Dispatchers.Default).launch {
+        // UNDISPATCHED subscribes synchronously before the first send, so no
+        // DeviceLost event is lost when the machine is loaded.
+        val collector = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) {
             transport.events.collect { event ->
                 if (event is TransportEvent.DeviceLost && event.deviceId == "peer") {
                     lostEvents += event
                 }
             }
         }
-
         val scatteredTimes = listOf(
             0L,
             AppConfig.FAILURE_WINDOW_MS / 3,

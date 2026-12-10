@@ -22,8 +22,9 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ import com.p2p.meshify.feature.realdevicetesting.model.SignalLevel
 
 private val PEER_LIST_MAX_HEIGHT = 300.dp
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DiscoveredPeerList(
     peers: List<DiscoveredPeer>,
@@ -76,10 +78,7 @@ fun DiscoveredPeerList(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp
-                    )
+                    LoadingIndicator(modifier = Modifier.size(24.dp))
                     Spacer(Modifier.padding(start = MeshifyDesignSystem.Spacing.Sm))
                     Text(
                         text = stringResource(R.string.peer_selection_scanning),

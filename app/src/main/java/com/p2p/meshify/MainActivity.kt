@@ -288,7 +288,11 @@ class MainActivity : ComponentActivity() {
                                             factory = object : androidx.lifecycle.ViewModelProvider.Factory {
                                                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                                                     @Suppress("UNCHECKED_CAST")
-                                                    return DiscoveryViewModel(app.transportManager, app.wifiStateChecker) as T
+                                                    return DiscoveryViewModel(
+                                                        app.transportManager,
+                                                        app.wifiStateChecker,
+                                                        app.settingsRepository
+                                                    ) as T
                                                 }
                                             }
                                         )

@@ -56,6 +56,19 @@ class ChatScreenTest {
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
 
+    @Test fun `load error owns empty chat without mixing with no-messages state`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(isLoading = false, messages = emptyList(), messagesError = "Failed")
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        compose.onNodeWithText("Messages could not be loaded").assertIsDisplayed()
+        compose.onNodeWithText("No messages yet").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+    }
+
     @Test fun `selection mode top bar appears when selectedMessages not empty`() {
         val vm = createVm()
         injectChatState(vm, "_selectedMessages", setOf("m1"))

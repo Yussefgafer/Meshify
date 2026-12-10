@@ -134,7 +134,10 @@ class LanTransportImplTest {
         nsdManager = mockk(relaxed = true)
         connectivityManager = mockk(relaxed = true)
 
-        incomingFlow = MutableSharedFlow(extraBufferCapacity = 64)
+        // replay=1 keeps the payload if the transport's collector is still
+        // starting when a test emits — otherwise the event is silently lost
+        // under load and the test times out.
+        incomingFlow = MutableSharedFlow(replay = 1, extraBufferCapacity = 64)
         socketManager = mockk(relaxed = true)
         every { socketManager.incomingPayloads } returns incomingFlow
         coEvery { socketManager.startListening() } returns Unit

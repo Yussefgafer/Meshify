@@ -23,8 +23,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -228,6 +229,7 @@ private fun InitialStateContent(onRunPreflight: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RunningPreflightContent(state: RealDeviceTestingUiState.RunningPreflight) {
     TestingCard(
@@ -239,10 +241,9 @@ private fun RunningPreflightContent(state: RealDeviceTestingUiState.RunningPrefl
             modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            CircularProgressIndicator(
+            ContainedLoadingIndicator(
                 modifier = Modifier.size(48.dp),
-                strokeWidth = 3.dp,
-                color = MaterialTheme.colorScheme.primary
+                indicatorColor = MaterialTheme.colorScheme.primary
             )
             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Md))
             Text(

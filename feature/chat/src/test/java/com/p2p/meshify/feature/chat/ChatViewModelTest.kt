@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -29,6 +30,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,6 +40,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Unit tests for [ChatViewModel].
@@ -183,6 +186,74 @@ class ChatViewModelTest {
     )
 
     private val peerId get() = "peer-1"
+
+    // ===== init / construction =====
+
+    /**
+     * Regression: on device viewModelScope uses Dispatchers.Main.immediate, so
+     * init's launch starts synchronously inside the constructor. If any Flow it
+     * reads is declared after init {}, its backing field is still null and
+     * combine() throws NPE. StandardTestDispatcher (used by the rest of this
+     * suite) defers the coroutine and cannot catch this — hence Unconfined here.
+     */
+    @Test
+    fun `init - eager Main dispatcher sees initialized olderPages flow`() = runTest {
+        val eagerMain = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(eagerMain)
+        try {
+            latestMessagesFlow.value = listOf(
+                messageEntity(id = "m-2", timestamp = 2L),
+                messageEntity(id = "m-1", timestamp = 1L)
+            )
+
+            val vm = newVm() // construction itself must not throw
+            advanceUntilIdle()
+
+            assertEquals(listOf("m-1", "m-2"), vm.uiState.value.messages.map { it.id })
+            assertNull(vm.uiState.value.sendError)
+        } finally {
+            Dispatchers.setMain(mainRule.dispatcher)
+        }
+    }
+
+    @Test
+    fun `observation failure exposes retryable error and explicit retry recovers`() = runTest {
+        every { repository.observeLatestMessages(any(), any()) } returns
+            flow<List<MessageEntity>> { throw IOException("db locked") }
+
+        val vm = newVm()
+        runCurrent() // process the failure, but not the backoff delay
+
+        assertNotNull(vm.uiState.value.messagesError)
+        assertNull(vm.uiState.value.sendError) // observation error is not a send error
+
+        latestMessagesFlow.value = listOf(
+            messageEntity(id = "m-1", timestamp = 1L),
+            messageEntity(id = "m-2", timestamp = 2L)
+        )
+        every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
+
+        vm.retryMessageObservation()
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.messagesError)
+        assertEquals(listOf("m-1", "m-2"), vm.uiState.value.messages.map { it.id })
+    }
+
+    @Test
+    fun `observation failure self-heals by resubscribing after backoff`() = runTest {
+        every { repository.observeLatestMessages(any(), any()) } returnsMany listOf(
+            flow<List<MessageEntity>> { throw IOException("db locked") },
+            latestMessagesFlow
+        )
+        latestMessagesFlow.value = listOf(messageEntity(id = "m-1"))
+
+        val vm = newVm()
+        advanceUntilIdle() // advances the virtual backoff delay too
+
+        assertNull(vm.uiState.value.messagesError)
+        assertEquals(listOf("m-1"), vm.uiState.value.messages.map { it.id })
+    }
 
     // ===== sendMessage =====
 

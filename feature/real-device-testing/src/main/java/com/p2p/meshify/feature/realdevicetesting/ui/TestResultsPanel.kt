@@ -25,8 +25,9 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +54,7 @@ import com.p2p.meshify.feature.realdevicetesting.model.TestStatus
 
 private val RESULTS_LIST_MAX_HEIGHT = 400.dp
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TestResultsPanel(
     scenarios: List<TestScenario>,
@@ -180,9 +182,8 @@ fun TestResultsPanel(
                     modifier = Modifier.weight(1f)
                 ) {
                     if (isExporting) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.padding(start = MeshifyDesignSystem.Spacing.Xs))
@@ -223,9 +224,8 @@ fun TestResultsPanel(
                 )
             ) {
                 if (isCleaning) {
-                    CircularProgressIndicator(
+                    LoadingIndicator(
                         modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.error
                     )
                     Spacer(Modifier.padding(start = MeshifyDesignSystem.Spacing.Xs))

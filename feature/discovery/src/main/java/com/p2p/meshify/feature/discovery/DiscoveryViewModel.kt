@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.SignalStrength
+import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.model.TransportType
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
@@ -33,7 +35,11 @@ data class DiscoveryUiState(
     val errorMessage: String? = null,
     val nonFatalError: String? = null,
     val isWifiEnabled: Boolean = true,
-    val canDiscover: Boolean = true
+    val canDiscover: Boolean = true,
+    /** True only when LAN is the sole usable transport and has no connection. */
+    val showWifiRequired: Boolean = false,
+    val transportMode: TransportMode = TransportMode.MULTI_PATH,
+    val bleEnabled: Boolean = false
 )
 
 /**
@@ -43,15 +49,33 @@ data class DiscoveryUiState(
 @HiltViewModel
 class DiscoveryViewModel @Inject constructor(
     private val transportManager: TransportManager,
-    private val wifiStateChecker: WifiStateChecker
+    private val wifiStateChecker: WifiStateChecker,
+    private val settings: ISettingsRepository
 ) : ViewModel() {
 
     internal fun checkWifiState() {
-        val isWifiEnabled = wifiStateChecker.isWifiEnabled
+        updateCapability(wifiAvailable = wifiStateChecker.isWifiEnabled)
+    }
+
+    /** LAN may be off while BLE is active — only block discovery when the
+     *  selected mode actually requires LAN. */
+    private fun updateCapability(
+        wifiAvailable: Boolean = _uiState.value.isWifiEnabled,
+        mode: TransportMode = _uiState.value.transportMode,
+        bleEnabled: Boolean = _uiState.value.bleEnabled
+    ) {
+        val canDiscover = when (mode) {
+            TransportMode.LAN_ONLY -> wifiAvailable
+            TransportMode.BLE_ONLY -> bleEnabled
+            TransportMode.MULTI_PATH, TransportMode.AUTO -> wifiAvailable || bleEnabled
+        }
         _uiState.update {
             it.copy(
-                isWifiEnabled = isWifiEnabled,
-                canDiscover = isWifiEnabled
+                isWifiEnabled = wifiAvailable,
+                transportMode = mode,
+                bleEnabled = bleEnabled,
+                canDiscover = canDiscover,
+                showWifiRequired = mode == TransportMode.LAN_ONLY && !wifiAvailable
             )
         }
     }
@@ -72,6 +96,12 @@ class DiscoveryViewModel @Inject constructor(
         peerMap.putAll(transportManager.discoveredPeers.value)
         _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
         checkWifiState()
+        viewModelScope.launch {
+            settings.transportMode.collect { mode -> updateCapability(mode = mode) }
+        }
+        viewModelScope.launch {
+            settings.bleEnabled.collect { enabled -> updateCapability(bleEnabled = enabled) }
+        }
         // Fallback so the spinner does not spin forever if no DeviceDiscovered ever
         // arrives; handleDeviceDiscovered clears it earlier the moment a peer shows up,
         // and refresh() manages its own scan-bound isSearching lifecycle.

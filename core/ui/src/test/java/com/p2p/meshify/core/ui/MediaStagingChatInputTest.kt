@@ -218,7 +218,7 @@ class MediaStagingChatInputTest {
                 )
             }
         }
-        // When isSending, Send icon is replaced by CircularProgressIndicator — no Send node exists.
+        // When isSending, Send icon is replaced by the MD3E LoadingIndicator — no Send node exists.
         rule.onNodeWithContentDescription("Send").assertDoesNotExist()
         assertTrue(!sendClicked)
     }
@@ -256,7 +256,7 @@ class MediaStagingChatInputTest {
     }
 
     @Test fun `isSending shows progress and hides send icon behavior`() {
-        // isSending renders CircularProgressIndicator instead of Send icon, but contentDescription Send still present?
+        // isSending renders LoadingIndicator instead of Send icon, but contentDescription Send still present?
         // Verify composable mounts without crash and send not clickable
         var sendClicked = false
         rule.setContent {

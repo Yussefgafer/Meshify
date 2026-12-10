@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -19,9 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,12 +62,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.ui.components.ForwardMessageDialog
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.components.FullImageViewer
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.core.ui.hooks.HapticPattern
@@ -112,7 +120,7 @@ private const val SEARCH_BAR_BORDER_ALPHA = 0.5f
  * @param peerName Display name of the chat peer
  * @param onBackClick Callback invoked when the user navigates back
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
@@ -383,8 +391,10 @@ fun ChatScreen(
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // Initial loading state
-            if (uiState.messages.isEmpty() && uiState.isLoading && !isSearching) {
+            val loadError = uiState.messagesError
+
+            // MD3E indeterminate loading: the indicator is the focus of the screen.
+            if (uiState.messages.isEmpty() && uiState.isLoading && loadError == null && !isSearching) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -392,16 +402,57 @@ fun ChatScreen(
                     val loadingDesc = stringResource(R.string.chat_loading_desc)
                     Surface(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(56.dp)
                             .semantics { contentDescription = loadingDesc },
                         shape = MeshifyDesignSystem.Shapes.IconContainer,
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(32.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 3.dp
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            ContainedLoadingIndicator(modifier = Modifier.size(40.dp))
+                        }
+                    }
+                }
+            }
+
+            // MD3E error state: an MD3E shape holding the icon, one line of
+            // explanation and a retry action — not a transient snackbar.
+            if (loadError != null && uiState.messages.isEmpty() && !isSearching) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md, Alignment.CenterVertically)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(112.dp),
+                        shape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) },
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Error,
+                                contentDescription = null,
+                                modifier = Modifier.size(56.dp),
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.chat_messages_load_error_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = { viewModel.retryMessageObservation() },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(stringResource(R.string.notification_action_retry))
                     }
                 }
             }
@@ -412,41 +463,73 @@ fun ChatScreen(
                     results = searchResults,
                     query = searchQuery
                 )
-            } else {
-                // Message list
-                MessageList(
-                messages = uiState.messages,
-                isLoading = uiState.isLoading,
-                selectedMessages = selectedMessages,
-                uploadProgressMap = uploadProgressMap,
-                transportUsed = uiState.transportUsed,
-                peerName = peerName,
-                listState = listState,
-                attachmentsByGroupId = uiState.attachmentsByGroupId,
-                replyById = uiState.replyById,
-                onLongClick = { message ->
-                    haptics.perform(HapticPattern.Pop)
-                    if (selectedMessages.isEmpty()) {
-                        menuMessage = message
-                    } else {
-                        viewModel.toggleMessageSelection(message.id)
+            } else if (loadError == null || uiState.messages.isNotEmpty()) {
+                // The dedicated error empty-state owns the screen when the
+                // window is empty and failed — never stack MessageList's own
+                // "No messages yet" empty state on top of it.
+                // Keep loaded history visible on a transient refresh failure;
+                // offer retry inline instead of hiding the conversation.
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (loadError != null && uiState.messages.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = loadError,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                TextButton(onClick = { viewModel.retryMessageObservation() }) {
+                                    Text(stringResource(R.string.notification_action_retry))
+                                }
+                            }
+                        }
                     }
-                },
-                onClick = { message ->
-                    if (selectedMessages.isNotEmpty()) {
-                        viewModel.toggleMessageSelection(message.id)
-                    }
-                },
-                onImageClick = { imagePath ->
-                    haptics.perform(HapticPattern.Pop)
-                    selectedFullImage = imagePath
-                },
-                onReaction = { messageId, reaction ->
-                    haptics.perform(HapticPattern.Tick)
-                    viewModel.addReaction(messageId, reaction)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                    MessageList(
+                    messages = uiState.messages,
+                    isLoading = uiState.isLoading,
+                    selectedMessages = selectedMessages,
+                    uploadProgressMap = uploadProgressMap,
+                    transportUsed = uiState.transportUsed,
+                    peerName = peerName,
+                    listState = listState,
+                    attachmentsByGroupId = uiState.attachmentsByGroupId,
+                    replyById = uiState.replyById,
+                    onLongClick = { message ->
+                        haptics.perform(HapticPattern.Pop)
+                        if (selectedMessages.isEmpty()) {
+                            menuMessage = message
+                        } else {
+                            viewModel.toggleMessageSelection(message.id)
+                        }
+                    },
+                    onClick = { message ->
+                        if (selectedMessages.isNotEmpty()) {
+                            viewModel.toggleMessageSelection(message.id)
+                        }
+                    },
+                    onImageClick = { imagePath ->
+                        haptics.perform(HapticPattern.Pop)
+                        selectedFullImage = imagePath
+                    },
+                    onReaction = { messageId, reaction ->
+                        haptics.perform(HapticPattern.Tick)
+                        viewModel.addReaction(messageId, reaction)
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                    )
+                }
             }
 
             // Scroll to bottom FAB (hidden during search)
