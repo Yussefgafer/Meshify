@@ -1,4 +1,7 @@
 V1.1.6
+- [Feat] V5 wire format with file metadata and improved retry — new payload version carrying file metadata (name, size, mimeType) and retry semantics.
+- [Fix] Delete-for-everyone, search flow, and device-lost race — chat deletion, search result delivery, and transport device-lost timing.
+- [Test] Migration and delete-message tests — Room migration validation and delete-message branching coverage.
 
 
 V1.1.5
