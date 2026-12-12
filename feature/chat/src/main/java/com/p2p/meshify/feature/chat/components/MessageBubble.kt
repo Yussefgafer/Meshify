@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -33,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,10 +45,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
@@ -62,22 +62,6 @@ import com.p2p.meshify.core.common.R
 import java.io.File
 
 
-
-/**
- * Status indicator icon size for standard states */
-private val StatusIconSize = 14.dp
-
-/**
- * Status indicator icon size for the sending spinner */
-private val StatusIconSizeSmall = 12.dp
-
-/**
- * Status icon alpha for queued (dim, waiting) */
-private const val StatusAlphaQueued = 0.5f
-
-/**
- * Status icon alpha for sent/delivered/received (medium confidence) */
-private const val StatusAlphaDefault = 0.7f
 
 /**
  * Individual message bubble composable displaying message content, status, and reactions.
@@ -107,11 +91,21 @@ fun MessageBubble(
     isSelected: Boolean = false,
     uploadProgress: Int? = null,
     transportType: TransportType? = null,
+    /** Resolved once by the screen off the main thread; see ChatScreen's IO pass. */
+    mediaAvailable: Boolean = true,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit,
     onImageClick: (String) -> Unit,
     onReactionClick: (String?) -> Unit
 ) {
+    val context = LocalContext.current
+    // Stable request identity: rebuilding this inline makes Coil re-decode the
+    // image on every recomposition of every visible bubble.
+    val imageRequest = remember(context, message.mediaPath) {
+        message.mediaPath?.let { path ->
+            ImageRequest.Builder(context).data(File(path)).crossfade(true).build()
+        }
+    }
     val alignment = if (message.isFromMe) Alignment.End else Alignment.Start
     val containerColor = if (message.isFromMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
     val contentColor = if (message.isFromMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
@@ -132,7 +126,7 @@ fun MessageBubble(
             Surface(
                 shape = bubbleShape,
                 color = if (isSelected) {
-                    containerColor.copy(alpha = 0.7f)
+                    containerColor.copy(alpha = AppConfig.ChatUi.SELECTED_BUBBLE_ALPHA)
                 } else {
                     containerColor
                 },
@@ -150,7 +144,7 @@ fun MessageBubble(
                             text = stringResource(R.string.chat_message_deleted),
                             style = MaterialTheme.typography.bodyMedium,
                             fontStyle = FontStyle.Italic,
-                            color = contentColor.copy(alpha = 0.6f)
+                            color = contentColor.copy(alpha = AppConfig.ChatUi.DELETED_TEXT_ALPHA)
                         )
                     } else {
                         if (message.replyToId != null) {
@@ -160,16 +154,19 @@ fun MessageBubble(
                                 else -> stringResource(R.string.chat_reply_unavailable)
                             }
                             Surface(
-                                color = contentColor.copy(alpha = 0.08f),
+                                color = contentColor.copy(alpha = AppConfig.ChatUi.QUOTE_SURFACE_ALPHA),
                                 shape = MeshifyDesignSystem.Shapes.CardSmall,
-                                modifier = Modifier.padding(bottom = 6.dp)
+                                modifier = Modifier.padding(bottom = MeshifyDesignSystem.Spacing.Xs)
                             ) {
                                 Text(
                                     text = quoteText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 2,
+                                    maxLines = AppConfig.ChatUi.QUOTE_MAX_LINES,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = AppConfig.ChatUi.QUOTE_PADDING_H_DP.dp,
+                                        vertical = AppConfig.ChatUi.QUOTE_PADDING_V_DP.dp
+                                    ),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -179,8 +176,7 @@ fun MessageBubble(
                         message.text?.let {
                             Text(
                                 text = it,
-                                style = MaterialTheme.typography.bodyLarge,
-                                lineHeight = 22.sp
+                                style = MaterialTheme.typography.bodyLarge
                             )
                         }
 
@@ -197,18 +193,17 @@ fun MessageBubble(
                             message.mediaPath?.let { path ->
                                 if (message.text != null) Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
 
-                                val file = File(path)
-                                if (file.exists()) {
+                                if (mediaAvailable) {
                                     when (message.type) {
                                         MessageType.IMAGE -> {
                                             AsyncImage(
-                                                model = ImageRequest.Builder(LocalContext.current)
-                                                    .data(File(path))
-                                                    .crossfade(true)
-                                                    .build(),
+                                                model = imageRequest,
                                                 contentDescription = stringResource(R.string.message_image),
                                                 modifier = Modifier
-                                                    .sizeIn(maxWidth = 260.dp, maxHeight = 320.dp)
+                                                    .sizeIn(
+                                                        maxWidth = AppConfig.ChatUi.IMAGE_MAX_WIDTH_DP.dp,
+                                                        maxHeight = AppConfig.ChatUi.IMAGE_MAX_HEIGHT_DP.dp
+                                                    )
                                                     .clip(MeshifyDesignSystem.Shapes.CardSmall)
                                                     .clickable { onImageClick(path) },
                                                 contentScale = ContentScale.Crop
@@ -218,31 +213,36 @@ fun MessageBubble(
                                             VideoPlayer(
                                                 videoUri = Uri.fromFile(File(path)),
                                                 modifier = Modifier
-                                                    .width(260.dp)
-                                                    .height(180.dp)
+                                                    .width(AppConfig.ChatUi.VIDEO_WIDTH_DP.dp)
+                                                    .height(AppConfig.ChatUi.VIDEO_HEIGHT_DP.dp)
                                                     .clip(MeshifyDesignSystem.Shapes.CardSmall)
                                             )
                                         }
                                         else -> {
                                             Text(
-                                                stringResource(R.string.chat_message_file_prefix) + file.name,
+                                                stringResource(R.string.chat_message_file_prefix) + File(path).name,
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
                                     }
                                 } else {
-                                    // Show placeholder when file is missing
+                                    // Placeholder when the media file is gone.
                                     Surface(
-                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(
+                                            alpha = AppConfig.ChatUi.MISSING_MEDIA_ALPHA
+                                        ),
                                         shape = MeshifyDesignSystem.Shapes.Card,
                                         modifier = Modifier
-                                            .sizeIn(maxWidth = 260.dp, maxHeight = 120.dp)
-                                            .padding(vertical = 8.dp)
+                                            .sizeIn(
+                                                maxWidth = AppConfig.ChatUi.IMAGE_MAX_WIDTH_DP.dp,
+                                                maxHeight = AppConfig.ChatUi.MISSING_MEDIA_MAX_HEIGHT_DP.dp
+                                            )
+                                            .padding(vertical = MeshifyDesignSystem.Spacing.Xs)
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(16.dp),
+                                                .padding(AppConfig.ChatUi.MISSING_MEDIA_PADDING_DP.dp),
                                             horizontalArrangement = Arrangement.Center,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -250,9 +250,9 @@ fun MessageBubble(
                                                 Icons.Default.BrokenImage,
                                                 contentDescription = stringResource(R.string.chat_message_media_not_found),
                                                 tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(24.dp)
+                                                modifier = Modifier.size(AppConfig.ChatUi.MISSING_MEDIA_ICON_DP.dp)
                                             )
-                                            Spacer(Modifier.width(8.dp))
+                                            Spacer(Modifier.width(AppConfig.ChatUi.MISSING_MEDIA_GAP_DP.dp))
                                             Text(
                                                 text = stringResource(R.string.chat_message_media_not_found),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -268,7 +268,7 @@ fun MessageBubble(
                         uploadProgress?.let { progress ->
                             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
                             LinearWavyProgressIndicator(
-                                progress = { progress / 100f },
+                                progress = { progress / AppConfig.ChatUi.PROGRESS_PERCENT_MAX.toFloat() },
                                 modifier = Modifier.fillMaxWidth(),
                                 color = MaterialTheme.colorScheme.primary,
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -293,12 +293,11 @@ fun MessageBubble(
                         Text(
                             text = com.p2p.meshify.core.common.util.formatMessageTime(message.timestamp),
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            color = contentColor.copy(alpha = 0.6f)
+                            color = contentColor.copy(alpha = AppConfig.ChatUi.TIMESTAMP_ALPHA)
                         )
 
                         if (message.isFromMe) {
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(AppConfig.ChatUi.STATUS_GAP_DP.dp))
                             StatusIcon(message.status, contentColor)
                             // Transport type indicator (only for non-LAN)
                             transportType?.let { type ->
@@ -310,22 +309,26 @@ fun MessageBubble(
                         }
                     }
 
-                    // Reaction badge
+                    // Reaction lives in layout flow. The old Modifier.offset only
+                    // moved the drawing, so it painted over the next bubble (and
+                    // over neighbouring text in RTL).
                     message.reaction?.let { reaction ->
                         Surface(
-                            modifier = Modifier.offset(
-                                y = (-12).dp,
-                                x = if (message.isFromMe) (-12).dp else 12.dp
-                            ),
+                            modifier = Modifier
+                                .align(alignment)
+                                .padding(top = MeshifyDesignSystem.Spacing.Xxs),
                             shape = MeshifyDesignSystem.Shapes.CardSmall,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             tonalElevation = MeshifyDesignSystem.Elevation.Level2,
                             onClick = { onReactionClick(null) }
                         ) {
                             Text(
-                                reaction,
-                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                fontSize = 14.sp
+                                text = reaction,
+                                modifier = Modifier.padding(
+                                    horizontal = AppConfig.ChatUi.REACTION_PADDING_H_DP.dp,
+                                    vertical = AppConfig.ChatUi.REACTION_PADDING_V_DP.dp
+                                ),
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }
@@ -349,14 +352,14 @@ fun StatusIcon(status: MessageStatus, tint: Color) {
         MessageStatus.QUEUED -> Icon(
             Icons.Default.Schedule,
             stringResource(R.string.message_status_queued),
-            modifier = Modifier.size(StatusIconSize),
-            tint = tint.copy(StatusAlphaQueued)
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
+            tint = tint.copy(AppConfig.ChatUi.STATUS_ALPHA_QUEUED)
         )
         MessageStatus.SENDING -> {
             val sendingDesc = stringResource(R.string.message_status_sending)
             LoadingIndicator(
                 modifier = Modifier
-                    .size(StatusIconSizeSmall)
+                    .size(AppConfig.ChatUi.STATUS_ICON_SMALL_SIZE_DP.dp)
                     .semantics { contentDescription = sendingDesc },
                 color = tint
             )
@@ -364,31 +367,31 @@ fun StatusIcon(status: MessageStatus, tint: Color) {
         MessageStatus.SENT -> Icon(
             Icons.Default.Check,
             stringResource(R.string.message_status_sent),
-            modifier = Modifier.size(StatusIconSize),
-            tint = tint.copy(StatusAlphaDefault)
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
+            tint = tint.copy(AppConfig.ChatUi.STATUS_ALPHA_DEFAULT)
         )
         MessageStatus.DELIVERED -> Icon(
             Icons.Default.DoneAll,
             stringResource(R.string.message_status_delivered),
-            modifier = Modifier.size(StatusIconSize),
-            tint = tint.copy(StatusAlphaDefault)
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
+            tint = tint.copy(AppConfig.ChatUi.STATUS_ALPHA_DEFAULT)
         )
         MessageStatus.RECEIVED -> Icon(
             Icons.Default.Done,
             stringResource(R.string.message_status_received),
-            modifier = Modifier.size(StatusIconSize),
-            tint = tint.copy(StatusAlphaDefault)
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
+            tint = tint.copy(AppConfig.ChatUi.STATUS_ALPHA_DEFAULT)
         )
         MessageStatus.READ -> Icon(
             Icons.Default.DoneAll,
             stringResource(R.string.message_status_read),
-            modifier = Modifier.size(StatusIconSize),
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
             tint = MaterialTheme.colorScheme.tertiary
         )
         MessageStatus.FAILED -> Icon(
             Icons.Default.Error,
             stringResource(R.string.message_status_failed),
-            modifier = Modifier.size(StatusIconSize),
+            modifier = Modifier.size(AppConfig.ChatUi.STATUS_ICON_SIZE_DP.dp),
             tint = MaterialTheme.colorScheme.error
         )
     }
@@ -406,7 +409,7 @@ private fun TransportTypeIcon(transportType: TransportType, tint: Color) {
                 imageVector = Icons.Default.Bluetooth,
                 contentDescription = stringResource(R.string.chat_content_desc_transport_icon),
                 modifier = Modifier.size(MeshifyDesignSystem.Spacing.Xxs),
-                tint = tint.copy(alpha = 0.7f)
+                tint = tint.copy(alpha = AppConfig.ChatUi.TRANSPORT_ICON_ALPHA)
             )
         }
         TransportType.BOTH -> {
@@ -414,7 +417,7 @@ private fun TransportTypeIcon(transportType: TransportType, tint: Color) {
                 imageVector = Icons.Default.GridView,
                 contentDescription = stringResource(R.string.chat_content_desc_transport_icon),
                 modifier = Modifier.size(MeshifyDesignSystem.Spacing.Xxs),
-                tint = tint.copy(alpha = 0.7f)
+                tint = tint.copy(alpha = AppConfig.ChatUi.TRANSPORT_ICON_ALPHA)
             )
         }
         TransportType.LAN -> {

@@ -158,6 +158,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Clears the stored avatar hash. There is no write path without a clear path. */
+    fun removeAvatar() {
+        viewModelScope.launch {
+            try {
+                settingsRepository.updateAvatarHash(null)
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Failed to remove avatar"
+            }
+        }
+    }
+
     fun setSeedColor(color: Color) {
         viewModelScope.launch {
             try {

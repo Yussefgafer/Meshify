@@ -122,6 +122,56 @@ class ChatComponentsTest {
         rule.onNodeWithText("Msg 2").assertIsDisplayed()
     }
 
+    @Test fun `MessageList groups messages under a Today separator`() {
+        val msg = MessageEntity(
+            id = "today-1", chatId = "c", senderId = "me", text = "Today message",
+            timestamp = System.currentTimeMillis(), isFromMe = true, status = MessageStatus.SENT
+        )
+        rule.setContent {
+            DxTestThemeChat {
+                MessageList(
+                    attachmentsByGroupId = emptyMap(), replyById = emptyMap(),
+                    messages = listOf(msg), isLoading = false, selectedMessages = emptySet(),
+                    uploadProgressMap = emptyMap(), transportUsed = emptyMap(), peerName = "Ahmed",
+                    onLongClick = {}, onClick = {}, onImageClick = {}, onReaction = { _, _ -> }
+                )
+            }
+        }
+        rule.onNodeWithText("Today").assertIsDisplayed()
+        rule.onNodeWithText("Today message").assertIsDisplayed()
+    }
+
+    @Test fun `MessageList hides messages deleted for me`() {
+        val msg = MessageEntity(
+            id = "gone", chatId = "c", senderId = "peer", text = "Hidden message",
+            timestamp = System.currentTimeMillis(), isFromMe = false, isDeletedForMe = true
+        )
+        rule.setContent {
+            DxTestThemeChat {
+                MessageList(
+                    attachmentsByGroupId = emptyMap(), replyById = emptyMap(),
+                    messages = listOf(msg), isLoading = false, selectedMessages = emptySet(),
+                    uploadProgressMap = emptyMap(), transportUsed = emptyMap(), peerName = "Ahmed",
+                    onLongClick = {}, onClick = {}, onImageClick = {}, onReaction = { _, _ -> }
+                )
+            }
+        }
+        rule.onNodeWithText("Hidden message").assertDoesNotExist()
+        rule.onNodeWithText("No messages yet").assertIsDisplayed()
+    }
+
+    @Test fun `ChatInputBar renders attach affordance`() {
+        rule.setContent {
+            DxTestThemeChat {
+                ChatInputBar(
+                    textState = TextFieldValue(""), onTextChange = {}, onSendClick = {},
+                    stagedAttachments = emptyList(), onRemoveAttachment = {}, onStageAttachment = { _, _ -> }
+                )
+            }
+        }
+        rule.onNode(hasContentDescription("Add attachment")).assertIsDisplayed()
+    }
+
     @Test fun `ChatInputBar renders`() {
         rule.setContent {
             DxTestThemeChat {

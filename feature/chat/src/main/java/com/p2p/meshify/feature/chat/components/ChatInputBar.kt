@@ -10,21 +10,16 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.ui.components.MediaStagingChatInput
 import com.p2p.meshify.core.ui.components.StagedMediaRow
 import com.p2p.meshify.core.ui.model.StagedAttachment
+import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.MessageType
 
 /**
@@ -59,13 +54,16 @@ fun ChatInputBar(
         uri?.let { onStageAttachment(it, MessageType.FILE) }
     }
 
-    Column(Modifier.navigationBarsPadding()) {
+    Column {
         // Reply indicator is handled by parent (passed separately)
 
         // Attachment read progress while the ViewModel loads bytes off-main
         AnimatedVisibility(visible = isStaging) {
             LinearWavyProgressIndicator(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                modifier = Modifier.fillMaxWidth().padding(
+                    horizontal = MeshifyDesignSystem.Spacing.Lg,
+                    vertical = MeshifyDesignSystem.Spacing.Xs
+                )
             )
         }
 

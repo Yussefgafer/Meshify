@@ -3,6 +3,8 @@ package com.p2p.meshify.feature.settings
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.Color
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,7 +36,7 @@ class SettingsSectionsTest {
     }
 
     @Test fun `IdentitySection shows display name`() {
-        compose.setContent { DxThemeSettings { IdentitySection(state=SettingsUiState(displayName="Alex"), onEditName={}) } }
+        compose.setContent { DxThemeSettings { IdentitySection(state=SettingsUiState(displayName="Alex")) } }
         compose.onNodeWithText("Alex").assertIsDisplayed()
         compose.onNodeWithText("Display Name").assertIsDisplayed()
     }
@@ -43,9 +45,9 @@ class SettingsSectionsTest {
         val state = SettingsUiState(themeMode=ThemeMode.LIGHT, dynamicColorEnabled=true, seedColor=Color.Red.hashCode())
         val vm = vmWithState(state)
         val fakeHaptics = FakePremiumHaptics()
-        compose.setContent { DxThemeSettingsFake(fake=fakeHaptics) { AppearanceSection(state=state, viewModel=vm, haptics=fakeHaptics, onOpenThemeSheet={}) } }
+        compose.setContent { DxThemeSettingsFake(fake=fakeHaptics) { AppearanceSection(state=state, viewModel=vm, haptics=fakeHaptics) } }
         compose.onNodeWithText("Theme Mode").assertIsDisplayed()
-        compose.onNodeWithText("Light").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Light")).assertIsDisplayed()
         compose.onNodeWithText("Dynamic Colors").assertIsDisplayed()
     }
 
@@ -53,7 +55,7 @@ class SettingsSectionsTest {
         val state = SettingsUiState(dynamicColorEnabled=false, seedColor=Color.Blue.hashCode())
         val vm = vmWithState(state)
         val fake = FakePremiumHaptics()
-        compose.setContent { DxThemeSettingsFake(fake=fake) { AppearanceSection(state=state, viewModel=vm, haptics=fake, onOpenThemeSheet={}) } }
+        compose.setContent { DxThemeSettingsFake(fake=fake) { AppearanceSection(state=state, viewModel=vm, haptics=fake) } }
         compose.onNodeWithText("Accent Color").assertIsDisplayed()
     }
 
@@ -67,7 +69,7 @@ class SettingsSectionsTest {
     @Test fun `NetworkSection shows ble status`() {
         val state = SettingsUiState(bleEnabled=true, bleRuntimeActive=false, transportMode=TransportMode.MULTI_PATH)
         val vm = vmWithState(state)
-        compose.setContent { DxThemeSettings { NetworkSection(state=state, viewModel=vm, haptics=FakePremiumHaptics(), onOpenBleSheet={}) } }
+        compose.setContent { DxThemeSettings { NetworkSection(state=state, viewModel=vm, haptics=FakePremiumHaptics()) } }
         compose.onNodeWithText("Bluetooth").assertIsDisplayed()
         compose.onNodeWithText("BLE Status").assertIsDisplayed()
     }
@@ -75,7 +77,7 @@ class SettingsSectionsTest {
     @Test fun `AppSettingsSection shows language and font`() {
         val state = SettingsUiState(appLanguage="en", fontSizeScale=1.0f, notificationsEnabled=true, notificationSound=true, notificationVibrate=true)
         val vm = vmWithState(state)
-        compose.setContent { DxThemeSettings { AppSettingsSection(state=state, viewModel=vm, haptics=FakePremiumHaptics(), onOpenLanguage={}, onOpenFontSize={}, onClearCache={}) } }
+        compose.setContent { DxThemeSettings { AppSettingsSection(state=state, viewModel=vm, haptics=FakePremiumHaptics(), onClearCache={}) } }
         compose.onNodeWithText("Language").assertIsDisplayed()
         compose.onNodeWithText("Font Size").assertIsDisplayed()
         compose.onNodeWithText("100%").assertIsDisplayed()
@@ -84,7 +86,7 @@ class SettingsSectionsTest {
     @Test fun `AppSettingsSection sound vibrate disabled when notifications off`() {
         val state = SettingsUiState(notificationsEnabled=false, notificationSound=true, notificationVibrate=true)
         val vm = vmWithState(state)
-        compose.setContent { DxThemeSettings { AppSettingsSection(state=state, viewModel=vm, haptics=FakePremiumHaptics(), onOpenLanguage={}, onOpenFontSize={}, onClearCache={}) } }
+        compose.setContent { DxThemeSettings { AppSettingsSection(state=state, viewModel=vm, haptics=FakePremiumHaptics(), onClearCache={}) } }
         // Switches disabled: clicking should not fire but we at least ensure displayed
         compose.onNodeWithText("Notification Sound").assertExists()
         compose.onNodeWithText("Vibration").assertExists()
@@ -108,6 +110,32 @@ class SettingsSectionsTest {
         assert(!devClicked)
     }
 
+    @Test fun `font slider can reach exactly 100 percent`() {
+        val min = com.p2p.meshify.core.config.AppConfig.SettingsUi.FONT_SCALE_MIN
+        val max = com.p2p.meshify.core.config.AppConfig.SettingsUi.FONT_SCALE_MAX
+        val steps = com.p2p.meshify.core.config.AppConfig.SettingsUi.FONT_SCALE_STEPS
+        val step = (max - min) / (steps + 1)
+        val reachable = (0..steps + 1).map { min + it * step }
+        assertTrue(reachable.any { kotlin.math.abs(it - 1.0f) < 0.0001f })
+    }
+
+    @Test fun `language selection routes through the callback that recreates the activity`() {
+        val state = SettingsUiState(appLanguage="en", fontSizeScale=1.0f)
+        val vm = vmWithState(state)
+        var selected: String? = null
+        compose.setContent {
+            DxThemeSettings {
+                AppSettingsSection(
+                    state=state, viewModel=vm, haptics=FakePremiumHaptics(),
+                    onClearCache={},
+                    onLanguageSelected={ selected = it }
+                )
+            }
+        }
+        compose.onNode(hasContentDescription("العربية")).performClick()
+        assertEquals("ar", selected)
+    }
+
     @Test fun `RTL About no crash`() {
         compose.setContent {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
@@ -122,7 +150,7 @@ class SettingsSectionsTest {
         compose.setContent {
             DxThemeSettingsFake(fake=FakePremiumHaptics()) {
                 androidx.compose.foundation.layout.Column {
-                    repeat(10) { IdentitySection(state=state, onEditName={}) }
+                    repeat(10) { IdentitySection(state=state) }
                 }
             }
         }

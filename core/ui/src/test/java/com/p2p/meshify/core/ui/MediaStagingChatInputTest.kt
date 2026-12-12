@@ -83,10 +83,12 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithContentDescription("Add attachment").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Send").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Add attachment").performClick()
         rule.onNodeWithContentDescription("Gallery").assertIsDisplayed()
         rule.onNodeWithContentDescription("Video").assertIsDisplayed()
         rule.onNodeWithContentDescription("File").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Send").assertIsDisplayed()
     }
 
     @Test fun `gallery click triggers callback and haptic Pop`() {
@@ -103,6 +105,7 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithContentDescription("Add attachment").performClick()
         rule.onNodeWithContentDescription("Gallery").performClick()
         assertTrue(galleryClicked)
         assertTrue(fake.calls.contains(HapticPattern.Pop))
@@ -122,6 +125,7 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithContentDescription("Add attachment").performClick()
         rule.onNodeWithContentDescription("Video").performClick()
         assertTrue(videoClicked)
         assertTrue(fake.calls.contains(HapticPattern.Pop))
@@ -142,6 +146,7 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithContentDescription("Add attachment").performClick()
         rule.onNodeWithContentDescription("File").performClick()
         assertTrue(fileClicked)
         assertTrue(fake.calls.contains(HapticPattern.Pop))

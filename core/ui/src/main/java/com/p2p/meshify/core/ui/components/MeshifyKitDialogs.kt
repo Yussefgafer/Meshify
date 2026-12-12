@@ -8,6 +8,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,6 +28,9 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
+import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
@@ -99,6 +103,78 @@ fun FullImageViewer(imagePath: String, onDismiss: () -> Unit) {
  * errors visible: a rejected value leaves [errorText] on screen because the
  * dialog stays open until the caller closes it.
  */
+/**
+ * The one popup shell used by every dialog in the app: pinned emphasized
+ * header, grouped body and pinned pill actions. No plain [AlertDialog] for
+ * choosing an option, no transparent rows, no bold-only selection.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MeshifyDialogCard(
+    title: String,
+    onDismiss: () -> Unit,
+    confirmLabel: String? = null,
+    onConfirm: (() -> Unit)? = null,
+    dismissLabel: String? = null,
+    body: @Composable ColumnScope.() -> Unit
+) {
+    BasicAlertDialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = DxShape.Dialog,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = MeshifyDesignSystem.Elevation.Level3,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(MeshifyDesignSystem.Spacing.Lg)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalIconButton(
+                        onClick = onDismiss,
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(AppConfig.SettingsUi.DIALOG_CLOSE_SIZE_DP.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.dialog_btn_cancel)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Md))
+                Column(modifier = Modifier.fillMaxWidth(), content = body)
+                if (confirmLabel != null || dismissLabel != null) {
+                    Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Lg))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        dismissLabel?.let { label ->
+                            TextButton(onClick = onDismiss) { Text(label) }
+                        }
+                        confirmLabel?.let { label ->
+                            FilledTonalButton(
+                                onClick = { onConfirm?.invoke() },
+                                shapes = ButtonDefaults.shapes()
+                            ) { Text(label) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MeshifyTextInputDialog(
     title: String,
@@ -109,40 +185,28 @@ fun MeshifyTextInputDialog(
     placeholder: String = "",
     errorText: String? = null
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLargeEmphasized) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                placeholder = { Text(placeholder) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small,
-                singleLine = true,
-                isError = errorText != null,
-                supportingText = errorText?.let { { Text(it, color = MaterialTheme.colorScheme.error) } }
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.dialog_btn_save), fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.dialog_btn_cancel))
-            }
-        },
-        shape = DxShape.Dialog,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+    MeshifyDialogCard(
+        title = title,
+        onDismiss = onDismiss,
+        confirmLabel = stringResource(R.string.dialog_btn_save),
+        onConfirm = onConfirm,
+        dismissLabel = stringResource(R.string.dialog_btn_cancel)
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text(placeholder) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            singleLine = true,
+            isError = errorText != null,
+            supportingText = errorText?.let { { Text(it, color = MaterialTheme.colorScheme.error) } }
+        )
+    }
 }
 
-/**
- * Selection dialog for choosing from a list of options with icons.
- */
+/** Selection dialog: connected option rows, selected = filled container + check. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun <T> MeshifySelectionDialog(
     title: String,
@@ -153,71 +217,66 @@ fun <T> MeshifySelectionDialog(
     optionLabel: (T) -> String,
     optionIcon: (T) -> ImageVector? = { null }
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLargeEmphasized) },
-        text = {
-            Column {
-                options.forEach { option ->
-                    val isSelected = option == selectedOption
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = isSelected,
-                                onClick = { onOptionSelected(option); onDismiss() }
-                            )
-                            .padding(vertical = MeshifyDesignSystem.Spacing.Xs),
-                        color = if (isSelected)
-                            MaterialTheme.colorScheme.secondaryContainer
-                        else
-                            Color.Transparent,
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MeshifyDesignSystem.Spacing.Md),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
-                        ) {
-                            optionIcon(option)?.let { icon ->
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = stringResource(R.string.dialog_option_desc),
-                                    tint = if (isSelected)
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    else
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+    MeshifyDialogCard(title = title, onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(AppConfig.SettingsUi.ROW_SEAM_DP.dp)
+        ) {
+            options.forEachIndexed { index, option ->
+                val isSelected = option == selectedOption
+                val position = when {
+                    options.size == 1 -> DxSettingsRowPosition.Single
+                    index == 0 -> DxSettingsRowPosition.First
+                    index == options.lastIndex -> DxSettingsRowPosition.Last
+                    else -> DxSettingsRowPosition.Middle
+                }
+                val haptics = LocalPremiumHaptics.current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(connectedRowShape(position))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            onClick = {
+                                haptics.perform(HapticPattern.Pop)
+                                onOptionSelected(option)
+                                onDismiss()
                             }
-                            Text(
-                                text = optionLabel(option),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected)
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                else
-                                    MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.weight(1f))
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = stringResource(R.string.dialog_selected),
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
+                        )
+                        .padding(MeshifyDesignSystem.Spacing.Md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
+                ) {
+                    optionIcon(option)?.let { icon ->
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = optionLabel(option),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = stringResource(R.string.dialog_selected),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {},
-        shape = DxShape.Dialog,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+        }
+    }
 }
 
 /**
@@ -253,9 +312,12 @@ fun ThemeSelectionBottomSheet(
             ) {
                 Spacer(
                     modifier = Modifier
-                        .size(40.dp, 4.dp)
+                        .size(
+                            AppConfig.SettingsUi.SHEET_HANDLE_WIDTH_DP.dp,
+                            AppConfig.SettingsUi.SHEET_HANDLE_HEIGHT_DP.dp
+                        )
                         .clip(MeshifyDesignSystem.Shapes.Pill)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(0.3f))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(AppConfig.SettingsUi.SHEET_HANDLE_ALPHA))
                 )
             }
         }
@@ -290,7 +352,7 @@ fun ThemeSelectionBottomSheet(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
                             .semantics { role = Role.RadioButton }
                     ) {
                         Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
@@ -329,20 +391,20 @@ fun SeedColorPickerGrid(
             val isSelected = selectedColor == color
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(AppConfig.SettingsUi.SWATCH_SIZE_DP.dp)
                     .clip(MeshifyDesignSystem.Shapes.Pill)
                     .background(color)
                     .then(
                         if (isSelected) {
                             Modifier.border(
-                                3.dp,
+                                AppConfig.SettingsUi.SWATCH_SELECTED_BORDER_DP.dp,
                                 MaterialTheme.colorScheme.onSurface,
                                 MeshifyDesignSystem.Shapes.Pill
                             )
                         } else {
                             Modifier.border(
-                                1.dp,
-                                color.copy(0.3f),
+                                AppConfig.SettingsUi.SWATCH_BORDER_DP.dp,
+                                color.copy(AppConfig.SettingsUi.SWATCH_BORDER_ALPHA),
                                 MeshifyDesignSystem.Shapes.Pill
                             )
                         }

@@ -1,6 +1,7 @@
 package com.p2p.meshify.feature.chat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,17 +13,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -53,12 +56,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
@@ -67,6 +75,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.ui.components.ForwardMessageDialog
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
@@ -86,18 +95,20 @@ import com.p2p.meshify.feature.chat.components.MessageList
 import com.p2p.meshify.feature.chat.components.ReplyIndicator
 import com.p2p.meshify.feature.chat.components.ScrollToFAB
 import com.p2p.meshify.feature.chat.components.SelectionModeTopBar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 
 
-// ── Search UI constants ──────────────────────────────────────────────
-private const val SEARCH_RESULT_BG_ALPHA_FROM_ME = 0.3f
-private const val SEARCH_RESULT_BG_ALPHA_OTHER = 0.5f
-private const val SEARCH_RESULT_TEXT_ALPHA = 0.6f
-private const val SEARCH_HIGHLIGHT_ALPHA = 0.2f
-private const val SEARCH_BAR_BORDER_ALPHA = 0.5f
+/** Returns the text left after removing the sent prefix, or null if it is not a prefix. */
+internal fun stripSentPrefix(current: String, sentSnapshot: String?): String? {
+    if (sentSnapshot == null || !current.startsWith(sentSnapshot)) return null
+    return current.removePrefix(sentSnapshot)
+}
 
 /**
  * Main chat screen composable — orchestrates all chat sub-components.
@@ -137,6 +148,7 @@ fun ChatScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val searchFocusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboardManager.current
     var menuMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var selectedFullImage by remember { mutableStateOf<String?>(null) }
@@ -149,27 +161,37 @@ fun ChatScreen(
         mutableStateOf(TextFieldValue(uiState.draftText))
     }
 
-    // P2-11: امسح حقل الإدخال المحلي فقط بعد إرسال ناجح.
-    // ViewModel يضبط inputText إلى "" عند النجاح ويُبقيه كما هو عند الفشل،
-    // لذا نتبع هذه الإشارة باتجاه واحد — دون إعادة ملء الحقل من الحالة،
-    // وهو ما كان يتسبب بظهور المسودة المُرسلة مجدداً في حقل الإدخال.
-    var lastInputText by remember { mutableStateOf(uiState.inputText) }
-    LaunchedEffect(uiState.inputText) {
-        if (lastInputText.isNotEmpty() && uiState.inputText.isEmpty()) {
-            textState = TextFieldValue()
+    // Only clear the field after OUR successful send. A snapshot of the text
+    // that was actually sent prevents wiping characters typed while the send
+    // was in flight — the previous non-empty→empty signal did exactly that.
+    var sentTextSnapshot by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(uiState.inputText, uiState.isSending) {
+        val snapshot = sentTextSnapshot
+        if (uiState.inputText.isEmpty() && !uiState.isSending && snapshot != null) {
+            // Strip only the text that was actually sent; anything typed while
+            // the send was in flight is the user's next draft and must survive.
+            stripSentPrefix(textState.text, snapshot)?.let { textState = TextFieldValue(it) }
+            sentTextSnapshot = null
         }
-        lastInputText = uiState.inputText
     }
 
     // Delete confirmation state
     var pendingDeleteAction by remember { mutableStateOf<DeleteAction?>(null) }
 
-    // Track if user has scrolled away from bottom
-    var hasScrolledToBottom by rememberSaveable { mutableStateOf(false) }
-    var initialJoinDone by rememberSaveable { mutableStateOf(false) }
-
     // BackHandler confirmation for unsaved drafts
-    var showBackConfirmationDialog by remember { mutableStateOf(false) }
+    var showBackConfirmationDialog by rememberSaveable { mutableStateOf(false) }
+
+    // File existence is resolved once per message window off the main thread;
+    // doing File.exists() inside a bubble recomposes it on every scroll frame.
+    var mediaAvailability by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    LaunchedEffect(uiState.messages) {
+        val paths = uiState.messages.mapNotNull { it.mediaPath }.distinct()
+        mediaAvailability = if (paths.isEmpty()) {
+            emptyMap()
+        } else {
+            withContext(Dispatchers.IO) { paths.associateWith { File(it).exists() } }
+        }
+    }
 
     // Collect upload progress
     val uploadProgressMap by viewModel.uploadProgress.collectAsStateWithLifecycle(emptyMap())
@@ -180,12 +202,15 @@ fun ChatScreen(
             val layoutInfo = listState.layoutInfo
             val totalItemsNumber = layoutInfo.totalItemsCount
             val lastVisibleItemIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisibleItemIndex >= totalItemsNumber - 5
+            totalItemsNumber == 0 ||
+                lastVisibleItemIndex >= totalItemsNumber - AppConfig.ChatUi.SCROLL_BOTTOM_THRESHOLD_ITEMS
         }
     }
 
-    LaunchedEffect(isAtBottom) {
-        hasScrolledToBottom = isAtBottom
+    // Entering search should raise the keyboard; the chat input itself must
+    // never steal focus when simply opening a conversation.
+    LaunchedEffect(isSearching) {
+        if (isSearching) searchFocusRequester.requestFocus()
     }
 
     // Error snackbars
@@ -223,41 +248,29 @@ fun ChatScreen(
         }
     }
 
-    // Smart scroll to bottom only when the NEWEST message's ID changes — not on size,
-    // so prepending older history pages never yanks the list to the bottom.
+    // Follow only when the reader is already at the bottom, or when it is our
+    // own send. Incoming messages never yank someone reading older history.
+    // Scroll to the LAST LAYOUT ITEM, not messages.lastIndex: day headers add rows.
     LaunchedEffect(uiState.messages.lastOrNull()?.id) {
-        if (uiState.messages.isNotEmpty()) {
-            snapshotFlow { listState.layoutInfo.totalItemsCount }
-                .first { it >= uiState.messages.size }
-
-            if (isAtBottom) {
-                initialJoinDone = true
-                val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                val lastIndex = uiState.messages.size - 1
-                if (lastVisibleIndex >= lastIndex - 3) {
-                    listState.animateScrollToItem(lastIndex)
-                }
-            } else {
-                // Force-join only on first load or when OUR message sends;
-                // incoming messages must never yank a reader out of history.
-                if (!initialJoinDone || uiState.messages.last().isFromMe) {
-                    initialJoinDone = true
-                    hasScrolledToBottom = true
-                    listState.animateScrollToItem(uiState.messages.size - 1)
-                }
-            }
+        val newest = uiState.messages.lastOrNull() ?: return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        if (isAtBottom || newest.isFromMe) {
+            val lastItemIndex = listState.layoutInfo.totalItemsCount - 1
+            if (lastItemIndex >= 0) listState.animateScrollToItem(lastItemIndex)
         }
     }
 
-    // Scroll preservation on history prepend: capture current position BEFORE the
-    // prepended items are composed, wait until the layout includes them, then jump.
+    // Scroll preservation on history prepend. Use the actual row-count delta,
+    // not the message count in the event: a prepended day adds a sticky-header
+    // row too, and using only the message count drifted the anchor by a header.
     LaunchedEffect(Unit) {
-        viewModel.historyPrepends.collect { event ->
+        viewModel.historyPrepends.collect { _ ->
             val index = listState.firstVisibleItemIndex
             val offset = listState.firstVisibleItemScrollOffset
-            snapshotFlow { listState.layoutInfo.totalItemsCount }
-                .first { it >= index + event.count }
-            listState.scrollToItem(index + event.count, offset)
+            val previousTotal = listState.layoutInfo.totalItemsCount
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > previousTotal }
+            val addedRows = listState.layoutInfo.totalItemsCount - previousTotal
+            listState.scrollToItem(index + addedRows, offset)
         }
     }
 
@@ -266,31 +279,54 @@ fun ChatScreen(
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { index ->
-                if (!uiState.hasNoMoreHistory && index <= 10) {
+                if (
+                    !uiState.isLoading &&
+                    !uiState.hasNoMoreHistory &&
+                    index <= AppConfig.ChatUi.PAGINATION_TRIGGER_INDEX
+                ) {
                     viewModel.loadOlderMessages()
                 }
             }
     }
 
-    // BackHandler: exit search mode first
-    BackHandler(enabled = isSearching) {
-        viewModel.stopSearch()
-        searchTextField = TextFieldValue("")
+    // Exactly one back handler. Overlays consume back themselves, so it is
+    // disabled while one is open; otherwise the precedence below decides what
+    // the user actually exits. No arbitrary draft-length heuristic.
+    val hasOverlay = pendingDeleteAction != null ||
+        menuMessage != null ||
+        selectedFullImage != null ||
+        forwardDialogState.messages.isNotEmpty() ||
+        uiState.pendingUnencryptedSend != null ||
+        showBackConfirmationDialog
+    BackHandler(enabled = !hasOverlay) {
+        when {
+            selectedMessages.isNotEmpty() -> viewModel.clearSelection()
+            isSearching -> {
+                viewModel.stopSearch()
+                searchTextField = TextFieldValue("")
+            }
+            textState.text.isNotBlank() ||
+                uiState.stagedAttachments.isNotEmpty() ||
+                uiState.replyTo != null -> showBackConfirmationDialog = true
+            else -> onBackClick()
+        }
     }
 
-    // BackHandler for unsaved message drafts
-    BackHandler(enabled = textState.text.isNotBlank()) {
-        if (textState.text.length > 1024) {
-            showBackConfirmationDialog = true
-        } else {
-            onBackClick()
-        }
+    // The full-image viewer is a full-screen Box, not a Dialog: it does not
+    // consume system back on its own. Give it its own handler so back closes
+    // the image instead of being swallowed by the disabled screen handler.
+    BackHandler(enabled = selectedFullImage != null) {
+        selectedFullImage = null
     }
 
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.ime),
+            // One IME owner for the whole screen. The previous combination of
+            // a root inset, an input inset and three nav-bar paddings squeezed
+            // the top bar off-screen whenever the keyboard opened.
+            .imePadding(),
+        contentWindowInsets = WindowInsets.systemBars,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             if (selectedMessages.isNotEmpty()) {
@@ -323,19 +359,23 @@ fun ChatScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
+                                .focusRequester(searchFocusRequester)
                                 .padding(horizontal = MeshifyDesignSystem.Spacing.Sm, vertical = MeshifyDesignSystem.Spacing.Xs),
                             placeholder = { Text(stringResource(R.string.search_in_chat_hint)) },
                             singleLine = true,
                             shape = MaterialTheme.shapes.large,
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = SEARCH_BAR_BORDER_ALPHA)
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline
                             )
                         )
-                        IconButton(onClick = {
-                            viewModel.stopSearch()
-                            searchTextField = TextFieldValue("")
-                        }) {
+                        IconButton(
+                            onClick = {
+                                viewModel.stopSearch()
+                                searchTextField = TextFieldValue("")
+                            },
+                            shapes = IconButtonDefaults.shapes()
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = stringResource(R.string.content_desc_close_search)
@@ -368,7 +408,9 @@ fun ChatScreen(
             }
         },
         bottomBar = {
-            Column(Modifier.navigationBarsPadding()) {
+            // Search owns the keyboard; showing the composer too gives two
+            // competing text fields and fights the IME.
+            if (!isSearching) Column(Modifier.navigationBarsPadding()) {
                 ReplyIndicator(
                     replyTo = uiState.replyTo,
                     onDismissClick = { viewModel.setReplyTo(null) }
@@ -376,8 +418,12 @@ fun ChatScreen(
 
                 ChatInputBar(
                     textState = textState,
-                    onTextChange = { textState = it },
+                    onTextChange = {
+                        textState = it
+                        viewModel.onInputChanged(it.text)
+                    },
                     onSendClick = {
+                        sentTextSnapshot = textState.text
                         viewModel.onInputChanged(textState.text)
                         viewModel.sendMessage()
                     },
@@ -402,13 +448,13 @@ fun ChatScreen(
                     val loadingDesc = stringResource(R.string.chat_loading_desc)
                     Surface(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(AppConfig.ChatUi.LOADING_CONTAINER_SIZE_DP.dp)
                             .semantics { contentDescription = loadingDesc },
                         shape = MeshifyDesignSystem.Shapes.IconContainer,
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            ContainedLoadingIndicator(modifier = Modifier.size(40.dp))
+                            ContainedLoadingIndicator(modifier = Modifier.size(AppConfig.ChatUi.LOADING_INDICATOR_SIZE_DP.dp))
                         }
                     }
                 }
@@ -418,12 +464,12 @@ fun ChatScreen(
             // explanation and a retry action — not a transient snackbar.
             if (loadError != null && uiState.messages.isEmpty() && !isSearching) {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    modifier = Modifier.fillMaxSize().padding(AppConfig.ChatUi.ERROR_PADDING_DP.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md, Alignment.CenterVertically)
                 ) {
                     Surface(
-                        modifier = Modifier.size(112.dp),
+                        modifier = Modifier.size(AppConfig.ChatUi.ERROR_BADGE_SIZE_DP.dp),
                         shape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) },
                         color = MaterialTheme.colorScheme.errorContainer
                     ) {
@@ -431,7 +477,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Default.Error,
                                 contentDescription = null,
-                                modifier = Modifier.size(56.dp),
+                                modifier = Modifier.size(AppConfig.ChatUi.ERROR_ICON_SIZE_DP.dp),
                                 tint = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
@@ -450,7 +496,7 @@ fun ChatScreen(
                     Button(
                         onClick = { viewModel.retryMessageObservation() },
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = AppConfig.ChatUi.MIN_BUTTON_HEIGHT_DP.dp)
                     ) {
                         Text(stringResource(R.string.notification_action_retry))
                     }
@@ -461,7 +507,11 @@ fun ChatScreen(
                 // Show search results instead of message list
                 SearchResultsList(
                     results = searchResults,
-                    query = searchQuery
+                    query = searchQuery,
+                    onClearClick = {
+                        searchTextField = TextFieldValue("")
+                        viewModel.updateSearchQuery("")
+                    }
                 )
             } else if (loadError == null || uiState.messages.isNotEmpty()) {
                 // The dedicated error empty-state owns the screen when the
@@ -502,6 +552,7 @@ fun ChatScreen(
                     selectedMessages = selectedMessages,
                     uploadProgressMap = uploadProgressMap,
                     transportUsed = uiState.transportUsed,
+                    mediaAvailability = mediaAvailability,
                     peerName = peerName,
                     listState = listState,
                     attachmentsByGroupId = uiState.attachmentsByGroupId,
@@ -532,15 +583,16 @@ fun ChatScreen(
                 }
             }
 
-            // Scroll to bottom FAB (hidden during search)
+            // One derived source of truth for FAB visibility: no mirrored
+            // saveable boolean that lags a frame behind the scroll.
             if (!isSearching) {
                 ScrollToFAB(
-                    isVisible = !hasScrolledToBottom,
+                    isVisible = !isAtBottom && uiState.messages.isNotEmpty(),
                     onScrollToBottom = {
                         haptics.perform(HapticPattern.Tick)
                         scope.launch {
-                            listState.animateScrollToItem(uiState.messages.size - 1)
-                            hasScrolledToBottom = true
+                            val lastItemIndex = listState.layoutInfo.totalItemsCount - 1
+                            if (lastItemIndex >= 0) listState.animateScrollToItem(lastItemIndex)
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomEnd)
@@ -639,35 +691,93 @@ fun ChatScreen(
  * Search results list shown when the user is searching within a chat.
  * Displays messages with highlighted matching text.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SearchResultsList(
     results: List<MessageEntity>,
-    query: String
+    query: String,
+    onClearClick: () -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val highlightColor = MaterialTheme.colorScheme.primaryContainer
+    // Highlighting is a pure transform of (results, query, color). Building it
+    // in composition made every visible row re-scan text on every scroll frame.
+    val highlighted = remember(results, query, highlightColor) {
+        results.map { it.id to buildHighlightedText(it.text ?: "", query, highlightColor) }
+    }
+    val highlightedById = remember(highlighted) { highlighted.toMap() }
+
     if (results.isEmpty() && query.isNotBlank()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.fillMaxSize().padding(MeshifyDesignSystem.Spacing.Lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(
+                MeshifyDesignSystem.Spacing.Md,
+                Alignment.CenterVertically
+            )
         ) {
+            Box(
+                modifier = Modifier
+                    .size(AppConfig.ChatUi.EMPTY_BADGE_SIZE_DP.dp)
+                    .clip(DxPolygonShape(DxExpressiveShapes.SoftBurst))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(AppConfig.ChatUi.EMPTY_BADGE_ICON_SIZE_DP.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
             Text(
                 text = stringResource(R.string.search_no_results),
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Button(
+                onClick = onClearClick,
+                shapes = ButtonDefaults.shapes()
+            ) {
+                Text(stringResource(R.string.chat_search_clear))
+            }
         }
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            state = listState,
             contentPadding = PaddingValues(vertical = MeshifyDesignSystem.Spacing.Sm)
         ) {
             items(results, key = { it.id }) { message ->
                 SearchResultItem(
                     message = message,
-                    query = query
+                    highlightedText = highlightedById[message.id] ?: AnnotatedString(message.text ?: "")
                 )
             }
+        }
+    }
+}
+
+/** Builds the highlighted text outside composition-time loops. */
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightColor: Color
+): AnnotatedString {
+    if (query.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        val lowerText = text.lowercase()
+        val lowerQuery = query.lowercase()
+        var startIndex = 0
+        while (startIndex < text.length) {
+            val matchIndex = lowerText.indexOf(lowerQuery, startIndex)
+            if (matchIndex == -1) {
+                append(text.substring(startIndex))
+                break
+            }
+            if (matchIndex > startIndex) append(text.substring(startIndex, matchIndex))
+            withStyle(SpanStyle(background = highlightColor)) {
+                append(text.substring(matchIndex, matchIndex + query.length))
+            }
+            startIndex = matchIndex + query.length
         }
     }
 }
@@ -678,9 +788,8 @@ private fun SearchResultsList(
 @Composable
 private fun SearchResultItem(
     message: MessageEntity,
-    query: String
+    highlightedText: AnnotatedString
 ) {
-    val highlightColor = MaterialTheme.colorScheme.primaryContainer
     val isFromMe = message.isFromMe
 
     Column(
@@ -688,7 +797,6 @@ private fun SearchResultItem(
             .fillMaxWidth()
             .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs)
     ) {
-        // Sender and timestamp
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = if (isFromMe) Arrangement.End else Arrangement.Start
@@ -700,45 +808,18 @@ private fun SearchResultItem(
             )
         }
 
-        // Message text with highlighted match
-        val displayText = message.text ?: ""
-        if (displayText.isNotBlank()) {
-            val annotatedText = buildAnnotatedString {
-                val lowerText = displayText.lowercase()
-                val lowerQuery = query.lowercase()
-                var startIndex = 0
-
-                while (startIndex < displayText.length) {
-                    val matchIndex = lowerText.indexOf(lowerQuery, startIndex)
-                    if (matchIndex == -1) {
-                        // No more matches — append the rest
-                        append(displayText.substring(startIndex))
-                        break
-                    } else {
-                        // Append text before match
-                        if (matchIndex > startIndex) {
-                            append(displayText.substring(startIndex, matchIndex))
-                        }
-                        // Append highlighted match
-                        withStyle(SpanStyle(background = highlightColor)) {
-                            append(displayText.substring(matchIndex, matchIndex + query.length))
-                        }
-                        startIndex = matchIndex + query.length
-                    }
-                }
-            }
-
+        if (message.text?.isNotBlank() == true) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
                 color = if (isFromMe) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = SEARCH_RESULT_BG_ALPHA_FROM_ME)
+                    MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = SEARCH_RESULT_BG_ALPHA_OTHER)
+                    MaterialTheme.colorScheme.surfaceContainerHighest
                 }
             ) {
                 Text(
-                    text = annotatedText,
+                    text = highlightedText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Sm)
@@ -746,15 +827,14 @@ private fun SearchResultItem(
             }
         }
 
-        // Timestamp
         Text(
             text = formatChatTime(message.timestamp),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = SEARCH_RESULT_TEXT_ALPHA),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = MeshifyDesignSystem.Spacing.Xxs)
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
     }
 }
 

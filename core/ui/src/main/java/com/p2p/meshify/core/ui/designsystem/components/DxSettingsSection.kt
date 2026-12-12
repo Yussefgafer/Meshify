@@ -1,5 +1,6 @@
 package com.p2p.meshify.core.ui.designsystem.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,7 +10,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 
@@ -31,7 +34,7 @@ fun DxSettingsSection(
             text = title.uppercase(),
             style = MaterialTheme.typography.titleSmall.copy(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 1.2.sp
+                letterSpacing = AppConfig.SettingsUi.SECTION_TITLE_LETTER_SPACING_SP.sp
             ),
             modifier = Modifier.padding(start = DxSpacing.Sm, bottom = DxSpacing.Sm)
         )
@@ -41,7 +44,12 @@ fun DxSettingsSection(
             shape = DxShape.Large,
             color = MaterialTheme.colorScheme.surfaceContainer
         ) {
-            Column(modifier = Modifier.padding(DxSpacing.Xs)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(DxSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(AppConfig.SettingsUi.ROW_SEAM_DP.dp)
+            ) {
                 content()
             }
         }

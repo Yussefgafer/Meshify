@@ -38,4 +38,5 @@
     <string name="chat_input_video">فيديو</string>
     <string name="chat_input_file">ملف</string>
     <string name="chat_input_send">إرسال</string>
+    <string name="chat_input_attach">إضافة مرفق</string>
 </resources>

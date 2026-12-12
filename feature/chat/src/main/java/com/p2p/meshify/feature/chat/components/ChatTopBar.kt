@@ -19,9 +19,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.p2p.meshify.core.ui.components.MeshifyAvatar
+import com.p2p.meshify.core.ui.components.MeshifyPresenceAvatar
+import com.p2p.meshify.core.ui.components.rememberReducedMotion
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 
 /**
  * Chat top app bar showing peer avatar, name, and online status.
@@ -41,11 +43,18 @@ fun ChatTopBar(
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
             ) {
-                MeshifyAvatar(
-                    initials = peerName.take(2),
-                    size = 40.dp
+                // Same deterministic silhouette and online rotation as the
+                // recent-chats list; status text below already announces state,
+                // so the avatar does not duplicate it for TalkBack.
+                MeshifyPresenceAvatar(
+                    peerName = peerName,
+                    avatarHash = null,
+                    isOnline = isOnline,
+                    reducedMotion = rememberReducedMotion(),
+                    size = AppConfig.ChatUi.TOP_BAR_AVATAR_SIZE_DP.dp,
+                    presenceDescription = null
                 )
                 Column(verticalArrangement = Arrangement.Center) {
                     Text(
@@ -62,7 +71,9 @@ fun ChatTopBar(
                         Text(
                             text = stringResource(R.string.chat_status_offline),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                alpha = AppConfig.ChatUi.OFFLINE_STATUS_ALPHA
+                            )
                         )
                     }
                 }

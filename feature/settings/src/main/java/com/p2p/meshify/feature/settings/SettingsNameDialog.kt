@@ -3,7 +3,7 @@ package com.p2p.meshify.feature.settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import com.p2p.meshify.core.common.R
@@ -19,7 +19,7 @@ fun SettingsNameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var nameInput by remember(displayName) { mutableStateOf(displayName) }
+    var nameInput by rememberSaveable(displayName) { mutableStateOf(displayName) }
     MeshifyTextInputDialog(
         title = stringResource(R.string.settings_dialog_edit_name),
         value = nameInput,

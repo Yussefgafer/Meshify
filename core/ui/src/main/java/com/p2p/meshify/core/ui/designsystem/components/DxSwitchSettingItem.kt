@@ -36,13 +36,15 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 
 /**
  * Expressive switch row. The whole row toggles the switch; the thumb icon fade
  * and the press scale use [MaterialTheme.motionScheme] rather than fixed
- * durations, and the Switch itself is left unwrapped so its own motion stands.
+ * durations. The Switch itself is left unwrapped so its own motion stands.
  */
 @Composable
 fun DxSwitchSettingItem(
@@ -53,50 +55,54 @@ fun DxSwitchSettingItem(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     iconTint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    position: DxSettingsRowPosition = DxSettingsRowPosition.Single
 ) {
     val haptics = LocalPremiumHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val thumbSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.97f else 1f,
+        targetValue = if (isPressed && enabled) AppConfig.SettingsUi.ROW_PRESSED_SCALE else 1f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "dx_switch_item_scale"
     )
+    val rowAlpha = if (enabled) 1f else AppConfig.SettingsUi.DISABLED_CONTENT_ALPHA
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .scale(scale)
-            .clip(MaterialTheme.shapes.medium)
+            .clip(rememberPressedRowShape(position, isPressed))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    if (enabled) {
-                        haptics.perform(HapticPattern.Tick)
-                        onCheckedChange(!checked)
-                    }
+                indication = null
+            ) {
+                if (enabled) {
+                    haptics.perform(HapticPattern.Tick)
+                    onCheckedChange(!checked)
                 }
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            }
+            .padding(
+                horizontal = AppConfig.SettingsUi.ROW_PADDING_H_DP.dp,
+                vertical = AppConfig.SettingsUi.ROW_PADDING_V_DP.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(DxSpacing.Md)
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(AppConfig.SettingsUi.ROW_ICON_BOX_DP.dp)
                 .clip(MaterialTheme.shapes.small)
-                .background(iconTint.copy(alpha = 0.12f)),
+                .background(iconTint.copy(alpha = AppConfig.SettingsUi.ROW_ICON_TINT_ALPHA * rowAlpha)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) iconTint else iconTint.copy(alpha = 0.4f),
-                modifier = Modifier.size(26.dp)
+                tint = iconTint.copy(alpha = rowAlpha),
+                modifier = Modifier.size(AppConfig.SettingsUi.ROW_ICON_SIZE_DP.dp)
             )
         }
 
@@ -104,17 +110,15 @@ fun DxSwitchSettingItem(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(DxSpacing.Xxs))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )

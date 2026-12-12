@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
@@ -26,17 +27,71 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 
+/** Where a row sits inside one [DxSettingsSection] group. */
+enum class DxSettingsRowPosition { Single, First, Middle, Last }
+
+/** Outer corners fully rounded, inner seams sharper — the MD3E group language. */
+fun connectedRowShape(
+    position: DxSettingsRowPosition,
+    innerRadius: androidx.compose.ui.unit.Dp = AppConfig.SettingsUi.CONNECTED_INNER_RADIUS_DP.dp
+): Shape {
+    val outer = AppConfig.SettingsUi.CONNECTED_OUTER_RADIUS_DP.dp
+    val top = if (position == DxSettingsRowPosition.First || position == DxSettingsRowPosition.Single) outer else innerRadius
+    val bottom = if (position == DxSettingsRowPosition.Last || position == DxSettingsRowPosition.Single) outer else innerRadius
+    return RoundedCornerShape(
+        topStart = top,
+        topEnd = top,
+        bottomStart = bottom,
+        bottomEnd = bottom
+    )
+}
+
 /**
- * Expressive settings row: a 48dp token-shaped icon box, a morphing row clip,
- * and a press scale driven by [MaterialTheme.motionScheme] (never hand-tuned).
- * Performs [HapticPattern.Pop] on click.
+ * The contract's press morph: inner corners move toward the pill (8dp → 28dp)
+ * while outer corners stay fixed. Symmetric, motion-scheme driven, and never
+ * sharpened on press. Hover/focus does not affect shape.
  */
+@Composable
+fun rememberPressedRowShape(
+    position: DxSettingsRowPosition,
+    pressed: Boolean
+): Shape {
+    val progress by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "dx_row_corner_morph"
+    )
+    val innerRadius = (
+        AppConfig.SettingsUi.CONNECTED_INNER_RADIUS_DP +
+            (AppConfig.SettingsUi.CONNECTED_OUTER_RADIUS_DP - AppConfig.SettingsUi.CONNECTED_INNER_RADIUS_DP) * progress
+        ).dp
+    return connectedRowShape(position, innerRadius)
+}
+
+@Composable
+private fun rememberRowScale(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true
+): Float {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) AppConfig.SettingsUi.ROW_PRESSED_SCALE else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "dx_settings_row_scale"
+    )
+    return scale
+}
+
+/** Expressive settings row: connected group shape and a motion-scheme press scale. */
 @Composable
 fun DxSettingsItem(
     icon: ImageVector,
@@ -45,50 +100,49 @@ fun DxSettingsItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconTint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
-    showChevron: Boolean = false
+    showChevron: Boolean = false,
+    position: DxSettingsRowPosition = DxSettingsRowPosition.Single
 ) {
     val haptics = LocalPremiumHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "dx_settings_item_scale"
-    )
+    val scale = rememberRowScale(interactionSource)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .scale(scale)
-            .clip(MaterialTheme.shapes.medium)
+            .clip(rememberPressedRowShape(position, isPressed))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptics.perform(HapticPattern.Pop)
-                    onClick()
-                }
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+                indication = null
+            ) {
+                haptics.perform(HapticPattern.Pop)
+                onClick()
+            }
+            .padding(
+                horizontal = AppConfig.SettingsUi.ROW_PADDING_H_DP.dp,
+                vertical = AppConfig.SettingsUi.ROW_PADDING_V_DP.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(AppConfig.SettingsUi.ROW_ICON_BOX_DP.dp)
                 .clip(MaterialTheme.shapes.small)
-                .background(iconTint.copy(alpha = 0.12f)),
+                .background(iconTint.copy(alpha = AppConfig.SettingsUi.ROW_ICON_TINT_ALPHA)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(26.dp)
+                modifier = Modifier.size(AppConfig.SettingsUi.ROW_ICON_SIZE_DP.dp)
             )
         }
 
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(DxSpacing.Lg))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -98,7 +152,7 @@ fun DxSettingsItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(DxSpacing.Xxs))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
@@ -113,7 +167,7 @@ fun DxSettingsItem(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(DxSpacing.Xl)
             )
         }
     }

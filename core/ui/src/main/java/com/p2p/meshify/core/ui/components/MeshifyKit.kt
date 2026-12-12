@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.p2p.meshify.core.ui.theme.StatusOnline
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -17,10 +19,10 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.p2p.meshify.core.ui.R
-import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.core.util.FileUtils
 import java.io.File
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MeshifyAvatar(
     initials: String,
@@ -39,7 +41,7 @@ fun MeshifyAvatar(
     Box(modifier = modifier.size(size)) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            shape = MeshifyDesignSystem.Shapes.Avatar,
+            shape = DxPolygonShape(DxExpressiveShapes.Cookie9Sided),
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             if (avatarFile != null) {

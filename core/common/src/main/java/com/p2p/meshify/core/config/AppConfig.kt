@@ -42,6 +42,93 @@ object AppConfig {
     const val AVATAR_INITIALS_MAX_LENGTH: Int = 2
     const val AVATAR_STATUS_DOT_DIVISOR: Float = 4.5f
     const val AVATAR_STATUS_DOT_BORDER_DP: Float = 2f
+    const val AVATAR_DEFAULT_SIZE_DP: Int = 56
+
+    // Chat UI — scroll, input and media sizing. Kept here so the chat screen
+    // never grows bare numbers (project rule: all magic numbers live in AppConfig).
+    object ChatUi {
+        /** How close to the last item counts as "at the bottom". */
+        const val SCROLL_BOTTOM_THRESHOLD_ITEMS = 5
+        /** First-visible index that triggers the next older-history page. */
+        const val PAGINATION_TRIGGER_INDEX = 10
+        const val IMAGE_MAX_WIDTH_DP = 260
+        const val IMAGE_MAX_HEIGHT_DP = 320
+        const val VIDEO_WIDTH_DP = 260
+        const val VIDEO_HEIGHT_DP = 180
+        const val MISSING_MEDIA_MAX_HEIGHT_DP = 120
+        const val QUOTE_MAX_LINES = 2
+        const val ATTACH_BUTTON_SIZE_DP = 48
+        const val INPUT_MAX_HEIGHT_DP = 120
+        const val INPUT_MAX_LINES = 5
+        const val SEND_ICON_SIZE_DP = 24
+        const val INPUT_PLACEHOLDER_ALPHA = 0.5f
+        const val LOADING_CONTAINER_SIZE_DP = 56
+        const val LOADING_INDICATOR_SIZE_DP = 40
+        const val ERROR_PADDING_DP = 32
+        const val ERROR_BADGE_SIZE_DP = 112
+        const val ERROR_ICON_SIZE_DP = 56
+        const val MIN_BUTTON_HEIGHT_DP = 48
+        const val TOP_BAR_AVATAR_SIZE_DP = 40
+        const val OFFLINE_STATUS_ALPHA = 0.6f
+        const val STATUS_ICON_SIZE_DP = 14
+        const val STATUS_ICON_SMALL_SIZE_DP = 12
+        const val STATUS_ALPHA_QUEUED = 0.5f
+        const val STATUS_ALPHA_DEFAULT = 0.7f
+        const val SELECTED_BUBBLE_ALPHA = 0.7f
+        const val DELETED_TEXT_ALPHA = 0.6f
+        const val TIMESTAMP_ALPHA = 0.6f
+        const val QUOTE_SURFACE_ALPHA = 0.08f
+        const val MISSING_MEDIA_ALPHA = 0.3f
+        const val TRANSPORT_ICON_ALPHA = 0.7f
+        const val QUOTE_PADDING_H_DP = 10
+        const val QUOTE_PADDING_V_DP = 6
+        const val REACTION_PADDING_H_DP = 10
+        const val REACTION_PADDING_V_DP = 4
+        const val MISSING_MEDIA_ICON_DP = 24
+        const val MISSING_MEDIA_GAP_DP = 8
+        const val MISSING_MEDIA_PADDING_DP = 16
+        const val STATUS_GAP_DP = 4
+        const val PROGRESS_PERCENT_MAX = 100
+        const val EMPTY_BADGE_SIZE_DP = 104
+        const val EMPTY_BADGE_ICON_SIZE_DP = 48
+    }
+
+    // Settings UI — connected group geometry and row metrics.
+    object SettingsUi {
+        const val CONNECTED_OUTER_RADIUS_DP = 28
+        const val CONNECTED_INNER_RADIUS_DP = 8
+        const val ROW_SEAM_DP = 2
+        const val ROW_ICON_BOX_DP = 48
+        const val ROW_ICON_SIZE_DP = 26
+        const val ROW_PADDING_H_DP = 16
+        const val ROW_PADDING_V_DP = 14
+        const val ROW_ICON_TINT_ALPHA = 0.12f
+        const val DISABLED_CONTENT_ALPHA = 0.6f
+        const val ROW_PRESSED_SCALE = 0.97f
+        const val SECTION_TITLE_LETTER_SPACING_SP = 1.2f
+        const val DEVICE_ID_PREVIEW_LENGTH = 8
+        const val FONT_SIZE_PERCENT = 100
+        const val DEVELOPER_TAP_RESET_MS = 2_000L
+        const val DEVELOPER_TAPS_REQUIRED = 7
+        const val AVATAR_EDIT_BADGE_SIZE_DP = 32
+        const val AVATAR_EDIT_ICON_DP = 18
+        const val AVATAR_SIZE_DP = 120
+        const val DIALOG_CLOSE_SIZE_DP = 40
+        const val INLINE_EDIT_DEBOUNCE_MS = 300L
+        const val MIN_TAP_TARGET_DP = 48
+        const val INLINE_ICON_MIN_DP = 24
+        const val FONT_SCALE_MIN = 0.8f
+        const val FONT_SCALE_MAX = 1.5f
+        // Slider steps are intervals minus one: 0.8 + k * 0.1 must reach 1.0.
+        const val FONT_SCALE_STEPS = 6
+        const val SHEET_HANDLE_WIDTH_DP = 40
+        const val SHEET_HANDLE_HEIGHT_DP = 4
+        const val SHEET_HANDLE_ALPHA = 0.3f
+        const val SWATCH_SIZE_DP = 48
+        const val SWATCH_SELECTED_BORDER_DP = 3
+        const val SWATCH_BORDER_DP = 1
+        const val SWATCH_BORDER_ALPHA = 0.3f
+    }
 
     // Connection Management
     const val SOCKET_TIMEOUT_MS = 15_000

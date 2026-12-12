@@ -11,15 +11,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.p2p.meshify.core.common.R
-import com.p2p.meshify.core.ui.designsystem.components.DxSettingsDivider
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
+import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
 import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DeveloperScreen(
     viewModel: DeveloperViewModel,
@@ -30,28 +29,31 @@ fun DeveloperScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showClearDataConfirmation by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            LargeFlexibleTopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.developer_screen_title),
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = stringResource(R.string.developer_screen_subtitle),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.developer_screen_title),
+                        style = MaterialTheme.typography.titleLargeEmphasized
+                    )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    FilledTonalIconButton(
+                        onClick = onBackClick,
+                        shapes = IconButtonDefaults.shapes()
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.settings_content_desc_back))
                     }
-                }
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                )
             )
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
@@ -73,10 +75,9 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_conversations_subtitle),
                     onClick = {
                         viewModel.insertMockConversations { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.First,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.Default.Image,
@@ -84,10 +85,9 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_media_subtitle),
                     onClick = {
                         viewModel.insertMockMediaMessages { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.Middle,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.Default.EmojiEmotions,
@@ -95,10 +95,9 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_reactions_subtitle),
                     onClick = {
                         viewModel.insertMockChatWithReactions { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.Middle,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.AutoMirrored.Filled.Reply,
@@ -106,10 +105,9 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_replies_subtitle),
                     onClick = {
                         viewModel.insertMockChatWithReplies { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.Middle,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.Default.FormatListNumbered,
@@ -117,7 +115,8 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_long_chat_subtitle),
                     onClick = {
                         viewModel.insertMockLongConversation { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.Last,
                 )
             }
 
@@ -129,7 +128,8 @@ fun DeveloperScreen(
                     icon = Icons.Default.Build,
                     title = stringResource(R.string.developer_real_device_testing_title),
                     subtitle = stringResource(R.string.developer_real_device_testing_subtitle),
-                    onClick = onRealDeviceTestingClick
+                    onClick = onRealDeviceTestingClick,
+                    position = DxSettingsRowPosition.Single,
                 )
             }
 
@@ -143,10 +143,9 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_mock_clear_subtitle),
                     onClick = {
                         viewModel.clearMockData { statusMessage = it }
-                    }
+                    },
+                    position = DxSettingsRowPosition.First,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.Default.Warning,
@@ -154,16 +153,16 @@ fun DeveloperScreen(
                     subtitle = stringResource(R.string.developer_clear_all_warning),
                     onClick = {
                         showClearDataConfirmation = true
-                    }
+                    },
+                    position = DxSettingsRowPosition.Middle,
                 )
-
-                DxSettingsDivider()
 
                 DxSettingsItem(
                     icon = Icons.Default.Info,
                     title = stringResource(R.string.developer_reset_onboarding_title),
                     subtitle = stringResource(R.string.developer_reset_onboarding_subtitle),
-                    onClick = onResetOnboardingClick
+                    onClick = onResetOnboardingClick,
+                    position = DxSettingsRowPosition.Last,
                 )
             }
 

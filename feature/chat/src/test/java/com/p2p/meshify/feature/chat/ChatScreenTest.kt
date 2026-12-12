@@ -84,6 +84,14 @@ class ChatScreenTest {
         compose.onNodeWithText("Search messages…").assertIsDisplayed()
     }
 
+    @Test fun `typing during send keeps the extra characters after success`() {
+        // The snapshot is the text actually sent; anything appended while the
+        // send was in flight is the next draft and must not be wiped.
+        org.junit.Assert.assertEquals("world", stripSentPrefix("helloworld", "hello"))
+        org.junit.Assert.assertEquals("", stripSentPrefix("hello", "hello"))
+        org.junit.Assert.assertNull(stripSentPrefix("hell", "hello"))
+    }
+
     @Test fun `RTL no crash`() {
         val vm = createVm()
         injectChatState(vm, "_uiState", ChatUiState(isLoading=false, messages=emptyList()))

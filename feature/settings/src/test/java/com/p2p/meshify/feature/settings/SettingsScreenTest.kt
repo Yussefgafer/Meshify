@@ -62,12 +62,12 @@ class SettingsScreenTest {
         assert(back)
     }
 
-    @Test fun `name dialog appears on edit name click`() {
+    @Test fun `name is edited inline without a dialog`() {
         val vm = createVm()
         compose.setContent { DxThemeSettings { SettingsScreen(viewModel=vm, onBackClick={}) } }
-        compose.onNodeWithText("Display Name").performClick()
-        // should show dialog title Edit Display Name
-        compose.onNodeWithText("Edit Display Name").assertIsDisplayed()
+        compose.onNodeWithText("Display Name").assertExists()
+        // The contract forbids a dialog for a single text edit.
+        compose.onNodeWithText("Edit Display Name").assertDoesNotExist()
     }
 
     @Test fun `RTL no crash`() {
