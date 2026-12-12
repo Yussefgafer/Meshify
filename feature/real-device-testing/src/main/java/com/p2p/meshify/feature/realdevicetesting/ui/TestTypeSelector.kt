@@ -19,7 +19,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.feature.realdevicetesting.R
@@ -55,8 +54,7 @@ fun TestTypeSelector(
         Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Md)) {
             Text(
                 text = stringResource(R.string.test_selection_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.titleMediumEmphasized
             )
             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Sm))
 
@@ -106,25 +104,23 @@ private fun ScenarioChip(
     enabled: Boolean,
     onToggle: () -> Unit
 ) {
-    FilterChip(
-        selected = isSelected,
-        onClick = onToggle,
-        enabled = enabled,
-        leadingIcon = {
-            Icon(
-                imageVector = scenarioIconFor(scenario.icon),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-        },
-        label = {
-            Text(
-                text = stringResource(scenario.titleRes),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1
-            )
-        }
-    )
+    TonalToggleButton(
+        checked = isSelected,
+        onCheckedChange = { onToggle() },
+        enabled = enabled
+    ) {
+        Icon(
+            imageVector = scenarioIconFor(scenario.icon),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.size(MeshifyDesignSystem.Spacing.Xs))
+        Text(
+            text = stringResource(scenario.titleRes),
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable

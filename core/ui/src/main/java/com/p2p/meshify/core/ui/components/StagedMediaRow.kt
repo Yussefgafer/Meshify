@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
@@ -96,7 +95,7 @@ private fun StagedMediaThumbnail(
             contentDescription = stringResource(R.string.content_desc_staged_media),
             modifier = Modifier
                 .size(80.dp)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(MaterialTheme.shapes.small),
             contentScale = ContentScale.Crop
         )
 
@@ -105,7 +104,7 @@ private fun StagedMediaThumbnail(
             Box(
                 modifier = Modifier
                     .size(80.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.3f)),
                 contentAlignment = Alignment.Center
             ) {

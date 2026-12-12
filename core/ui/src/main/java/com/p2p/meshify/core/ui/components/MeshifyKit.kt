@@ -11,7 +11,6 @@ import com.p2p.meshify.core.ui.theme.StatusOnline
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -41,8 +40,7 @@ fun MeshifyAvatar(
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = MeshifyDesignSystem.Shapes.Avatar,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 2.dp
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             if (avatarFile != null) {
                 AsyncImage(
@@ -55,8 +53,7 @@ fun MeshifyAvatar(
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = cleanInitials,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Black,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }

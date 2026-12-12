@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.LocaleList
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
@@ -203,19 +201,6 @@ class MainActivity : ComponentActivity() {
             ) {
                 CompositionLocalProvider(LocalPremiumHaptics provides premiumHaptics) {
                     val context = LocalContext.current
-                    val isDark = MaterialTheme.colorScheme.surface.toArgb().let { colorInt ->
-                        val r = (colorInt shr 16 and 0xff) / 255.0
-                        val g = (colorInt shr 8 and 0xff) / 255.0
-                        val b = (colorInt and 0xff) / 255.0
-                        (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5
-                    }
-
-                    SideEffect {
-                        enableEdgeToEdge(
-                            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { isDark },
-                            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { isDark }
-                        )
-                    }
 
                     if (!isReady) {
                         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))

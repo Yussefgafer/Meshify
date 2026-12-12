@@ -39,8 +39,14 @@ fun ScrollToFAB(
 
     AnimatedVisibility(
         visible = isVisible,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+        enter = slideInVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            initialOffsetY = { it }
+        ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+        exit = slideOutVertically(
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            targetOffsetY = { it }
+        ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
         modifier = modifier
             .padding(MeshifyDesignSystem.Spacing.Md)
             .navigationBarsPadding()

@@ -26,6 +26,8 @@
     <string name="status_offline">Offline</string>
     <string name="search_chats_hint">Search chats…</string>
     <string name="search_no_results">No results found</string>
+    <string name="home_search_no_results_desc">Try a different name or message, or clear the search.</string>
+    <string name="home_empty_discover_action">Find nearby devices</string>
     <string name="search_in_chat_hint">Search messages…</string>
     <plurals name="search_results_count">
         <item quantity="one">%d result</item>

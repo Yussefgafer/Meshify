@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Message
@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 
 /**
  * Reply indicator shown above the chat input when a message is being replied to.
@@ -42,8 +43,14 @@ fun ReplyIndicator(
 ) {
     AnimatedVisibility(
         visible = replyTo != null,
-        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+        enter = slideInVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            initialOffsetY = { -it }
+        ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+        exit = slideOutVertically(
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            targetOffsetY = { -it }
+        ) + fadeOut(animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()),
         modifier = modifier
     ) {
         replyTo?.let { reply ->
@@ -51,7 +58,12 @@ fun ReplyIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                // Top corners come from the DxShape.Medium token; bottom corners
+                // stay square because this banner is attached to the input bar.
+                shape = RoundedCornerShape(
+                    topStart = DxShape.MediumRadius,
+                    topEnd = DxShape.MediumRadius
+                ),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Row(

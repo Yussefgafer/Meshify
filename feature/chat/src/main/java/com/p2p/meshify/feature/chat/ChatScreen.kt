@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -27,7 +29,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,7 +61,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -108,7 +108,7 @@ private const val SEARCH_BAR_BORDER_ALPHA = 0.5f
  * - [SelectionModeTopBar] — multi-select mode top bar
  * - [ReplyIndicator] — reply-to-message indicator
  * - [ChatInputBar] — text input + media staging
- * - [MessageList] — LazyColumn with messages and stagger animations
+ * - [MessageList] — LazyColumn with messages and theme-driven enter animations
  * - [ScrollToFAB] — scroll-to-bottom floating action button
  * - [ChatContextMenu] — long-press message action sheet
  * - [BackConfirmationDialog] — unsaved draft back navigation confirmation
@@ -695,9 +695,8 @@ private fun SearchResultItem(
         ) {
             Text(
                 text = if (isFromMe) stringResource(R.string.chat_message_you) else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.labelSmallEmphasized,
+                color = MaterialTheme.colorScheme.primary
             )
         }
 
@@ -755,10 +754,7 @@ private fun SearchResultItem(
             modifier = Modifier.padding(top = MeshifyDesignSystem.Spacing.Xxs)
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(top = MeshifyDesignSystem.Spacing.Xs),
-            color = MaterialTheme.colorScheme.outline.copy(alpha = SEARCH_HIGHLIGHT_ALPHA)
-        )
+        Spacer(modifier = Modifier.height(2.dp))
     }
 }
 

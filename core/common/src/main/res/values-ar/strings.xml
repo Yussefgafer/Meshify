@@ -537,6 +537,8 @@
     <!-- Search Strings (Missing translations) -->
     <string name="search_chats_hint">البحث في المحادثات…</string>
     <string name="search_no_results">لم يتم العثور على نتائج</string>
+    <string name="home_search_no_results_desc">جرّب اسمًا أو رسالة مختلفة، أو امسح البحث.</string>
+    <string name="home_empty_discover_action">ابحث عن أجهزة قريبة</string>
     <string name="search_in_chat_hint">البحث في الرسائل…</string>
     <plurals name="search_results_count">
         <item quantity="zero">لا توجد نتائج</item>

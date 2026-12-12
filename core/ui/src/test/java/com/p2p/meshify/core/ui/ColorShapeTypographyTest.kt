@@ -51,10 +51,12 @@ class ColorShapeTypographyTest {
         assertEquals(presets.size, presets.toSet().size)
     }
 
-    @Test fun `Shapes have expected radii`() {
-        assertEquals(RoundedCornerShape(8.dp), Shapes.small)
-        assertEquals(RoundedCornerShape(16.dp), Shapes.medium)
-        assertEquals(RoundedCornerShape(24.dp), Shapes.large)
+    @Test fun `Shapes use the five-token MD3E scale`() {
+        assertEquals(RoundedCornerShape(8.dp), Shapes.extraSmall)
+        assertEquals(RoundedCornerShape(12.dp), Shapes.small)
+        assertEquals(RoundedCornerShape(20.dp), Shapes.medium)
+        assertEquals(RoundedCornerShape(28.dp), Shapes.large)
+        assertEquals(RoundedCornerShape(36.dp), Shapes.extraLarge)
     }
 
     @Test fun `Typography display sizes`() {
@@ -100,9 +102,9 @@ class ColorShapeTypographyTest {
 
     @Test fun `MeshifyDesignSystem shapes distinct`() {
         assertNotEquals(MeshifyDesignSystem.Shapes.Card, MeshifyDesignSystem.Shapes.CardSmall)
-        assertEquals(RoundedCornerShape(12.dp), MeshifyDesignSystem.Shapes.Card)
-        assertEquals(RoundedCornerShape(8.dp), MeshifyDesignSystem.Shapes.CardSmall)
-        assertEquals(RoundedCornerShape(16.dp), MeshifyDesignSystem.Shapes.Dialog)
+        assertEquals(RoundedCornerShape(20.dp), MeshifyDesignSystem.Shapes.Card)
+        assertEquals(RoundedCornerShape(12.dp), MeshifyDesignSystem.Shapes.CardSmall)
+        assertEquals(RoundedCornerShape(32.dp), MeshifyDesignSystem.Shapes.Dialog)
     }
 
     @Test fun `MeshifyDesignSystem spacing monotonic`() {

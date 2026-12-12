@@ -1,10 +1,9 @@
 package com.p2p.meshify.feature.discovery
 
 import android.content.Intent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,6 +17,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,16 +40,18 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.ui.components.MeshifyAvatar
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.SignalStrength
@@ -81,13 +86,13 @@ fun DiscoveryScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = stringResource(R.string.discovery_screen_title),
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(text = stringResource(R.string.discovery_screen_title))
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    FilledTonalIconButton(
+                        onClick = onBackClick,
+                        shapes = IconButtonDefaults.shapes()
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.content_desc_back))
                     }
                 },
@@ -95,7 +100,8 @@ fun DiscoveryScreen(
                     // UX-04: Refresh button in app bar
                     IconButton(
                         onClick = { viewModel.refresh() },
-                        enabled = !uiState.isRefreshing
+                        enabled = !uiState.isRefreshing,
+                        shapes = IconButtonDefaults.shapes()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -152,7 +158,8 @@ fun DiscoveryScreen(
                     }
                 } else if (uiState.discoveredPeers.isEmpty()) {
                     EmptyDiscoveryState(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        onRefresh = { viewModel.refresh() }
                     )
                 } else {
                     PeerList(
@@ -181,27 +188,38 @@ fun PeerList(
             horizontal = MeshifyDesignSystem.Spacing.Md,
             vertical = MeshifyDesignSystem.Spacing.Sm
         ),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xxs)
     ) {
         itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
             PeerListItem(
                 peer = peer,
+                shape = groupShape(index, peers.size),
                 onClick = { onPeerClick(peer) }
             )
         }
     }
 }
 
+/** MD3E group shape: rounded outer ends, sharp inner seams, driven by tokens. */
+private fun groupShape(index: Int, count: Int): RoundedCornerShape {
+    val outer = DxShape.Large.topStart
+    val inner = DxShape.ExtraSmall.topStart
+    if (count == 1) return RoundedCornerShape(outer)
+    val top = if (index == 0) outer else inner
+    val bottom = if (index == count - 1) outer else inner
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+}
+
 @Composable
 private fun PeerListItem(
     peer: PeerDevice,
+    shape: RoundedCornerShape,
     onClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MeshifyDesignSystem.Shapes.CardSmall,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         onClick = onClick
     ) {
         Row(
@@ -221,7 +239,6 @@ private fun PeerListItem(
                 Text(
                     text = peer.name,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -291,8 +308,7 @@ private fun TransportBadge(transportType: TransportType) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = badgeColor,
-                fontWeight = FontWeight.Medium
+                color = badgeColor
             )
             if (transportType == TransportType.BOTH) {
                 Icon(
@@ -340,26 +356,38 @@ private fun SignalStrengthIndicator(signalStrength: SignalStrength) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun EmptyDiscoveryState(modifier: Modifier = Modifier) {
+fun EmptyDiscoveryState(
+    modifier: Modifier = Modifier,
+    onRefresh: () -> Unit = {}
+) {
     Column(
         modifier = modifier.padding(MeshifyDesignSystem.Spacing.Xl),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Outlined.WifiOff,
-            contentDescription = stringResource(R.string.content_desc_no_devices),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(64.dp)
-        )
+        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Sunny) }
+        Box(
+            modifier = Modifier
+                .size(112.dp)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WifiOff,
+                contentDescription = stringResource(R.string.content_desc_no_devices),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(52.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
 
         Text(
             text = stringResource(R.string.discovery_no_devices),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleLargeEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
@@ -372,9 +400,18 @@ fun EmptyDiscoveryState(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
+
+        FilledTonalButton(onClick = onRefresh, shapes = ButtonDefaults.shapes()) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Sm))
+            Text(stringResource(R.string.discovery_error_retry))
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WifiDisabledState(
     onOpenSettings: () -> Unit
@@ -386,19 +423,27 @@ private fun WifiDisabledState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Outlined.WifiOff,
-            contentDescription = stringResource(R.string.discovery_wifi_off_desc),
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(80.dp)
-        )
+        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) }
+        Box(
+            modifier = Modifier
+                .size(112.dp)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WifiOff,
+                contentDescription = stringResource(R.string.discovery_wifi_off_desc),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(52.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
 
         Text(
             text = stringResource(R.string.discovery_wifi_disabled_title),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleLargeEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
@@ -417,6 +462,7 @@ private fun WifiDisabledState(
 
         Button(
             onClick = onOpenSettings,
+            shapes = ButtonDefaults.shapes(),
             modifier = Modifier.height(48.dp)
         ) {
             Icon(
@@ -431,6 +477,7 @@ private fun WifiDisabledState(
 }
 
 // P0-4: Error state composable for discovery errors
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ErrorState(
     message: String,
@@ -444,12 +491,21 @@ private fun ErrorState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = Icons.Default.Error,
-            contentDescription = stringResource(R.string.content_desc_error_icon),
-            tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(64.dp)
-        )
+        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) }
+        Box(
+            modifier = Modifier
+                .size(88.dp)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Error,
+                contentDescription = stringResource(R.string.content_desc_error_icon),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(44.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
 
@@ -474,6 +530,7 @@ private fun ErrorState(
 
         Button(
             onClick = onRetry,
+            shapes = ButtonDefaults.shapes(),
             modifier = Modifier.height(48.dp)
         ) {
             Icon(

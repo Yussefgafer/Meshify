@@ -3,13 +3,13 @@ package com.p2p.meshify.feature.onboarding
 import android.Manifest
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Check
@@ -23,16 +23,19 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
@@ -88,7 +91,7 @@ private fun TopBar(currentLang: String, onLangMenuToggle: () -> Unit, isLangMenu
         ) {
             Row(modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xs)) {
                 Icon(Icons.Default.Language, contentDescription = stringResource(R.string.ob_cd_lang_switch), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(text = if (currentLang == "ar") stringResource(R.string.ob_lang_ar) else stringResource(R.string.ob_lang_en), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(text = if (currentLang == "ar") stringResource(R.string.ob_lang_ar) else stringResource(R.string.ob_lang_en), style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -98,11 +101,12 @@ private fun TopBar(currentLang: String, onLangMenuToggle: () -> Unit, isLangMenu
         }
 
         TextButton(onClick = onSkipClick, modifier = Modifier.align(Alignment.CenterEnd)) {
-            Text(text = stringResource(R.string.ob_btn_skip), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text = stringResource(R.string.ob_btn_skip), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BottomNav(currentPage: Int, totalPages: Int, onPageSelected: (Int) -> Unit, onNextClick: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxWidth().padding(MeshifyDesignSystem.Spacing.Lg), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Lg)) {
@@ -110,27 +114,30 @@ private fun BottomNav(currentPage: Int, totalPages: Int, onPageSelected: (Int) -
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             repeat(totalPages) { index ->
                 val isActive = index == currentPage
+                val dotWidth by animateDpAsState(
+                    targetValue = if (isActive) 24.dp else 10.dp,
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                    label = "page-indicator-width"
+                )
                 Box(
                     modifier = Modifier
-                        .size(if (isActive) 24.dp else 10.dp, 10.dp)
-                        .background(color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), shape = RoundedCornerShape(4.dp))
+                        .size(dotWidth, 10.dp)
+                        .background(color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), shape = DxShape.Full)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onPageSelected(index) })
                         .semantics { contentDescription = pageIndicatorDesc }
                 )
             }
         }
 
-        Surface(
-            onClick = onNextClick, color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary, shape = MeshifyDesignSystem.Shapes.Button,
+        Button(
+            onClick = onNextClick,
+            shapes = ButtonDefaults.shapes(),
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (currentPage == 2) stringResource(R.string.ob_btn_get_started) else stringResource(R.string.ob_btn_next),
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
-                )
-            }
+            Text(
+                text = if (currentPage == 2) stringResource(R.string.ob_btn_get_started) else stringResource(R.string.ob_btn_next),
+                style = MaterialTheme.typography.titleLarge
+            )
         }
     }
 }
@@ -146,7 +153,7 @@ fun PermissionRequestCard(permission: PermissionInfo, onAllowClick: () -> Unit, 
             Surface(
                 onClick = {},
                 modifier = modifier.fillMaxWidth(0.92f).align(Alignment.BottomCenter).padding(bottom = MeshifyDesignSystem.Spacing.Xl),
-                shape = MeshifyDesignSystem.Shapes.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 8.dp
+                shape = DxShape.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Lg), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(modifier = Modifier.size(80.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), shape = MeshifyDesignSystem.Shapes.IconContainer), contentAlignment = Alignment.Center) {
@@ -163,7 +170,7 @@ fun PermissionRequestCard(permission: PermissionInfo, onAllowClick: () -> Unit, 
 
                     Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
 
-                    Text(text = stringResource(permission.labelRes), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+                    Text(text = stringResource(permission.labelRes), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
 
                     Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
 
@@ -174,18 +181,20 @@ fun PermissionRequestCard(permission: PermissionInfo, onAllowClick: () -> Unit, 
                     Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)) {
-                        Surface(
-                            onClick = { haptics.perform(HapticPattern.Tick); onDenyClick() }, modifier = Modifier.weight(1f).height(56.dp),
-                            shape = MeshifyDesignSystem.Shapes.Button, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        FilledTonalButton(
+                            onClick = { haptics.perform(HapticPattern.Tick); onDenyClick() },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f).height(56.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) { Text(text = stringResource(R.string.ob_card_deny), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            Text(text = stringResource(R.string.ob_card_deny), style = MaterialTheme.typography.labelLarge)
                         }
 
-                        Surface(
-                            onClick = { haptics.perform(HapticPattern.Pop); onAllowClick() }, modifier = Modifier.weight(1f).height(56.dp),
-                            shape = MeshifyDesignSystem.Shapes.Button, color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary
+                        Button(
+                            onClick = { haptics.perform(HapticPattern.Pop); onAllowClick() },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.weight(1f).height(56.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) { Text(text = stringResource(R.string.ob_card_allow), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold) }
+                            Text(text = stringResource(R.string.ob_card_allow), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -197,7 +206,7 @@ fun PermissionRequestCard(permission: PermissionInfo, onAllowClick: () -> Unit, 
 private fun InfoSection(titleRes: Int, pointsRes: List<Int>, iconTint: Color, modifier: Modifier = Modifier) {
     Surface(modifier = modifier.fillMaxWidth(), shape = MeshifyDesignSystem.Shapes.CardSmall, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)) {
         Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Md)) {
-            Text(text = stringResource(titleRes), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = iconTint)
+            Text(text = stringResource(titleRes), style = MaterialTheme.typography.labelMedium, color = iconTint)
             Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xs))
             pointsRes.forEach { pointRes ->
                 Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xs), verticalAlignment = Alignment.CenterVertically) {
@@ -209,6 +218,7 @@ private fun InfoSection(titleRes: Int, pointsRes: List<Int>, iconTint: Color, mo
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResults: Map<String, PermissionRequestResult>, onStartClick: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val haptics = LocalPremiumHaptics.current
@@ -216,14 +226,15 @@ fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResult
     var showDetails by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
-        Surface(modifier = modifier.fillMaxWidth(0.92f), shape = MeshifyDesignSystem.Shapes.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 12.dp) {
+        Surface(modifier = modifier.fillMaxWidth(0.92f), shape = DxShape.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(modifier = Modifier.size(88.dp).background(color = (if (allGranted) StatusOnline else MaterialTheme.colorScheme.error).copy(alpha = 0.1f), shape = MeshifyDesignSystem.Shapes.IconContainer), contentAlignment = Alignment.Center) {
-                    Icon(imageVector = if (allGranted) Icons.Default.Check else Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(48.dp), tint = if (allGranted) StatusOnline else MaterialTheme.colorScheme.error)
+                val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Clover4Leaf) }
+                Box(modifier = Modifier.size(96.dp).clip(badgeShape).background(color = (if (allGranted) StatusOnline else MaterialTheme.colorScheme.error).copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                    Icon(imageVector = if (allGranted) Icons.Default.Check else Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(44.dp), tint = if (allGranted) StatusOnline else MaterialTheme.colorScheme.error)
                 }
 
                 Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-                Text(text = stringResource(R.string.ob_summary_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+                Text(text = stringResource(R.string.ob_summary_title), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
                 Text(text = stringResource(R.string.ob_summary_desc), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
 
@@ -232,10 +243,10 @@ fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResult
                 Surface(shape = MeshifyDesignSystem.Shapes.CardSmall, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Md), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (!allGranted) {
-                            Text(text = stringResource(R.string.ob_summary_count, grantedCount, totalCount), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            Text(text = stringResource(R.string.ob_summary_partial), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                            Text(text = stringResource(R.string.ob_summary_count, grantedCount, totalCount), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                            Text(text = stringResource(R.string.ob_summary_partial), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
                         } else {
-                            Text(text = stringResource(R.string.ob_summary_all_granted), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = StatusOnline)
+                            Text(text = stringResource(R.string.ob_summary_all_granted), style = MaterialTheme.typography.titleMedium, color = StatusOnline)
                         }
                     }
                 }
@@ -262,7 +273,6 @@ fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResult
                                 Text(
                                     text = stringResource(perm.labelRes),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 val (statusText, color) = when (result) {
@@ -275,7 +285,6 @@ fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResult
                                 Text(
                                     text = stringResource(statusText),
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Black,
                                     color = color
                                 )
                             }
@@ -293,18 +302,18 @@ fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResult
                     Text(
                         text = if (showDetails) stringResource(R.string.ob_summary_hide_details) else stringResource(R.string.ob_summary_view_details),
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
 
                 Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
 
-                Surface(
-                    onClick = { haptics.perform(HapticPattern.Success); onStartClick() }, modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = MeshifyDesignSystem.Shapes.Button, color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary
+                Button(
+                    onClick = { haptics.perform(HapticPattern.Success); onStartClick() },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth().height(56.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) { Text(text = stringResource(R.string.ob_summary_start), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                    Text(text = stringResource(R.string.ob_summary_start), style = MaterialTheme.typography.titleLarge)
                 }
             }
         }

@@ -1,7 +1,6 @@
 package com.p2p.meshify.feature.realdevicetesting.ui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -177,6 +176,8 @@ fun TestResultsPanel(
                 horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Sm)
             ) {
                 OutlinedButton(
+                    shapes = ButtonDefaults.shapes(),
+
                     onClick = onExportLog,
                     enabled = !isExporting,
                     modifier = Modifier.weight(1f)
@@ -200,6 +201,8 @@ fun TestResultsPanel(
 
                 if (failedCount > 0) {
                     OutlinedButton(
+                        shapes = ButtonDefaults.shapes(),
+
                         onClick = onRerunFailed,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -252,14 +255,14 @@ private fun ResultItem(
     var expanded by remember { mutableStateOf(result.error != null) }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>(),
         label = "result_rotation"
     )
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f)),
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntSize>()),
         shape = MeshifyDesignSystem.Shapes.CardSmall,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh

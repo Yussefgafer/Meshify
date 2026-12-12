@@ -1,5 +1,6 @@
 package com.p2p.meshify.feature.home
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,21 +14,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.data.local.entity.ChatEntity
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.components.PhysicsSwipeToDelete
 import com.p2p.meshify.core.ui.components.MagneticChatItem
 import com.p2p.meshify.core.ui.components.DeleteConfirmationDialog
@@ -51,34 +60,68 @@ fun RecentChatsScreen(
     onSettingsClick: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Search is owned by the ViewModel (debounced DB query); the screen only
+    // controls whether the field is visible and routes text into it.
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     var chatToDelete by remember { mutableStateOf<ChatEntity?>(null) }
+    var searchActive by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchActive) {
+        if (searchActive) searchFocusRequester.requestFocus()
+    }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    // One settings read for the whole list, not one per avatar row.
+    val reducedMotion = rememberReducedMotion()
 
     // Track swipe state for magnetic neighbor effect
     var swipingIndex by remember { mutableIntStateOf(-1) }
     var swipeProgress by remember { mutableFloatStateOf(0f) }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            CenterAlignedTopAppBar(
+            LargeFlexibleTopAppBar(
                 title = {
-                    Text(
-                        text = stringResource(R.string.screen_home_title),
-                        fontWeight = FontWeight.Black
-                    )
+                    if (searchActive) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { viewModel.updateSearchQuery(it) },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            label = { Text(stringResource(R.string.content_desc_search)) },
+                            modifier = Modifier.focusRequester(searchFocusRequester)
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.screen_home_title),
+                            style = MaterialTheme.typography.titleLargeEmphasized
+                        )
+                    }
                 },
                 actions = {
-                    IconButton(onClick = { /* placeholder — user has plans */ }) {
-                        Icon(Icons.Default.Search, contentDescription = stringResource(R.string.content_desc_search))
+                    IconButton(
+                        onClick = {
+                            searchActive = !searchActive
+                            if (!searchActive) viewModel.updateSearchQuery("")
+                        },
+                        shapes = IconButtonDefaults.shapes()
+                    ) {
+                        if (searchActive) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.content_desc_close_search))
+                        } else {
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.content_desc_search))
+                        }
                     }
-                    IconButton(onClick = onSettingsClick) {
+                    IconButton(onClick = onSettingsClick, shapes = IconButtonDefaults.shapes()) {
                         Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.home_content_desc_settings))
                     }
                 },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                )
+                ),
+                scrollBehavior = scrollBehavior
             )
         },
         floatingActionButton = {
@@ -105,7 +148,7 @@ fun RecentChatsScreen(
             }
             // Empty state
             uiState.chats.isEmpty() -> {
-                EmptyChatsState(padding)
+                EmptyChatsState(padding, isSearch = searchQuery.isNotBlank(), onDiscoverClick = onDiscoverClick)
             }
             // Content state - show chat list
             else -> {
@@ -140,7 +183,7 @@ fun RecentChatsScreen(
                             PhysicsSwipeToDelete(
                                 onDelete = { chatToDelete = chat },
                                 position = position,
-                                groupCornerRadius = 24.dp,
+                                groupCornerRadius = 28.dp,
                                 itemIndex = index,
                                 onSwipeProgress = { idx, progress ->
                                     swipingIndex = idx
@@ -155,6 +198,7 @@ fun RecentChatsScreen(
                                     unreadCount = chat.unreadCount,
                                     isOnline = isOnline,
                                     avatarHash = null,
+                                    reducedMotion = reducedMotion,
                                     onClick = {
                                         viewModel.markChatAsRead(chat.peerId)
                                         onChatClick(chat)
@@ -181,16 +225,54 @@ fun RecentChatsScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun EmptyChatsState(padding: PaddingValues) {
+fun EmptyChatsState(
+    padding: PaddingValues,
+    isSearch: Boolean = false,
+    onDiscoverClick: () -> Unit = {}
+) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(padding),
+        modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = MeshifyDesignSystem.Spacing.Xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text(stringResource(R.string.no_recent_chats), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Clover4Leaf) }
+        Box(
+            modifier = Modifier
+                .size(112.dp)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Chat,
+                contentDescription = null,
+                modifier = Modifier.size(52.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xl))
+        Text(
+            text = stringResource(if (isSearch) R.string.search_no_results else R.string.no_recent_chats),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(stringResource(R.string.home_empty_state_desc), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = EMPTY_STATE_TEXT_ALPHA))
+        Text(
+            text = stringResource(if (isSearch) R.string.home_search_no_results_desc else R.string.home_empty_state_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = EMPTY_STATE_TEXT_ALPHA)
+        )
+        if (!isSearch) {
+            Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xl))
+            FilledTonalButton(
+                onClick = onDiscoverClick,
+                shapes = ButtonDefaults.shapes()
+            ) {
+                Text(stringResource(R.string.home_empty_discover_action))
+            }
+        }
     }
 }
 
@@ -221,6 +303,7 @@ private fun LoadingState(
  * Error state composable with retry button.
  * Shows error message and allows user to retry loading.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ErrorState(
     message: String,
@@ -237,12 +320,21 @@ private fun ErrorState(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(32.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Error,
-                contentDescription = stringResource(R.string.content_desc_error_icon),
-                modifier = Modifier.size(64.dp),
-                tint = MaterialTheme.colorScheme.error
-            )
+            val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) }
+            Box(
+                modifier = Modifier
+                    .size(88.dp)
+                    .clip(badgeShape)
+                    .background(MaterialTheme.colorScheme.errorContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Error,
+                    contentDescription = stringResource(R.string.content_desc_error_icon),
+                    modifier = Modifier.size(44.dp),
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.home_error_title),
@@ -256,8 +348,8 @@ private fun ErrorState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(onClick = onRetry) {
+            Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xl))
+            Button(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
                 Text(stringResource(R.string.home_error_retry))
             }
         }

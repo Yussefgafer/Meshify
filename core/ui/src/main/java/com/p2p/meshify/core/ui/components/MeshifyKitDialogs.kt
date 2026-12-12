@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
@@ -18,12 +18,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.ColorPresetAmber
@@ -59,6 +63,7 @@ fun DeleteConfirmationDialog(
                 Text(stringResource(R.string.dialog_btn_cancel))
             }
         },
+        shape = DxShape.Dialog,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -106,14 +111,14 @@ fun MeshifyTextInputDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.ExtraBold) },
+        title = { Text(title, style = MaterialTheme.typography.titleLargeEmphasized) },
         text = {
             OutlinedTextField(
                 value = value,
                 onValueChange = onValueChange,
                 placeholder = { Text(placeholder) },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(MeshifyDesignSystem.Shapes.Input.topStart),
+                shape = MaterialTheme.shapes.small,
                 singleLine = true,
                 isError = errorText != null,
                 supportingText = errorText?.let { { Text(it, color = MaterialTheme.colorScheme.error) } }
@@ -129,6 +134,7 @@ fun MeshifyTextInputDialog(
                 Text(stringResource(R.string.dialog_btn_cancel))
             }
         },
+        shape = DxShape.Dialog,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -149,7 +155,7 @@ fun <T> MeshifySelectionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.ExtraBold) },
+        title = { Text(title, style = MaterialTheme.typography.titleLargeEmphasized) },
         text = {
             Column {
                 options.forEach { option ->
@@ -166,7 +172,7 @@ fun <T> MeshifySelectionDialog(
                             MaterialTheme.colorScheme.secondaryContainer
                         else
                             Color.Transparent,
-                        shape = RoundedCornerShape(MeshifyDesignSystem.Spacing.Md)
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Row(
                             modifier = Modifier
@@ -208,6 +214,7 @@ fun <T> MeshifySelectionDialog(
             }
         },
         confirmButton = {},
+        shape = DxShape.Dialog,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -235,7 +242,8 @@ fun ThemeSelectionBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = DxShape.Sheet,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -263,39 +271,29 @@ fun ThemeSelectionBottomSheet(
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier.padding(bottom = MeshifyDesignSystem.Spacing.Lg)
             )
-            themes.forEach { (theme, label) ->
-                val isSelected = theme == currentTheme
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = isSelected,
-                            onClick = { onThemeSelected(theme); onDismiss() }
-                        )
-                        .padding(vertical = MeshifyDesignSystem.Spacing.Xs),
-                    color = if (isSelected)
-                        MaterialTheme.colorScheme.secondaryContainer
-                    else
-                        Color.Transparent,
-                    shape = RoundedCornerShape(MeshifyDesignSystem.Spacing.Md)
-                ) {
-                    Row(
+            Row(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+            ) {
+                themes.forEachIndexed { index, (theme, label) ->
+                    val isSelected = theme == currentTheme
+                    ToggleButton(
+                        checked = isSelected,
+                        onCheckedChange = {
+                            onThemeSelected(theme)
+                            onDismiss()
+                        },
+                        shapes = when (index) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            themes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MeshifyDesignSystem.Spacing.Md),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { role = Role.RadioButton }
                     ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = { onThemeSelected(theme); onDismiss() }
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 }
             }

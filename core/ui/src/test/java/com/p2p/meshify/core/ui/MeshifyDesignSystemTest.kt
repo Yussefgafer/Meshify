@@ -18,8 +18,8 @@ class MeshifyDesignSystemTest {
     @Test fun shapesHaveExpectedRadiiInOutline() {
         val card = MeshifyDesignSystem.Shapes.Card.toString()
         val cardSmall = MeshifyDesignSystem.Shapes.CardSmall.toString()
-        assert(card.contains("12.0")) { "Card expected 12.dp, got $card" }
-        assert(cardSmall.contains("8.0")) { "CardSmall expected 8.dp, got $cardSmall" }
+        assert(card.contains("20.0")) { "Card expected 20.dp, got $card" }
+        assert(cardSmall.contains("12.0")) { "CardSmall expected 12.dp, got $cardSmall" }
         assert(card != cardSmall) { "Card and CardSmall should have distinct radii" }
     }
 }

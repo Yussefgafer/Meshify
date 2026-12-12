@@ -6,6 +6,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +27,7 @@ class HomeComponentsTest {
     @Test fun `ExpressiveChatItem shows peer name and message`() {
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName="Ahmed", lastMessage="Hello", timestamp=System.currentTimeMillis(), unreadCount=0, isOnline=true, avatarHash=null, onClick={})
+                ExpressiveChatItem(peerName="Ahmed", lastMessage="Hello", timestamp=System.currentTimeMillis(), unreadCount=0, isOnline=true, avatarHash=null, reducedMotion=false, onClick={})
             }
         }
         rule.onNodeWithText("Ahmed").assertIsDisplayed()
@@ -36,8 +38,8 @@ class HomeComponentsTest {
         rule.setContent {
             DxTestTheme2 {
                 Column {
-                    ExpressiveChatItem(peerName="Sara", lastMessage=null, timestamp=0, unreadCount=5, isOnline=false, avatarHash=null, onClick={})
-                    ExpressiveChatItem(peerName="Omar", lastMessage=null, timestamp=0, unreadCount=150, isOnline=false, avatarHash=null, onClick={})
+                    ExpressiveChatItem(peerName="Sara", lastMessage=null, timestamp=0, unreadCount=5, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
+                    ExpressiveChatItem(peerName="Omar", lastMessage=null, timestamp=0, unreadCount=150, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
                 }
             }
         }
@@ -48,7 +50,7 @@ class HomeComponentsTest {
     @Test fun `unread badge hidden when zero`() {
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName="Fatima", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, onClick={})
+                ExpressiveChatItem(peerName="Fatima", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
             }
         }
         rule.onNodeWithText("0").assertDoesNotExist()
@@ -59,19 +61,19 @@ class HomeComponentsTest {
         var clicked=false
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName="Khaled", lastMessage="Hi", timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, onClick={clicked=true})
+                ExpressiveChatItem(peerName="Khaled", lastMessage="Hi", timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, reducedMotion=false, onClick={clicked=true})
             }
         }
         rule.onNodeWithText("Khaled").performClick()
         assert(clicked)
     }
 
-    @Test fun `online dot variation no crash`() {
+    @Test fun `online and offline avatars render without crash`() {
         rule.setContent {
             DxTestTheme2 {
                 Column {
-                    ExpressiveChatItem(peerName="Nour", lastMessage=null, timestamp=0, unreadCount=0, isOnline=true, avatarHash=null, onClick={})
-                    ExpressiveChatItem(peerName="Nour2", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, onClick={})
+                    ExpressiveChatItem(peerName="Nour", lastMessage=null, timestamp=0, unreadCount=0, isOnline=true, avatarHash=null, reducedMotion=false, onClick={})
+                    ExpressiveChatItem(peerName="Nour2", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
                 }
             }
         }
@@ -82,10 +84,29 @@ class HomeComponentsTest {
         val longName = "A".repeat(50)
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName=longName, lastMessage="x", timestamp=0, unreadCount=1, isOnline=false, avatarHash=null, onClick={})
+                ExpressiveChatItem(peerName=longName, lastMessage="x", timestamp=0, unreadCount=1, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
             }
         }
         rule.onNodeWithText(longName).assertIsDisplayed()
+    }
+
+    @Test fun `avatar silhouette is deterministic for a peer name`() {
+        val index = avatarSilhouetteIndex("Ahmed")
+        assertEquals(index, avatarSilhouetteIndex("Ahmed"))
+        assertTrue(index in 0 until 6)
+    }
+
+    @Test fun `reduced motion online avatar exposes static presence cue`() {
+        rule.setContent {
+            DxTestTheme2 {
+                ExpressiveChatItem(
+                    peerName = "Nour", lastMessage = null, timestamp = 0,
+                    unreadCount = 0, isOnline = true, avatarHash = null,
+                    reducedMotion = true, onClick = {}
+                )
+            }
+        }
+        rule.onNode(hasContentDescription("Online")).assertIsDisplayed()
     }
 
     @Test fun `RTL header still displayed`() {
@@ -100,7 +121,7 @@ class HomeComponentsTest {
     @Test fun `empty lastMessage no crash`() {
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName="Zero", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, onClick={})
+                ExpressiveChatItem(peerName="Zero", lastMessage=null, timestamp=0, unreadCount=0, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
             }
         }
         rule.onNodeWithText("Zero").assertIsDisplayed()
@@ -111,7 +132,7 @@ class HomeComponentsTest {
             DxTestTheme2 {
                 Column {
                     repeat(60) { idx ->
-                        ExpressiveChatItem(peerName="Peer $idx", lastMessage="msg $idx", timestamp=0, unreadCount=idx%5, isOnline=idx%2==0, avatarHash=null, onClick={})
+                        ExpressiveChatItem(peerName="Peer $idx", lastMessage="msg $idx", timestamp=0, unreadCount=idx%5, isOnline=idx%2==0, avatarHash=null, reducedMotion=false, onClick={})
                     }
                 }
             }
@@ -122,7 +143,7 @@ class HomeComponentsTest {
     @Test fun `timestamp formats not empty - uses util`() {
         rule.setContent {
             DxTestTheme2 {
-                ExpressiveChatItem(peerName="Time", lastMessage="hey", timestamp= System.currentTimeMillis(), unreadCount=0, isOnline=false, avatarHash=null, onClick={})
+                ExpressiveChatItem(peerName="Time", lastMessage="hey", timestamp= System.currentTimeMillis(), unreadCount=0, isOnline=false, avatarHash=null, reducedMotion=false, onClick={})
             }
         }
         // just ensure not crash and name displayed

@@ -96,6 +96,29 @@ val Typography = Typography(
         lineHeight = 16.sp,
         letterSpacing = 0.5.sp
     )
+).withEmphasizedStyles()
+
+/**
+ * MD3E derives emphasized styles from the regular ones by weight alone.
+ * Defining them explicitly keeps them in [scaled], so the font-size setting
+ * applies to the one emphasized title on a screen as well.
+ */
+private fun Typography.withEmphasizedStyles(): Typography = copy(
+    displayLargeEmphasized = displayLarge.copy(fontWeight = FontWeight.ExtraBold),
+    displayMediumEmphasized = displayMedium.copy(fontWeight = FontWeight.ExtraBold),
+    displaySmallEmphasized = displaySmall.copy(fontWeight = FontWeight.Bold),
+    headlineLargeEmphasized = headlineLarge.copy(fontWeight = FontWeight.Bold),
+    headlineMediumEmphasized = headlineMedium.copy(fontWeight = FontWeight.Bold),
+    headlineSmallEmphasized = headlineSmall.copy(fontWeight = FontWeight.Bold),
+    titleLargeEmphasized = titleLarge.copy(fontWeight = FontWeight.Medium),
+    titleMediumEmphasized = titleMedium.copy(fontWeight = FontWeight.SemiBold),
+    titleSmallEmphasized = titleSmall.copy(fontWeight = FontWeight.SemiBold),
+    bodyLargeEmphasized = bodyLarge.copy(fontWeight = FontWeight.Medium),
+    bodyMediumEmphasized = bodyMedium.copy(fontWeight = FontWeight.Medium),
+    bodySmallEmphasized = bodySmall.copy(fontWeight = FontWeight.Medium),
+    labelLargeEmphasized = labelLarge.copy(fontWeight = FontWeight.Bold),
+    labelMediumEmphasized = labelMedium.copy(fontWeight = FontWeight.Bold),
+    labelSmallEmphasized = labelSmall.copy(fontWeight = FontWeight.Bold)
 )
 
 private fun TextStyle.scaledBy(factor: Float): TextStyle = copy(
@@ -122,6 +145,21 @@ fun Typography.scaled(scale: Float): Typography =
             bodySmall = bodySmall.scaledBy(scale),
             labelLarge = labelLarge.scaledBy(scale),
             labelMedium = labelMedium.scaledBy(scale),
-            labelSmall = labelSmall.scaledBy(scale)
+            labelSmall = labelSmall.scaledBy(scale),
+            displayLargeEmphasized = displayLargeEmphasized.scaledBy(scale),
+            displayMediumEmphasized = displayMediumEmphasized.scaledBy(scale),
+            displaySmallEmphasized = displaySmallEmphasized.scaledBy(scale),
+            headlineLargeEmphasized = headlineLargeEmphasized.scaledBy(scale),
+            headlineMediumEmphasized = headlineMediumEmphasized.scaledBy(scale),
+            headlineSmallEmphasized = headlineSmallEmphasized.scaledBy(scale),
+            titleLargeEmphasized = titleLargeEmphasized.scaledBy(scale),
+            titleMediumEmphasized = titleMediumEmphasized.scaledBy(scale),
+            titleSmallEmphasized = titleSmallEmphasized.scaledBy(scale),
+            bodyLargeEmphasized = bodyLargeEmphasized.scaledBy(scale),
+            bodyMediumEmphasized = bodyMediumEmphasized.scaledBy(scale),
+            bodySmallEmphasized = bodySmallEmphasized.scaledBy(scale),
+            labelLargeEmphasized = labelLargeEmphasized.scaledBy(scale),
+            labelMediumEmphasized = labelMediumEmphasized.scaledBy(scale),
+            labelSmallEmphasized = labelSmallEmphasized.scaledBy(scale)
         )
     }

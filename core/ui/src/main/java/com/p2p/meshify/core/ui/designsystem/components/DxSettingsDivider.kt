@@ -1,26 +1,20 @@
 package com.p2p.meshify.core.ui.designsystem.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 
 /**
- * Thin horizontal divider used between settings rows inside [DxSettingsSection].
- * Matches Koda's SettingsDivider: 1dp, outlineVariant at 50% alpha, 20dp horizontal inset.
+ * The 2dp seam between two rows of one [DxSettingsSection] group.
+ *
+ * MD3E groups adjacent related items by shape and a small gap; a drawn
+ * divider is deliberately not used. The name is kept so existing call sites
+ * do not need to change, but the visual is now a gap, not a line.
  */
 @Composable
 fun DxSettingsDivider(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .height(1.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    )
+    Spacer(modifier = modifier.fillMaxWidth().height(DxSpacing.Xxs))
 }

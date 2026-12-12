@@ -18,12 +18,19 @@ import androidx.compose.ui.unit.dp
  */
 object DxShape {
 
+    /* Raw radii — the single source for shapes and derived attached shapes */
+    val ExtraSmallRadius = 8.dp
+    val SmallRadius = 12.dp
+    val MediumRadius = 20.dp
+    val LargeRadius = 28.dp
+    val ExtraLargeRadius = 36.dp
+
     /* Raw scale */
-    val ExtraSmall = RoundedCornerShape(8.dp)
-    val Small = RoundedCornerShape(12.dp)
-    val Medium = RoundedCornerShape(20.dp)
-    val Large = RoundedCornerShape(28.dp)
-    val ExtraLarge = RoundedCornerShape(36.dp)
+    val ExtraSmall = RoundedCornerShape(ExtraSmallRadius)
+    val Small = RoundedCornerShape(SmallRadius)
+    val Medium = RoundedCornerShape(MediumRadius)
+    val Large = RoundedCornerShape(LargeRadius)
+    val ExtraLarge = RoundedCornerShape(ExtraLargeRadius)
 
     /* Semantic aliases */
     val Chip = ExtraSmall

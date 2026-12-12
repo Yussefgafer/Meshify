@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -216,6 +217,8 @@ private fun InitialStateContent(onRunPreflight: () -> Unit) {
         )
         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Lg))
         Button(
+            shapes = ButtonDefaults.shapes(),
+
             onClick = onRunPreflight,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -290,6 +293,8 @@ private fun PreFlightDoneContent(
 
     if (!state.isScanning) {
         OutlinedButton(
+            shapes = ButtonDefaults.shapes(),
+
             onClick = onScanPeers,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -317,6 +322,8 @@ private fun PreFlightDoneContent(
         verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Sm)
     ) {
         Button(
+            shapes = ButtonDefaults.shapes(),
+
             onClick = onRunAllTests,
             enabled = hasSelectedPeer && state.scenarios.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()
@@ -330,6 +337,9 @@ private fun PreFlightDoneContent(
         }
 
         OutlinedButton(
+
+            shapes = ButtonDefaults.shapes(),
+
             onClick = onRunSelectedTests,
             enabled = hasSelectedPeer && hasSelectedScenarios,
             modifier = Modifier.fillMaxWidth()
@@ -398,6 +408,9 @@ private fun PreFlightFailedContent(
     }
 
     Button(
+
+        shapes = ButtonDefaults.shapes(),
+
         onClick = onReRunPreflight,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -461,6 +474,9 @@ private fun NoPeersFoundContent(
     }
 
     Button(
+
+        shapes = ButtonDefaults.shapes(),
+
         onClick = onScanPeers,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -533,6 +549,8 @@ private fun TestsDoneContent(
 
         if (failedCount > 0) {
             Button(
+                shapes = ButtonDefaults.shapes(),
+
                 onClick = onRerunFailed,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -546,6 +564,9 @@ private fun TestsDoneContent(
         }
 
         OutlinedButton(
+
+            shapes = ButtonDefaults.shapes(),
+
             onClick = onRunAllTests,
             modifier = Modifier.fillMaxWidth()
         ) {

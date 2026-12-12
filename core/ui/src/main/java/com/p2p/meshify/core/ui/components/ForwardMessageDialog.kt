@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -133,7 +132,7 @@ fun ForwardMessageDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight(),
-            shape = RoundedCornerShape(28.dp),
+            shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = MeshifyDesignSystem.Elevation.Level3
         ) {
@@ -194,7 +193,7 @@ fun ForwardMessageDialog(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
@@ -335,10 +334,7 @@ fun ForwardMessageDialog(
                     }
                 }
                 
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = MeshifyDesignSystem.Spacing.Sm),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
+                Spacer(modifier = Modifier.height(2.dp))
                 
                 // Action Buttons
                 Row(
@@ -350,7 +346,7 @@ fun ForwardMessageDialog(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f),
                         enabled = !state.isForwarding,
-                        shape = RoundedCornerShape(16.dp)
+                        shape = MaterialTheme.shapes.medium
                     ) {
                         Text(stringResource(R.string.forward_dialog_btn_cancel))
                     }
@@ -359,7 +355,7 @@ fun ForwardMessageDialog(
                         onClick = onForwardClick,
                         modifier = Modifier.weight(1f),
                         enabled = state.canForward && !state.isForwarding,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         colors = ButtonDefaults.buttonColors(
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -406,7 +402,7 @@ fun ForwardMessageDialog(
                             .padding(top = MeshifyDesignSystem.Spacing.Sm)
                             .background(
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-                                RoundedCornerShape(12.dp)
+                                MaterialTheme.shapes.small
                             )
                             .padding(MeshifyDesignSystem.Spacing.Sm),
                         horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Sm),
@@ -440,7 +436,7 @@ private fun ForwardPreviewCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = MeshifyDesignSystem.Elevation.Level1
     ) {
@@ -564,10 +560,7 @@ private fun SectionHeader(
             color = MaterialTheme.colorScheme.primary
         )
         
-        HorizontalDivider(
-            modifier = Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        )
+        Spacer(modifier = Modifier.weight(1f))
     }
 }
 
@@ -596,7 +589,7 @@ private fun ForwardPeerItem(
                     onToggle()
                 }
             ),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = if (isSelected) {
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
         } else {
@@ -682,7 +675,7 @@ private fun SignalStrengthIndicator(
     }
 
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = MaterialTheme.shapes.extraSmall,
         color = color.copy(alpha = 0.2f)
     ) {
         Text(

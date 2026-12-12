@@ -5,7 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -84,10 +85,11 @@ fun MeshifyTheme(
     // Status bar styling
     MeshifyStatusBarStyle(color = colorScheme.background, navigationColor = colorScheme.background)
 
-    MaterialTheme(
+    MaterialExpressiveTheme(
         colorScheme = colorScheme,
         typography = Typography.scaled(fontSizeScale),
         shapes = Shapes,
+        motionScheme = MotionScheme.expressive(),
         content = content
     )
 }

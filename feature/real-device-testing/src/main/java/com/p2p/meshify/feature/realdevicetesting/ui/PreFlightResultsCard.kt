@@ -1,7 +1,6 @@
 package com.p2p.meshify.feature.realdevicetesting.ui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,14 +50,14 @@ fun PreFlightResultsCard(
     var expanded by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>(),
         label = "preflight_rotation"
     )
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f)),
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntSize>()),
         shape = MeshifyDesignSystem.Shapes.Card,
         colors = CardDefaults.cardColors(
             containerColor = when {

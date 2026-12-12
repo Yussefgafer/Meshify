@@ -34,6 +34,15 @@ object AppConfig {
     const val BLE_SERVER_WRITE_RATE_LIMIT_MAX: Int = 200
     const val BLE_SERVER_WRITE_RATE_LIMIT_WINDOW_MS: Long = 10_000L
 
+    // UI Motion — continuous avatar rotation for online peers in the chat list.
+    // A full turn is intentionally slow; it is a calm presence signal, not a spinner.
+    const val AVATAR_ONLINE_ROTATION_DURATION_MS: Int = 8_000
+    const val AVATAR_FULL_TURN_DEGREES: Float = 360f
+    const val AVATAR_SHAPE_SCALE: Float = 0.8f
+    const val AVATAR_INITIALS_MAX_LENGTH: Int = 2
+    const val AVATAR_STATUS_DOT_DIVISOR: Float = 4.5f
+    const val AVATAR_STATUS_DOT_BORDER_DP: Float = 2f
+
     // Connection Management
     const val SOCKET_TIMEOUT_MS = 15_000
     const val DISCOVERY_SCAN_INTERVAL_MS = 60_000L // Increased from 30s to 60s to reduce frequent restarts

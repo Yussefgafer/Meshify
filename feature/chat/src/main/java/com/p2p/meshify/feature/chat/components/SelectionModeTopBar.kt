@@ -5,12 +5,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -20,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
@@ -62,8 +62,7 @@ fun SelectionModeTopBar(
                         selectedCount,
                         selectedCount
                     ),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleMediumEmphasized
                 )
                 Text(
                     text = stringResource(R.string.chat_selection_subtitle),
@@ -73,7 +72,7 @@ fun SelectionModeTopBar(
             }
         },
         navigationIcon = {
-            IconButton(onClick = onBackClick) {
+            IconButton(onClick = onBackClick, shapes = IconButtonDefaults.shapes()) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.chat_selection_exit_desc),
@@ -83,10 +82,13 @@ fun SelectionModeTopBar(
         },
         actions = {
             // Copy button
-            IconButton(onClick = {
-                haptics.perform(HapticPattern.Pop)
-                onCopyClick()
-            }) {
+            IconButton(
+                onClick = {
+                    haptics.perform(HapticPattern.Pop)
+                    onCopyClick()
+                },
+                shapes = IconButtonDefaults.shapes()
+            ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.width(64.dp)
@@ -106,16 +108,19 @@ fun SelectionModeTopBar(
             }
 
             // Forward button
-            IconButton(onClick = {
-                haptics.perform(HapticPattern.Pop)
-                onForwardClick()
-            }) {
+            IconButton(
+                onClick = {
+                    haptics.perform(HapticPattern.Pop)
+                    onForwardClick()
+                },
+                shapes = IconButtonDefaults.shapes()
+            ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.width(64.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Forward,
+                        imageVector = Icons.AutoMirrored.Filled.Forward,
                         contentDescription = stringResource(R.string.chat_selection_forward_desc),
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(24.dp)
@@ -129,10 +134,13 @@ fun SelectionModeTopBar(
             }
 
             // Delete button
-            IconButton(onClick = {
-                haptics.perform(HapticPattern.Error)
-                onDeleteClick()
-            }) {
+            IconButton(
+                onClick = {
+                    haptics.perform(HapticPattern.Error)
+                    onDeleteClick()
+                },
+                shapes = IconButtonDefaults.shapes()
+            ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.width(64.dp)

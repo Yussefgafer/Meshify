@@ -1,10 +1,7 @@
 package com.p2p.meshify.core.ui.designsystem.components
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -21,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -38,19 +34,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 
 /**
- * Expressive settings row with an animated Switch.
- *
- * Same 48dp icon box / 18dp clip / press-scale pattern as [DxSettingsItem]
- * with a trailing Switch that performs [HapticPattern.Tick] on toggle and
- * shows an animated Check/Close icon in the thumb.
+ * Expressive switch row. The whole row toggles the switch; the thumb icon fade
+ * and the press scale use [MaterialTheme.motionScheme] rather than fixed
+ * durations, and the Switch itself is left unwrapped so its own motion stands.
  */
 @Composable
 fun DxSwitchSettingItem(
@@ -66,12 +58,11 @@ fun DxSwitchSettingItem(
     val haptics = LocalPremiumHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val thumbSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy
-        ),
+        targetValue = if (isPressed && enabled) 0.97f else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "dx_switch_item_scale"
     )
 
@@ -79,7 +70,7 @@ fun DxSwitchSettingItem(
         modifier = modifier
             .fillMaxWidth()
             .scale(scale)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MaterialTheme.shapes.medium)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -94,11 +85,10 @@ fun DxSwitchSettingItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 48dp icon box
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(iconTint.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center
         ) {
@@ -110,29 +100,26 @@ fun DxSwitchSettingItem(
             )
         }
 
-        // Title + subtitle
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                style = MaterialTheme.typography.titleMedium,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
                 color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                fontSize = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        // Animated Switch with Check/Close thumb icon
         Switch(
             checked = checked,
             onCheckedChange = { newValue ->
@@ -145,7 +132,9 @@ fun DxSwitchSettingItem(
             thumbContent = {
                 AnimatedContent(
                     targetState = checked,
-                    transitionSpec = { fadeIn(tween(100)) togetherWith fadeOut(tween(100)) },
+                    transitionSpec = {
+                        fadeIn(animationSpec = thumbSpec) togetherWith fadeOut(animationSpec = thumbSpec)
+                    },
                     label = "switch_thumb_icon"
                 ) { isChecked ->
                     Icon(
@@ -160,8 +149,8 @@ fun DxSwitchSettingItem(
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                 checkedIconColor = MaterialTheme.colorScheme.primary,
                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurface,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedIconColor = MaterialTheme.colorScheme.surfaceVariant
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                uncheckedIconColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
         )
     }

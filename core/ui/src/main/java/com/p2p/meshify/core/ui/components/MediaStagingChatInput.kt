@@ -2,7 +2,6 @@ package com.p2p.meshify.core.ui.components
 
 import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -120,7 +118,7 @@ fun MediaStagingChatInput(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .clickable(
                         interactionSource = galleryInteraction,
                         indication = null
@@ -130,7 +128,7 @@ fun MediaStagingChatInput(
                     }
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerHighest,
-                        RoundedCornerShape(12.dp)
+                        MaterialTheme.shapes.small
                     )
             ) {
                 Icon(
@@ -148,7 +146,7 @@ fun MediaStagingChatInput(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .clickable(
                         interactionSource = videoInteraction,
                         indication = null
@@ -158,7 +156,7 @@ fun MediaStagingChatInput(
                     }
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerHighest,
-                        RoundedCornerShape(12.dp)
+                        MaterialTheme.shapes.small
                     )
             ) {
                 Icon(
@@ -176,7 +174,7 @@ fun MediaStagingChatInput(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .clickable(
                         interactionSource = fileInteraction,
                         indication = null
@@ -186,7 +184,7 @@ fun MediaStagingChatInput(
                     }
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerHighest,
-                        RoundedCornerShape(12.dp)
+                        MaterialTheme.shapes.small
                     )
             ) {
                 Icon(
@@ -200,7 +198,7 @@ fun MediaStagingChatInput(
             // Text Field
             Surface(
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp, max = 120.dp),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 1.dp
             ) {
@@ -261,7 +259,7 @@ fun MediaStagingChatInput(
             val isSendPressed by sendInteraction.collectIsPressedAsState()
             val sendScale by animateFloatAsState(
                 targetValue = if (isSendPressed) 0.88f else 1f,
-                animationSpec = spring(dampingRatio = 0.5f, stiffness = 400f),
+                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                 label = "send_scale"
             )
 

@@ -1,9 +1,6 @@
 package com.p2p.meshify.core.ui.designsystem.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -17,11 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,19 +59,16 @@ fun DxDialog(
     confirmButton: @Composable () -> Unit = {},
     dismissButton: @Composable (() -> Unit)? = null
 ) {
-    var dialogVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (visible) dialogVisible = true
-        else dialogVisible = false
-    }
+    val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val fastSpatialSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val fastEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
     AnimatedVisibility(
-        visible = dialogVisible && visible,
-        enter = scaleIn(
-            initialScale = 0.8f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-        ) + fadeIn(tween(200)),
-        exit = scaleOut(targetScale = 0.8f) + fadeOut(tween(150))
+        visible = visible,
+        enter = scaleIn(initialScale = 0.8f, animationSpec = spatialSpec) + fadeIn(effectsSpec),
+        // Leave fast, arrive late: the exit uses the fast tokens.
+        exit = scaleOut(targetScale = 0.8f, animationSpec = fastSpatialSpec) + fadeOut(fastEffectsSpec)
     ) {
         AlertDialog(
             onDismissRequest = onDismiss,

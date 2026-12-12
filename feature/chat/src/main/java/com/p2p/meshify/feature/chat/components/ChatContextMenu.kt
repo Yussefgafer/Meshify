@@ -5,11 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Forward
-import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -49,7 +49,7 @@ fun ChatContextMenu(
         ) {
             ListItem(
                 headlineContent = { Text(stringResource(R.string.chat_action_reply)) },
-                leadingContent = { Icon(Icons.Default.Reply, stringResource(R.string.chat_action_reply)) },
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.Reply, stringResource(R.string.chat_action_reply)) },
                 modifier = Modifier.clickable {
                     onReply(message)
                     onDismiss()
@@ -57,7 +57,7 @@ fun ChatContextMenu(
             )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.chat_action_forward)) },
-                leadingContent = { Icon(Icons.Default.Forward, stringResource(R.string.chat_action_forward)) },
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.Forward, stringResource(R.string.chat_action_forward)) },
                 modifier = Modifier.clickable {
                     onForward(message.id)
                     onDismiss()

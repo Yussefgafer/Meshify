@@ -1,29 +1,37 @@
 package com.p2p.meshify.core.ui.theme
 
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 
+/**
+ * Semantic aliases over the one MD3E token scale.
+ *
+ * Kept as a separate object so existing call sites do not need to change, but
+ * the values now come from [DxShape] / [DxSpacing] rather than a second,
+ * MD3-era scale that made cards and pills visually inconsistent.
+ */
 object MeshifyDesignSystem {
 
     object Spacing {
-        val Xxs = 4.dp
-        val Xs = 8.dp
-        val Sm = 12.dp
-        val Md = 16.dp
-        val Lg = 24.dp
-        val Xl = 32.dp
-        val Xxl = 48.dp
+        val Xxs = DxSpacing.Xs
+        val Xs = DxSpacing.Sm
+        val Sm = DxSpacing.Md
+        val Md = DxSpacing.Lg
+        val Lg = DxSpacing.Xl
+        val Xl = DxSpacing.Xxl
+        val Xxl = DxSpacing.Xxxl
     }
 
     object Shapes {
-        val Card = RoundedCornerShape(12.dp)
-        val CardSmall = RoundedCornerShape(8.dp)
-        val Button = RoundedCornerShape(10.dp)
-        val Input = RoundedCornerShape(8.dp)
-        val Pill = RoundedCornerShape(8.dp)
-        val Avatar = RoundedCornerShape(8.dp)
-        val IconContainer = RoundedCornerShape(12.dp)
-        val Dialog = RoundedCornerShape(16.dp)
+        val Card = DxShape.Card
+        val CardSmall = DxShape.Small
+        val Button = DxShape.Large
+        val Input = DxShape.Small
+        val Pill = DxShape.Full
+        val Avatar = DxShape.Full
+        val IconContainer = DxShape.Small
+        val Dialog = DxShape.Dialog
     }
 
     object IconSizes {

@@ -1,12 +1,11 @@
 package com.p2p.meshify.feature.chat.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,28 +29,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.core.common.R
 
 /**
- * Stagger delay per message for cascade enter animation.
- * Hoisted from local variable to avoid recomputation on every recomposition.
- */
-private const val MessageStaggerDelay = 50
-
-/**
- * LazyColumn message list with staggered enter animations, pagination trigger, and empty/loading states.
+ * LazyColumn message list with theme-driven enter animations, pagination trigger, and empty/loading states.
  *
  * Displays the conversation messages in a vertically scrollable list. Each message is rendered
  * by [MessageBubble]. Handles:
  * - Empty state icon when no messages exist
  * - Loading spinner at top during pagination
- * - Staggered fade+slide enter animations per message
+ * - Theme-driven fade+slide enter animations per message
  * - Attachments rendered from a batched map (groupId → attachments) fetched by the ViewModel
  * - Reply previews resolved from the window or a batched replyById map
  * @param messages List of messages to display
@@ -67,6 +66,7 @@ private const val MessageStaggerDelay = 50
  * @param onImageClick Called when an image inside a message is tapped
  * @param onReaction Called when a reaction is added/removed (messageId, reactionEmoji or null)
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MessageList(
     attachmentsByGroupId: Map<String, List<MessageAttachmentEntity>>,
@@ -85,6 +85,10 @@ fun MessageList(
     modifier: Modifier = Modifier
 ) {
     val messageById = remember(messages) { messages.associateBy { it.id } }
+    val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val fastEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val offsetSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val fastSizeSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -98,12 +102,21 @@ fun MessageList(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.ChatBubbleOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        )
+                        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.SoftBurst) }
+                        Box(
+                            modifier = Modifier
+                                .size(104.dp)
+                                .clip(badgeShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChatBubbleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Md))
                         Text(
                             text = stringResource(R.string.chat_empty_title),
@@ -138,25 +151,16 @@ fun MessageList(
 
             AnimatedVisibility(
                 visible = !message.isDeletedForMe,
-                enter = fadeIn(
-                    animationSpec = tween(
-                        durationMillis = 300,
-                        delayMillis = index * MessageStaggerDelay
-                    )
-                ) + slideInVertically(
-                    animationSpec = spring(
-                        dampingRatio = 0.7f,
-                        stiffness = 350f
-                    ),
+                enter = fadeIn(animationSpec = effectsSpec) + slideInVertically(
+                    animationSpec = offsetSpec,
                     initialOffsetY = { it / 4 }
                 ),
-                exit = fadeOut() + shrinkVertically(
-                    animationSpec = spring(
-                        dampingRatio = 0.7f,
-                        stiffness = 350f
-                    ),
-                    shrinkTowards = Alignment.Top
-                )
+                // Leave fast, arrive late.
+                exit = fadeOut(animationSpec = fastEffectsSpec) +
+                    shrinkVertically(
+                        animationSpec = fastSizeSpec,
+                        shrinkTowards = Alignment.Top
+                    )
             ) {
                 MessageBubble(
                     message = message,

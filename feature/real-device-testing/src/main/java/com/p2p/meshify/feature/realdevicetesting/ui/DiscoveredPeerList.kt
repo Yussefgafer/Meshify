@@ -1,7 +1,6 @@
 package com.p2p.meshify.feature.realdevicetesting.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -136,7 +135,7 @@ private fun PeerListItem(
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
         label = "peer_background"
     )
 
@@ -146,7 +145,7 @@ private fun PeerListItem(
         } else {
             Color.Transparent
         },
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
         label = "peer_border"
     )
 

@@ -1,40 +1,41 @@
 package com.p2p.meshify.feature.settings
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
@@ -54,7 +55,7 @@ import com.p2p.meshify.domain.model.TransportMode
  * Style: MD3E — primaryContainer status surface, expressive top corners, subtle
  * chip selection motion.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun BleStatusBottomSheet(
     bleRuntimeActive: Boolean,
@@ -67,7 +68,7 @@ fun BleStatusBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = DxShape.Sheet
     ) {
         Column(
             modifier = Modifier
@@ -77,14 +78,13 @@ fun BleStatusBottomSheet(
         ) {
             Text(
                 text = stringResource(R.string.ble_sheet_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.titleLargeEmphasized,
                 modifier = Modifier.padding(bottom = MeshifyDesignSystem.Spacing.Md)
             )
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MeshifyDesignSystem.Shapes.CardSmall,
+                shape = MaterialTheme.shapes.small,
                 color = if (bleRuntimeActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
             ) {
                 Column(
@@ -118,46 +118,40 @@ fun BleStatusBottomSheet(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Sm),
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TransportMode.entries.forEach { mode ->
+                TransportMode.entries.forEachIndexed { index, mode ->
                     val isSelected = mode == transportMode
-                    val selectedScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1f else 0.96f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessLow
-                        ),
-                        label = "bleModeScale"
-                    )
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = {
-                            haptics.perform(HapticPattern.Tick)
+                    ToggleButton(
+                        checked = isSelected,
+                        onCheckedChange = { checked ->
+                            if (checked) haptics.perform(HapticPattern.Tick)
                             onModeSelected(mode)
                         },
-                        label = {
-                            Text(
-                                text = when (mode) {
-                                    TransportMode.MULTI_PATH -> stringResource(R.string.ble_transport_mode_multipath)
-                                    TransportMode.LAN_ONLY -> stringResource(R.string.ble_transport_mode_lan)
-                                    TransportMode.BLE_ONLY -> stringResource(R.string.ble_transport_mode_ble)
-                                    TransportMode.AUTO -> stringResource(R.string.ble_transport_mode_auto)
-                                },
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                        shapes = when (index) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            TransportMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                         },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .scale(selectedScale)
-                    )
+                            .heightIn(min = 48.dp)
+                            .semantics { role = Role.RadioButton }
+                    ) {
+                        Text(
+                            text = when (mode) {
+                                TransportMode.MULTI_PATH -> stringResource(R.string.ble_transport_mode_multipath)
+                                TransportMode.LAN_ONLY -> stringResource(R.string.ble_transport_mode_lan)
+                                TransportMode.BLE_ONLY -> stringResource(R.string.ble_transport_mode_ble)
+                                TransportMode.AUTO -> stringResource(R.string.ble_transport_mode_auto)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
