@@ -3,6 +3,7 @@ package com.p2p.meshify.core.network.ble
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.base.TransportCapability
@@ -13,9 +14,13 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,6 +33,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -78,7 +85,45 @@ class BleTransportImplTest {
         unmockkStatic(android.util.Log::class)
     }
 
-    private fun newTransport(): BleTransportImpl = BleTransportImpl(context, settingsRepository, peerId = "test-peer-id-1234")
+    private fun newTransport(store: PeerPublicKeyStore? = null): BleTransportImpl =
+        BleTransportImpl(context, settingsRepository, peerId = "test-peer-id-1234", peerPublicKeyStore = store)
+
+    private fun setPrivateField(
+        target: Any,
+        name: String,
+        value: Any?,
+    ) {
+        BleTransportImpl::class.java
+            .getDeclaredField(name)
+            .apply { isAccessible = true }
+            .set(target, value)
+    }
+
+    private fun runFallback(
+        store: PeerPublicKeyStore,
+        meshId: String,
+        mac: String,
+        linkActive: Boolean,
+    ) {
+        val transport = newTransport(store)
+        val scheduler = TestCoroutineScheduler()
+        val scope = TestScope(UnconfinedTestDispatcher(scheduler))
+        setPrivateField(transport, "scope", scope)
+        setPrivateField(
+            transport,
+            "activeLinkCounts",
+            ConcurrentHashMap<String, AtomicInteger>().apply {
+                if (linkActive) put(mac, AtomicInteger(1))
+            },
+        )
+        setPrivateField(transport, "macByMeshId", ConcurrentHashMap<String, String>().apply { put(meshId, mac) })
+
+        BleTransportImpl::class.java
+            .getDeclaredMethod("scheduleEncryptionFallback", String::class.java)
+            .apply { isAccessible = true }
+            .invoke(transport, mac)
+        scheduler.advanceTimeBy(AppConfig.PEER_UNSUPPORTED_GRACE_MS + 1)
+    }
 
     @Test
     fun transportMetadata_correct() {
@@ -274,4 +319,20 @@ class BleTransportImplTest {
             t.stop()
             assertTrue(t.onlinePeers.value.isEmpty())
         }
+
+    @Test
+    fun encryptionFallback_linkStillActiveAfterGrace_marksPeerUnsupported() {
+        val store = mockk<PeerPublicKeyStore>(relaxed = true)
+        runFallback(store, "mesh-id", "AA:BB:CC:DD:EE:FF", linkActive = true)
+
+        verify(exactly = 1) { store.markUnsupportedIfNoKey("mesh-id") }
+    }
+
+    @Test
+    fun encryptionFallback_linkGoneBeforeGrace_doesNotMarkPeerUnsupported() {
+        val store = mockk<PeerPublicKeyStore>(relaxed = true)
+        runFallback(store, "mesh-id", "AA:BB:CC:DD:EE:FF", linkActive = false)
+
+        verify(exactly = 0) { store.markUnsupportedIfNoKey(any()) }
+    }
 }

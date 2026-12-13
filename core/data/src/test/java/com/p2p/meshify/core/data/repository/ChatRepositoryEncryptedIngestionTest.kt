@@ -1,0 +1,223 @@
+package com.p2p.meshify.core.data.repository
+
+import android.content.Context
+import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.crypto.CryptoDecryptionException
+import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.data.local.MeshifyDatabase
+import com.p2p.meshify.core.data.local.dao.ChatDao
+import com.p2p.meshify.core.data.local.dao.MessageDao
+import com.p2p.meshify.core.data.local.dao.PendingMessageDao
+import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.network.base.IMeshTransport
+import com.p2p.meshify.core.util.NotificationHelper
+import com.p2p.meshify.domain.model.Payload
+import com.p2p.meshify.domain.repository.IFileManager
+import com.p2p.meshify.domain.repository.ISettingsRepository
+import com.p2p.meshify.domain.security.model.MessageEnvelope
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.slot
+import io.mockk.unmockkStatic
+import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Inbound encryption path of [ChatRepositoryImpl.handleIncomingPayload].
+ * The other ingestion suites wire no cipher, so neither the successful decrypt
+ * nor the decryption-failure placeholder branch was ever exercised.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatRepositoryEncryptedIngestionTest {
+    private lateinit var context: Context
+    private lateinit var database: MeshifyDatabase
+    private lateinit var chatDao: ChatDao
+    private lateinit var messageDao: MessageDao
+    private lateinit var pendingMessageDao: PendingMessageDao
+    private lateinit var transportManager: TransportManager
+    private lateinit var transport: IMeshTransport
+    private lateinit var fileManager: IFileManager
+    private lateinit var notificationHelper: NotificationHelper
+    private lateinit var settingsRepository: ISettingsRepository
+    private var repoUnderTest: ChatRepositoryImpl? = null
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.e(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.e(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.w(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.w(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.d(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.i(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.v(any<String>(), any<String>()) } returns 0
+
+        val appContext = mockk<Context>(relaxed = true)
+        every { appContext.applicationContext } returns appContext
+        every { appContext.getString(R.string.error_decryption_failed) } returns "Decryption failed"
+        every { appContext.getString(R.string.error_message_processing_failed) } returns "Processing failed"
+        context = appContext
+
+        database = mockk(relaxed = true)
+        chatDao = mockk(relaxed = true)
+        messageDao = mockk(relaxed = true)
+        pendingMessageDao = mockk(relaxed = true)
+        fileManager = mockk(relaxed = true)
+        notificationHelper = mockk(relaxed = true)
+        settingsRepository = mockk(relaxed = true)
+        transportManager = mockk(relaxed = true)
+        transport = mockk(relaxed = true)
+
+        every { transportManager.getAllTransports() } returns listOf(transport)
+        every { transportManager.selectBestTransport(any()) } returns listOf(transport)
+        every { transport.onlinePeers } returns MutableStateFlow(emptySet())
+        every { transport.typingPeers } returns MutableStateFlow(emptySet())
+        every { transport.events } returns MutableSharedFlow()
+        every { transportManager.getAllEventsFlow() } returns MutableSharedFlow()
+        every { transport.transportName } returns "test"
+        coEvery { transport.sendPayload(any(), any()) } returns Result.success(Unit)
+
+        every { settingsRepository.notificationsEnabled } returns flowOf(false)
+        every { settingsRepository.notificationSound } returns flowOf(false)
+        every { settingsRepository.notificationVibrate } returns flowOf(false)
+        coEvery { settingsRepository.getDeviceId() } returns "self-id"
+    }
+
+    @After
+    fun tearDown() {
+        repoUnderTest?.close()
+        repoUnderTest = null
+        Dispatchers.resetMain()
+        unmockkStatic(android.util.Log::class)
+    }
+
+    private fun newRepo(cipher: MessageCipher): ChatRepositoryImpl =
+        ChatRepositoryImpl(
+            context = context,
+            database = database,
+            chatDao = chatDao,
+            messageDao = messageDao,
+            pendingMessageDao = pendingMessageDao,
+            transportManager = transportManager,
+            fileManager = fileManager,
+            notificationHelper = notificationHelper,
+            settingsRepository = settingsRepository,
+            messageCipher = cipher,
+            transactionRunner =
+                object : TransactionRunner {
+                    override suspend fun <T> run(block: suspend () -> T): T = block()
+                },
+        ).also { repoUnderTest = it }
+
+    private fun envelopeBytes(text: String): ByteArray =
+        serializeMessageEnvelope(
+            MessageEnvelope(
+                senderId = "wire-sender",
+                recipientId = "self-id",
+                text = text,
+                timestamp = 1_700_000_000_000L,
+                messageType = "text",
+            ),
+        )
+
+    @Test
+    fun encryptedPayload_decryptsToPlaintext_savesMessageAndAcks() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "cipher-bytes".toByteArray()
+            every { cipher.decrypt(ciphertext) } returns envelopeBytes("decrypted hello")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-ok",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                    isEncrypted = true,
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            verify(exactly = 1) { cipher.decrypt(ciphertext) }
+            val saved = slot<MessageEntity>()
+            coVerify { messageDao.insertMessage(capture(saved)) }
+            assertEquals("decrypted hello", saved.captured.text)
+            coVerify {
+                transport.sendPayload(
+                    "wire-sender",
+                    match<Payload> {
+                        it.type == Payload.PayloadType.SYSTEM_CONTROL &&
+                            String(it.data).startsWith("ACK_enc-ok")
+                    },
+                )
+            }
+        }
+
+    @Test
+    fun encryptedPayload_decryptionFails_savesVisiblePlaceholderWithoutAck() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "bad-cipher".toByteArray()
+            every { cipher.decrypt(ciphertext) } throws CryptoDecryptionException("bad key")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-fail",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                    isEncrypted = true,
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            val saved = slot<MessageEntity>()
+            coVerify { messageDao.insertMessage(capture(saved)) }
+            assertEquals("Decryption failed", saved.captured.text)
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun plaintextPayload_withCipherWired_skipsDecryptAndSavesDirectly() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "plain-ok",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = envelopeBytes("plaintext hello"),
+                    isEncrypted = false,
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            verify(exactly = 0) { cipher.decrypt(any()) }
+            val saved = slot<MessageEntity>()
+            coVerify { messageDao.insertMessage(capture(saved)) }
+            assertEquals("plaintext hello", saved.captured.text)
+            assertFalse(saved.captured.isFromMe)
+            assertTrue(saved.captured.senderId == "wire-sender")
+        }
+}

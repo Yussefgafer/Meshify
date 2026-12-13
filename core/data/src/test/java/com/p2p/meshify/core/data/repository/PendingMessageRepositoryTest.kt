@@ -42,7 +42,6 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PendingMessageRepositoryTest {
-
     @Before
     fun mockAndroidLog() {
         // PendingMessageRepository calls Logger.e on retry failures, which
@@ -66,7 +65,7 @@ class PendingMessageRepositoryTest {
         override val transportName: String,
         override val isAvailable: Boolean = true,
         override val capabilities: Set<TransportCapability> = emptySet(),
-        val sendResult: Result<Unit> = Result.success(Unit)
+        val sendResult: Result<Unit> = Result.success(Unit),
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
         private val _online = MutableStateFlow<Set<String>>(emptySet())
@@ -77,11 +76,19 @@ class PendingMessageRepositoryTest {
         override val typingPeers = _typing
         override val runtimeActive = _runtime
         val sentPayloads = mutableListOf<Payload>()
+
         override suspend fun start() {}
+
         override suspend fun stop() {}
+
         override suspend fun startDiscovery() {}
+
         override suspend fun stopDiscovery() {}
-        override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> {
+
+        override suspend fun sendPayload(
+            targetDeviceId: String,
+            payload: Payload,
+        ): Result<Unit> {
             sentPayloads += payload
             return sendResult
         }
@@ -91,7 +98,7 @@ class PendingMessageRepositoryTest {
         val repo: PendingMessageRepository,
         val pendingDao: PendingMessageDao,
         val messageDao: MessageDao,
-        val transport: FakeTransport?
+        val transport: FakeTransport?,
     )
 
     private fun setup(
@@ -99,7 +106,7 @@ class PendingMessageRepositoryTest {
         transport: FakeTransport?,
         pendingList: List<PendingMessageEntity> = emptyList(),
         messagesById: Map<String, MessageEntity> = emptyMap(),
-        textReencryptor: (suspend (peerId: String, envelope: ByteArray) -> ByteArray?)? = null
+        textReencryptor: (suspend (peerId: String, envelope: ByteArray) -> ByteArray?)? = null,
     ): TestSetup {
         val pendingDao = mockk<PendingMessageDao>(relaxed = true)
         coEvery { pendingDao.getAll() } returns pendingList
@@ -120,11 +127,12 @@ class PendingMessageRepositoryTest {
         every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
 
         val context = mockk<android.content.Context>(relaxed = true)
-        val manager = TransportManager(
-            context = context,
-            settingsRepository = settings,
-            injectedManagerScope = TestScope(scheduler)
-        )
+        val manager =
+            TransportManager(
+                context = context,
+                settingsRepository = settings,
+                injectedManagerScope = TestScope(scheduler),
+            )
         if (transport != null) {
             manager.registerTransport("lan", transport)
         }
@@ -136,134 +144,146 @@ class PendingMessageRepositoryTest {
     private fun encryptedTextPending(
         id: String = "msg1",
         recipientId: String = "peerA",
-        text: String = "hello"
+        text: String = "hello",
     ): Pair<PendingMessageEntity, MessageEntity> {
-        val pm = PendingMessageEntity(
-            id = id,
-            recipientId = recipientId,
-            recipientName = "Bob",
-            content = text,
-            type = MessageType.TEXT,
-            timestamp = 1_700_000_000_000L,
-            status = MessageStatus.QUEUED,
-            encryptedPayload = "STALE-CIPHERTEXT".toByteArray()
-        )
-        val msg = MessageEntity(
-            id = id,
-            chatId = recipientId,
-            senderId = "me",
-            text = text,
-            type = MessageType.TEXT,
-            timestamp = 1_700_000_000_000L,
-            isFromMe = true,
-            status = MessageStatus.FAILED
-        )
+        val pm =
+            PendingMessageEntity(
+                id = id,
+                recipientId = recipientId,
+                recipientName = "Bob",
+                content = text,
+                type = MessageType.TEXT,
+                timestamp = 1_700_000_000_000L,
+                status = MessageStatus.QUEUED,
+                encryptedPayload = "STALE-CIPHERTEXT".toByteArray(),
+            )
+        val msg =
+            MessageEntity(
+                id = id,
+                chatId = recipientId,
+                senderId = "me",
+                text = text,
+                type = MessageType.TEXT,
+                timestamp = 1_700_000_000_000L,
+                isFromMe = true,
+                status = MessageStatus.FAILED,
+            )
         return pm to msg
     }
 
     private fun textPending(
         id: String = "msg1",
         recipientId: String = "peerA",
-        text: String = "hello"
+        text: String = "hello",
     ): Pair<PendingMessageEntity, MessageEntity> {
-        val pm = PendingMessageEntity(
-            id = id,
-            recipientId = recipientId,
-            recipientName = "Bob",
-            content = text,
-            type = MessageType.TEXT,
-            timestamp = 1_700_000_000_000L,
-            status = MessageStatus.QUEUED
-        )
-        val msg = MessageEntity(
-            id = id,
-            chatId = recipientId,
-            senderId = "me",
-            text = text,
-            type = MessageType.TEXT,
-            timestamp = 1_700_000_000_000L,
-            isFromMe = true,
-            status = MessageStatus.QUEUED
-        )
+        val pm =
+            PendingMessageEntity(
+                id = id,
+                recipientId = recipientId,
+                recipientName = "Bob",
+                content = text,
+                type = MessageType.TEXT,
+                timestamp = 1_700_000_000_000L,
+                status = MessageStatus.QUEUED,
+            )
+        val msg =
+            MessageEntity(
+                id = id,
+                chatId = recipientId,
+                senderId = "me",
+                text = text,
+                type = MessageType.TEXT,
+                timestamp = 1_700_000_000_000L,
+                isFromMe = true,
+                status = MessageStatus.QUEUED,
+            )
         return pm to msg
     }
 
     @Test
-    fun retryPendingMessages_noPending_returnsSuccess() = runTest {
-        val scheduler = testScheduler
-        val s = setup(scheduler, FakeTransport("lan"), pendingList = emptyList())
-        val result = s.repo.retryPendingMessages("peerA")
-        assertTrue(result.isSuccess)
-    }
+    fun retryPendingMessages_noPending_returnsSuccess() =
+        runTest {
+            val scheduler = testScheduler
+            val s = setup(scheduler, FakeTransport("lan"), pendingList = emptyList())
+            val result = s.repo.retryPendingMessages("peerA")
+            assertTrue(result.isSuccess)
+        }
 
     @Test
-    fun retryPendingMessages_textSent_updatesStateToSent() = runTest {
-        val scheduler = testScheduler
-        val lan = FakeTransport("lan")
-        val (pm, msg) = textPending()
-        val s = setup(
-            scheduler,
-            lan,
-            pendingList = listOf(pm),
-            messagesById = mapOf(msg.id to msg)
-        )
+    fun retryPendingMessages_textSent_updatesStateToSent() =
+        runTest {
+            val scheduler = testScheduler
+            val lan = FakeTransport("lan")
+            val (pm, msg) = textPending()
+            val s =
+                setup(
+                    scheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                )
 
-        val result = s.repo.retryPendingMessages("peerA")
-        assertTrue(result.isSuccess)
-        coVerify { s.messageDao.updateMessageStatus("msg1", MessageStatus.SENT) }
-        coVerify { s.pendingDao.deleteById("msg1") }
-        assertEquals(1, lan.sentPayloads.size)
-        assertEquals(Payload.PayloadType.TEXT, lan.sentPayloads.first().type)
-    }
-
-    @Test
-    fun retryPendingMessages_pendingRowMissingMessage_removesOrphan() = runTest {
-        val scheduler = testScheduler
-        val lan = FakeTransport("lan")
-        val (pm, _) = textPending(id = "ghost")
-        val s = setup(
-            scheduler,
-            lan,
-            pendingList = listOf(pm),
-            messagesById = emptyMap()
-        )
-
-        val result = s.repo.retryPendingMessages("peerA")
-        assertTrue(result.isFailure) // failureCount > 0
-        coVerify { s.pendingDao.deleteById("ghost") }
-        assertEquals(0, lan.sentPayloads.size)
-    }
+            val result = s.repo.retryPendingMessages("peerA")
+            assertTrue(result.isSuccess)
+            coVerify { s.messageDao.updateMessageStatus("msg1", MessageStatus.SENT) }
+            coVerify { s.pendingDao.deleteById("msg1") }
+            assertEquals(1, lan.sentPayloads.size)
+            assertEquals(Payload.PayloadType.TEXT, lan.sentPayloads.first().type)
+        }
 
     @Test
-    fun retrySingleMessage_unknownId_returnsFailure() = runTest {
-        val scheduler = testScheduler
-        val lan = FakeTransport("lan")
-        val s = setup(scheduler, lan, pendingList = emptyList())
+    fun retryPendingMessages_pendingRowMissingMessage_removesOrphan() =
+        runTest {
+            val scheduler = testScheduler
+            val lan = FakeTransport("lan")
+            val (pm, _) = textPending(id = "ghost")
+            val s =
+                setup(
+                    scheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = emptyMap(),
+                )
 
-        val result = s.repo.retrySingleMessage("ghost")
-        assertTrue(result.isFailure)
-    }
+            val result = s.repo.retryPendingMessages("peerA")
+            assertTrue(result.isFailure) // failureCount > 0
+            coVerify { s.pendingDao.deleteById("ghost") }
+            assertEquals(0, lan.sentPayloads.size)
+        }
 
     @Test
-    fun retrySingleMessage_transportFailure_doesNotDeletePendingRow() = runTest {
-        // Documented contract: retrySingleMessage uses cleanupOnGiveUp=false so
-        // a failed attempt must keep the queued row (and any staged media)
-        // intact for the next Retry tap.
-        val scheduler = testScheduler
-        val lan = FakeTransport("lan", sendResult = Result.failure(Exception("nope")))
-        val (pm, msg) = textPending()
-        val s = setup(
-            scheduler,
-            lan,
-            pendingList = listOf(pm),
-            messagesById = mapOf(msg.id to msg)
-        )
+    fun retrySingleMessage_unknownId_returnsFailure() =
+        runTest {
+            val scheduler = testScheduler
+            val lan = FakeTransport("lan")
+            val s = setup(scheduler, lan, pendingList = emptyList())
 
-        val result = s.repo.retrySingleMessage("msg1")
-        assertTrue(result.isFailure)
-        // Pending row should NOT be deleted on a retry-attempt failure.
-        coVerify(exactly = 0) { s.pendingDao.deleteById("msg1") }
-    }
+            val result = s.repo.retrySingleMessage("ghost")
+            assertTrue(result.isFailure)
+        }
+
+    @Test
+    fun retrySingleMessage_transportFailure_doesNotDeletePendingRow() =
+        runTest {
+            // Documented contract: retrySingleMessage uses cleanupOnGiveUp=false so
+            // a failed attempt must keep the queued row (and any staged media)
+            // intact for the next Retry tap.
+            val scheduler = testScheduler
+            val lan = FakeTransport("lan", sendResult = Result.failure(Exception("nope")))
+            val (pm, msg) = textPending()
+            val s =
+                setup(
+                    scheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                )
+
+            val result = s.repo.retrySingleMessage("msg1")
+            assertTrue(result.isFailure)
+            // Pending row should NOT be deleted on a retry-attempt failure.
+            coVerify(exactly = 0) { s.pendingDao.deleteById("msg1") }
+        }
 
     /**
      * A queued text message whose ciphertext may be stale (peer key rotated
@@ -271,25 +291,27 @@ class PendingMessageRepositoryTest {
      * wire payload must carry the fresh ciphertext, never the stored one.
      */
     @Test
-    fun retryPendingMessages_staleCiphertext_reEncryptsWithCurrentKey() = runTest {
-        val (pm, msg) = encryptedTextPending()
-        val lan = FakeTransport("lan")
-        val s = setup(
-            testScheduler,
-            lan,
-            pendingList = listOf(pm),
-            messagesById = mapOf(msg.id to msg),
-            textReencryptor = { _, _ -> "FRESH-CIPHERTEXT".toByteArray() }
-        )
+    fun retryPendingMessages_staleCiphertext_reEncryptsWithCurrentKey() =
+        runTest {
+            val (pm, msg) = encryptedTextPending()
+            val lan = FakeTransport("lan")
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _ -> "FRESH-CIPHERTEXT".toByteArray() },
+                )
 
-        val result = s.repo.retryPendingMessages("peerA")
+            val result = s.repo.retryPendingMessages("peerA")
 
-        assertTrue("retry must succeed", result.isSuccess)
-        assertEquals(1, lan.sentPayloads.size)
-        val payload = lan.sentPayloads.first()
-        assertArrayEquals("FRESH-CIPHERTEXT".toByteArray(), payload.data)
-        assertTrue("re-encrypted payload must be flagged encrypted", payload.isEncrypted)
-    }
+            assertTrue("retry must succeed", result.isSuccess)
+            assertEquals(1, lan.sentPayloads.size)
+            val payload = lan.sentPayloads.first()
+            assertArrayEquals("FRESH-CIPHERTEXT".toByteArray(), payload.data)
+            assertTrue("re-encrypted payload must be flagged encrypted", payload.isEncrypted)
+        }
 
     /**
      * When the current peer key is unavailable, the retry attempt must fail
@@ -297,31 +319,58 @@ class PendingMessageRepositoryTest {
      * decrypt (which would lose the message silently).
      */
     @Test
-    fun retryPendingMessages_peerKeyUnavailable_failsWithoutSendingStaleCiphertext() = runTest {
-        val (pm, msg) = encryptedTextPending()
-        val lan = FakeTransport("lan")
-        val s = setup(
-            testScheduler,
-            lan,
-            pendingList = listOf(pm),
-            messagesById = mapOf(msg.id to msg),
-            textReencryptor = { _, _ -> null }
-        )
+    fun retryPendingMessages_peerKeyUnavailable_failsWithoutSendingStaleCiphertext() =
+        runTest {
+            val (pm, msg) = encryptedTextPending()
+            val lan = FakeTransport("lan")
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _ -> null },
+                )
 
-        val result = s.repo.retryPendingMessages("peerA")
+            val result = s.repo.retryPendingMessages("peerA")
 
-        assertTrue("retry must report failure", result.isFailure)
-        assertEquals(0, lan.sentPayloads.size)
-        coVerify { s.messageDao.updateMessageStatus("msg1", MessageStatus.FAILED) }
-    }
+            assertTrue("retry must report failure", result.isFailure)
+            assertEquals(0, lan.sentPayloads.size)
+            coVerify { s.messageDao.updateMessageStatus("msg1", MessageStatus.FAILED) }
+        }
+
+    /**
+     * With no re-encryptor wired (encryption not available in this repo), a
+     * queued ciphertext must be replayed verbatim — never re-parsed as a
+     * plaintext envelope — and still marked encrypted on the wire.
+     */
+    @Test
+    fun retryPendingMessages_noReencryptor_replaysStoredCiphertextAsEncrypted() =
+        runTest {
+            val (pm, msg) = encryptedTextPending()
+            val lan = FakeTransport("lan")
+            val s = setup(testScheduler, lan, pendingList = listOf(pm), messagesById = mapOf(msg.id to msg))
+
+            val result = s.repo.retryPendingMessages("peerA")
+
+            assertTrue("retry must succeed", result.isSuccess)
+            assertEquals(1, lan.sentPayloads.size)
+            val payload = lan.sentPayloads.first()
+            assertArrayEquals("STALE-CIPHERTEXT".toByteArray(), payload.data)
+            assertTrue("stored ciphertext must stay flagged encrypted", payload.isEncrypted)
+        }
 
     @Test
-    fun pendingCount_initiallyZero() = runTest {
-        val scheduler = testScheduler
-        val s = setup(scheduler, FakeTransport("lan"))
-        assertEquals(0, s.repo.pendingCount.value)
-        assertTrue(s.repo.pendingMessages.value.isEmpty())
-    }
+    fun pendingCount_initiallyZero() =
+        runTest {
+            val scheduler = testScheduler
+            val s = setup(scheduler, FakeTransport("lan"))
+            assertEquals(0, s.repo.pendingCount.value)
+            assertTrue(
+                s.repo.pendingMessages.value
+                    .isEmpty(),
+            )
+        }
 
     /**
      * A queued media message must ride the wire with its real media type in
@@ -329,46 +378,53 @@ class PendingMessageRepositoryTest {
      * FILE — a bare FILE payload would lose the type on retry.
      */
     @Test
-    fun retryPendingMessages_mediaRetry_carriesMediaTypeMetadata() = runTest {
-        val temp = java.io.File.createTempFile("staged", ".jpg").apply { writeBytes(byteArrayOf(1, 2)) }
-        try {
-            val pm = PendingMessageEntity(
-                id = "m-2",
-                recipientId = "peerA",
-                recipientName = "Bob",
-                content = "[Media]",
-                type = MessageType.IMAGE,
-                timestamp = 1_700_000_000_000L,
-                status = MessageStatus.QUEUED
-            )
-            val msg = MessageEntity(
-                id = "m-2",
-                chatId = "peerA",
-                senderId = "me",
-                text = "photo.jpg",
-                mediaPath = temp.absolutePath,
-                type = MessageType.IMAGE,
-                timestamp = 1_700_000_000_000L,
-                isFromMe = true,
-                status = MessageStatus.FAILED
-            )
-            val lan = FakeTransport("lan")
-            val s = setup(
-                testScheduler,
-                lan,
-                pendingList = listOf(pm),
-                messagesById = mapOf(msg.id to msg)
-            )
+    fun retryPendingMessages_mediaRetry_carriesMediaTypeMetadata() =
+        runTest {
+            val temp =
+                java.io.File
+                    .createTempFile("staged", ".jpg")
+                    .apply { writeBytes(byteArrayOf(1, 2)) }
+            try {
+                val pm =
+                    PendingMessageEntity(
+                        id = "m-2",
+                        recipientId = "peerA",
+                        recipientName = "Bob",
+                        content = "[Media]",
+                        type = MessageType.IMAGE,
+                        timestamp = 1_700_000_000_000L,
+                        status = MessageStatus.QUEUED,
+                    )
+                val msg =
+                    MessageEntity(
+                        id = "m-2",
+                        chatId = "peerA",
+                        senderId = "me",
+                        text = "photo.jpg",
+                        mediaPath = temp.absolutePath,
+                        type = MessageType.IMAGE,
+                        timestamp = 1_700_000_000_000L,
+                        isFromMe = true,
+                        status = MessageStatus.FAILED,
+                    )
+                val lan = FakeTransport("lan")
+                val s =
+                    setup(
+                        testScheduler,
+                        lan,
+                        pendingList = listOf(pm),
+                        messagesById = mapOf(msg.id to msg),
+                    )
 
-            val result = s.repo.retryPendingMessages("peerA")
+                val result = s.repo.retryPendingMessages("peerA")
 
-            assertTrue("media retry must succeed", result.isSuccess)
-            assertEquals(1, lan.sentPayloads.size)
-            val payload = lan.sentPayloads.first()
-            assertEquals("IMAGE", payload.mediaType)
-            assertEquals(Payload.PayloadType.FILE, payload.type)
-        } finally {
-            temp.delete()
+                assertTrue("media retry must succeed", result.isSuccess)
+                assertEquals(1, lan.sentPayloads.size)
+                val payload = lan.sentPayloads.first()
+                assertEquals("IMAGE", payload.mediaType)
+                assertEquals(Payload.PayloadType.FILE, payload.type)
+            } finally {
+                temp.delete()
+            }
         }
-    }
 }
