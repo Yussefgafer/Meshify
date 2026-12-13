@@ -698,6 +698,35 @@ class LanTransportImplTest {
         }
 
     @Test
+    fun avatarResponsePayload_emitsPayloadReceived() =
+        runBlocking {
+            val t = newTransport()
+            t.start()
+            delay(300)
+            val payload =
+                Payload(
+                    senderId = "peerAvatar",
+                    type = Payload.PayloadType.AVATAR_RESPONSE,
+                    data = "avatar-bytes".toByteArray(),
+                )
+            val events = mutableListOf<TransportEvent>()
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            delay(150)
+            incomingFlow.emit("10.0.0.7" to payload)
+            withTimeout(3000) {
+                while (events.filterIsInstance<TransportEvent.PayloadReceived>().none { it.deviceId == "peerAvatar" }) delay(50)
+            }
+            assertTrue(
+                events.filterIsInstance<TransportEvent.PayloadReceived>().any {
+                    it.deviceId == "peerAvatar" && it.payload.type == Payload.PayloadType.AVATAR_RESPONSE
+                },
+            )
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
     fun stopDiscovery_beforeStart_doesNotThrow() =
         runTest {
             val t = newTransport()

@@ -19,11 +19,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.components.MeshifyPresenceAvatar
 import com.p2p.meshify.core.ui.components.rememberReducedMotion
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
-import com.p2p.meshify.core.common.R
-import com.p2p.meshify.core.config.AppConfig
 
 /**
  * Chat top app bar showing peer avatar, name, and online status.
@@ -33,47 +33,49 @@ import com.p2p.meshify.core.config.AppConfig
 @Composable
 fun ChatTopBar(
     peerName: String,
+    avatarHash: String? = null,
     isOnline: Boolean,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onSearchClick: (() -> Unit)? = null
+    onSearchClick: (() -> Unit)? = null,
 ) {
     TopAppBar(
         modifier = modifier,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
+                horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md),
             ) {
                 // Same deterministic silhouette and online rotation as the
                 // recent-chats list; status text below already announces state,
                 // so the avatar does not duplicate it for TalkBack.
                 MeshifyPresenceAvatar(
                     peerName = peerName,
-                    avatarHash = null,
+                    avatarHash = avatarHash,
                     isOnline = isOnline,
                     reducedMotion = rememberReducedMotion(),
                     size = AppConfig.ChatUi.TOP_BAR_AVATAR_SIZE_DP.dp,
-                    presenceDescription = null
+                    presenceDescription = null,
                 )
                 Column(verticalArrangement = Arrangement.Center) {
                     Text(
                         text = peerName,
-                        style = MaterialTheme.typography.titleMediumEmphasized
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                     )
                     if (isOnline) {
                         Text(
                             text = stringResource(R.string.chat_status_online),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     } else {
                         Text(
                             text = stringResource(R.string.chat_status_offline),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = AppConfig.ChatUi.OFFLINE_STATUS_ALPHA
-                            )
+                            color =
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = AppConfig.ChatUi.OFFLINE_STATUS_ALPHA,
+                                ),
                         )
                     }
                 }
@@ -89,14 +91,15 @@ fun ChatTopBar(
                 IconButton(onClick = onSearchClick, shapes = IconButtonDefaults.shapes()) {
                     Icon(
                         imageVector = Icons.Default.Search,
-                        contentDescription = stringResource(R.string.content_desc_search)
+                        contentDescription = stringResource(R.string.content_desc_search),
                     )
                 }
             }
         },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
-        )
+        colors =
+            TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
     )
 }

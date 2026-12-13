@@ -9,6 +9,9 @@ import com.p2p.meshify.core.data.local.entity.ChatEntity
 data class RecentChatsUiState(
     val chats: List<ChatEntity> = emptyList(),
     val onlinePeers: Set<String> = emptySet(),
+    /** Peer avatar hashes learned over the wire, keyed by the same peer id as chats. */
+    val peerAvatarHashes: Map<String, String> = emptyMap(),
+    val peerAvatarRevisions: Map<String, Long> = emptyMap(),
     val isLoading: Boolean = true,
-    val error: String? = null
+    val error: String? = null,
 )

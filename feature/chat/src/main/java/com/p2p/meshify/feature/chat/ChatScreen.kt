@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,9 +57,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -76,13 +77,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.ui.components.FullImageViewer
 import com.p2p.meshify.core.ui.components.MeshifyDialogCard
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
-import com.p2p.meshify.core.ui.components.FullImageViewer
-import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
+import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.feature.chat.components.BackConfirmationDialog
 import com.p2p.meshify.feature.chat.components.ChatContextMenu
@@ -101,8 +102,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-
-
 /**
  * Scroll to the last *layout* item (day headers add rows). The message window
  * can shrink between reading the count and the scroll — a deleted message or a
@@ -114,12 +113,16 @@ private suspend fun androidx.compose.foundation.lazy.LazyListState.animateScroll
     try {
         animateScrollToItem(count - 1)
     } catch (e: IllegalArgumentException) {
-        com.p2p.meshify.core.util.Logger.w("ChatScreen -> scroll target vanished: ${e.message}")
+        com.p2p.meshify.core.util.Logger
+            .w("ChatScreen -> scroll target vanished: ${e.message}")
     }
 }
 
 /** Returns the text left after removing the sent prefix, or null if it is not a prefix. */
-internal fun stripSentPrefix(current: String, sentSnapshot: String?): String? {
+internal fun stripSentPrefix(
+    current: String,
+    sentSnapshot: String?,
+): String? {
     if (sentSnapshot == null || !current.startsWith(sentSnapshot)) return null
     return current.removePrefix(sentSnapshot)
 }
@@ -151,7 +154,7 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     peerId: String,
     peerName: String,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = LocalPremiumHaptics.current
@@ -199,11 +202,12 @@ fun ChatScreen(
     var mediaAvailability by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     LaunchedEffect(uiState.messages) {
         val paths = uiState.messages.mapNotNull { it.mediaPath }.distinct()
-        mediaAvailability = if (paths.isEmpty()) {
-            emptyMap()
-        } else {
-            withContext(Dispatchers.IO) { paths.associateWith { File(it).exists() } }
-        }
+        mediaAvailability =
+            if (paths.isEmpty()) {
+                emptyMap()
+            } else {
+                withContext(Dispatchers.IO) { paths.associateWith { File(it).exists() } }
+            }
     }
 
     // Collect upload progress
@@ -234,12 +238,13 @@ fun ChatScreen(
     LaunchedEffect(uiState.sendError) {
         uiState.sendError?.let { error ->
             val canRetry = uiState.failedMessageId != null || uiState.pendingKeyRetry != null
-            val result = snackbarHostState.showSnackbar(
-                message = error,
-                actionLabel = if (canRetry) retryLabel else null,
-                withDismissAction = !canRetry,
-                duration = SnackbarDuration.Indefinite
-            )
+            val result =
+                snackbarHostState.showSnackbar(
+                    message = error,
+                    actionLabel = if (canRetry) retryLabel else null,
+                    withDismissAction = !canRetry,
+                    duration = SnackbarDuration.Indefinite,
+                )
             if (result == SnackbarResult.ActionPerformed) {
                 val failedId = uiState.failedMessageId
                 if (failedId != null) {
@@ -278,7 +283,7 @@ fun ChatScreen(
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         if (isAtBottom || newest.isFromMe) {
             listState.animateScrollToLastItem()
-       }
+        }
     }
 
     // Scroll preservation on history prepend. Use the actual row-count delta,
@@ -291,9 +296,10 @@ fun ChatScreen(
             val previousTotal = listState.layoutInfo.totalItemsCount
             snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > previousTotal }
             val addedRows = listState.layoutInfo.totalItemsCount - previousTotal
-            val target = (index + addedRows)
-                .coerceAtMost(listState.layoutInfo.totalItemsCount - 1)
-                .coerceAtLeast(0)
+            val target =
+                (index + addedRows)
+                    .coerceAtMost(listState.layoutInfo.totalItemsCount - 1)
+                    .coerceAtLeast(0)
             listState.scrollToItem(target, offset)
         }
     }
@@ -316,22 +322,32 @@ fun ChatScreen(
     // Exactly one back handler. Overlays consume back themselves, so it is
     // disabled while one is open; otherwise the precedence below decides what
     // the user actually exits. No arbitrary draft-length heuristic.
-    val hasOverlay = pendingDeleteAction != null ||
-        menuMessage != null ||
-        selectedFullImage != null ||
-        uiState.pendingUnencryptedSend != null ||
-        showBackConfirmationDialog
+    val hasOverlay =
+        pendingDeleteAction != null ||
+            menuMessage != null ||
+            selectedFullImage != null ||
+            uiState.pendingUnencryptedSend != null ||
+            showBackConfirmationDialog
     BackHandler(enabled = !hasOverlay) {
         when {
-            selectedMessages.isNotEmpty() -> viewModel.clearSelection()
+            selectedMessages.isNotEmpty() -> {
+                viewModel.clearSelection()
+            }
+
             isSearching -> {
                 viewModel.stopSearch()
                 searchTextField = TextFieldValue("")
             }
+
             textState.text.isNotBlank() ||
                 uiState.stagedAttachments.isNotEmpty() ||
-                uiState.replyTo != null -> showBackConfirmationDialog = true
-            else -> onBackClick()
+                uiState.replyTo != null -> {
+                showBackConfirmationDialog = true
+            }
+
+            else -> {
+                onBackClick()
+            }
         }
     }
 
@@ -343,12 +359,13 @@ fun ChatScreen(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            // One IME owner for the whole screen. The previous combination of
-            // a root inset, an input inset and three nav-bar paddings squeezed
-            // the top bar off-screen whenever the keyboard opened.
-            .imePadding(),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                // One IME owner for the whole screen. The previous combination of
+                // a root inset, an input inset and three nav-bar paddings squeezed
+                // the top bar off-screen whenever the keyboard opened.
+                .imePadding(),
         contentWindowInsets = WindowInsets.systemBars,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -364,14 +381,14 @@ fun ChatScreen(
                     },
                     onCopyClick = {
                         viewModel.copySelectedMessagesToClipboard(clipboard)
-                    }
+                    },
                 )
             } else if (isSearching) {
                 // Search mode top bar
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedTextField(
                             value = searchTextField,
@@ -379,84 +396,92 @@ fun ChatScreen(
                                 searchTextField = it
                                 viewModel.updateSearchQuery(it.text)
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(searchFocusRequester)
-                                .padding(horizontal = MeshifyDesignSystem.Spacing.Sm, vertical = MeshifyDesignSystem.Spacing.Xs),
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .focusRequester(searchFocusRequester)
+                                    .padding(horizontal = MeshifyDesignSystem.Spacing.Sm, vertical = MeshifyDesignSystem.Spacing.Xs),
                             placeholder = { Text(stringResource(R.string.search_in_chat_hint)) },
                             singleLine = true,
                             shape = MaterialTheme.shapes.large,
-                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                            )
+                            colors =
+                                androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                ),
                         )
                         IconButton(
                             onClick = {
                                 viewModel.stopSearch()
                                 searchTextField = TextFieldValue("")
                             },
-                            shapes = IconButtonDefaults.shapes()
+                            shapes = IconButtonDefaults.shapes(),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.content_desc_close_search)
+                                contentDescription = stringResource(R.string.content_desc_close_search),
                             )
                         }
                     }
                     // Results count indicator
                     if (searchQuery.isNotBlank() && searchResults.isNotEmpty()) {
                         Text(
-                            text = pluralStringResource(
-                                R.plurals.search_results_count,
-                                searchResults.size,
-                                searchResults.size
-                            ),
+                            text =
+                                pluralStringResource(
+                                    R.plurals.search_results_count,
+                                    searchResults.size,
+                                    searchResults.size,
+                                ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md)
+                            modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md),
                         )
                     }
                 }
             } else {
-                ChatTopBar(
-                    peerName = peerName,
-                    isOnline = uiState.isOnline,
-                    onBackClick = onBackClick,
-                    onSearchClick = {
-                        viewModel.startSearch()
-                    }
-                )
+                key(uiState.avatarRevision) {
+                    ChatTopBar(
+                        peerName = peerName,
+                        avatarHash = uiState.avatarHash,
+                        isOnline = uiState.isOnline,
+                        onBackClick = onBackClick,
+                        onSearchClick = {
+                            viewModel.startSearch()
+                        },
+                    )
+                }
             }
         },
         bottomBar = {
             // Search owns the keyboard; showing the composer too gives two
             // competing text fields and fights the IME.
-            if (!isSearching) Column(Modifier.navigationBarsPadding()) {
-                ReplyIndicator(
-                    replyTo = uiState.replyTo,
-                    onDismissClick = { viewModel.setReplyTo(null) }
-                )
+            if (!isSearching) {
+                Column(Modifier.navigationBarsPadding()) {
+                    ReplyIndicator(
+                        replyTo = uiState.replyTo,
+                        onDismissClick = { viewModel.setReplyTo(null) },
+                    )
 
-                ChatInputBar(
-                    textState = textState,
-                    onTextChange = {
-                        textState = it
-                        viewModel.onInputChanged(it.text)
-                    },
-                    onSendClick = {
-                        sentTextSnapshot = textState.text
-                        viewModel.onInputChanged(textState.text)
-                        viewModel.sendMessage()
-                    },
-                    stagedAttachments = uiState.stagedAttachments,
-                    onRemoveAttachment = viewModel::removeStagedAttachment,
-                    onStageAttachment = viewModel::stageAttachment,
-                    isStaging = uiState.isStagingAttachment,
-                    isSending = uiState.isSending
-                )
+                    ChatInputBar(
+                        textState = textState,
+                        onTextChange = {
+                            textState = it
+                            viewModel.onInputChanged(it.text)
+                        },
+                        onSendClick = {
+                            sentTextSnapshot = textState.text
+                            viewModel.onInputChanged(textState.text)
+                            viewModel.sendMessage()
+                        },
+                        stagedAttachments = uiState.stagedAttachments,
+                        onRemoveAttachment = viewModel::removeStagedAttachment,
+                        onStageAttachment = viewModel::stageAttachment,
+                        isStaging = uiState.isStagingAttachment,
+                        isSending = uiState.isSending,
+                    )
+                }
             }
-        }
+        },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             val loadError = uiState.messagesError
@@ -465,15 +490,16 @@ fun ChatScreen(
             if (uiState.messages.isEmpty() && uiState.isLoading && loadError == null && !isSearching) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
                     val loadingDesc = stringResource(R.string.chat_loading_desc)
                     Surface(
-                        modifier = Modifier
-                            .size(AppConfig.ChatUi.LOADING_CONTAINER_SIZE_DP.dp)
-                            .semantics { contentDescription = loadingDesc },
+                        modifier =
+                            Modifier
+                                .size(AppConfig.ChatUi.LOADING_CONTAINER_SIZE_DP.dp)
+                                .semantics { contentDescription = loadingDesc },
                         shape = MeshifyDesignSystem.Shapes.IconContainer,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             ContainedLoadingIndicator(modifier = Modifier.size(AppConfig.ChatUi.LOADING_INDICATOR_SIZE_DP.dp))
@@ -488,37 +514,37 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier.fillMaxSize().padding(AppConfig.ChatUi.ERROR_PADDING_DP.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md, Alignment.CenterVertically)
+                    verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md, Alignment.CenterVertically),
                 ) {
                     Surface(
                         modifier = Modifier.size(AppConfig.ChatUi.ERROR_BADGE_SIZE_DP.dp),
                         shape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) },
-                        color = MaterialTheme.colorScheme.errorContainer
+                        color = MaterialTheme.colorScheme.errorContainer,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Error,
                                 contentDescription = null,
                                 modifier = Modifier.size(AppConfig.ChatUi.ERROR_ICON_SIZE_DP.dp),
-                                tint = MaterialTheme.colorScheme.onErrorContainer
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
                             )
                         }
                     }
                     Text(
                         text = stringResource(R.string.chat_messages_load_error_title),
                         style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
                     )
                     Text(
                         text = loadError,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
                     )
                     Button(
                         onClick = { viewModel.retryMessageObservation() },
                         shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.heightIn(min = AppConfig.ChatUi.MIN_BUTTON_HEIGHT_DP.dp)
+                        modifier = Modifier.heightIn(min = AppConfig.ChatUi.MIN_BUTTON_HEIGHT_DP.dp),
                     ) {
                         Text(stringResource(R.string.notification_action_retry))
                     }
@@ -533,7 +559,7 @@ fun ChatScreen(
                     onClearClick = {
                         searchTextField = TextFieldValue("")
                         viewModel.updateSearchQuery("")
-                    }
+                    },
                 )
             } else if (loadError == null || uiState.messages.isNotEmpty()) {
                 // The dedicated error empty-state owns the screen when the
@@ -544,23 +570,25 @@ fun ChatScreen(
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (loadError != null && uiState.messages.isNotEmpty()) {
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.errorContainer
-                        ) {
-                            Row(
-                                modifier = Modifier
+                            modifier =
+                                Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
-                                verticalAlignment = Alignment.CenterVertically
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = loadError,
                                     modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
                                 TextButton(onClick = { viewModel.retryMessageObservation() }) {
                                     Text(stringResource(R.string.notification_action_retry))
@@ -569,38 +597,38 @@ fun ChatScreen(
                         }
                     }
                     MessageList(
-                    messages = uiState.messages,
-                    isLoading = uiState.isLoading,
-                    selectedMessages = selectedMessages,
-                    uploadProgressMap = uploadProgressMap,
-                    transportUsed = uiState.transportUsed,
-                    mediaAvailability = mediaAvailability,
-                    peerName = peerName,
-                    listState = listState,
-                    attachmentsByGroupId = uiState.attachmentsByGroupId,
-                    replyById = uiState.replyById,
-                    onLongClick = { message ->
-                        haptics.perform(HapticPattern.Pop)
-                        if (selectedMessages.isEmpty()) {
-                            menuMessage = message
-                        } else {
-                            viewModel.toggleMessageSelection(message.id)
-                        }
-                    },
-                    onClick = { message ->
-                        if (selectedMessages.isNotEmpty()) {
-                            viewModel.toggleMessageSelection(message.id)
-                        }
-                    },
-                    onImageClick = { imagePath ->
-                        haptics.perform(HapticPattern.Pop)
-                        selectedFullImage = imagePath
-                    },
-                    onReaction = { messageId, reaction ->
-                        haptics.perform(HapticPattern.Tick)
-                        viewModel.addReaction(messageId, reaction)
-                    },
-                    modifier = Modifier.weight(1f)
+                        messages = uiState.messages,
+                        isLoading = uiState.isLoading,
+                        selectedMessages = selectedMessages,
+                        uploadProgressMap = uploadProgressMap,
+                        transportUsed = uiState.transportUsed,
+                        mediaAvailability = mediaAvailability,
+                        peerName = peerName,
+                        listState = listState,
+                        attachmentsByGroupId = uiState.attachmentsByGroupId,
+                        replyById = uiState.replyById,
+                        onLongClick = { message ->
+                            haptics.perform(HapticPattern.Pop)
+                            if (selectedMessages.isEmpty()) {
+                                menuMessage = message
+                            } else {
+                                viewModel.toggleMessageSelection(message.id)
+                            }
+                        },
+                        onClick = { message ->
+                            if (selectedMessages.isNotEmpty()) {
+                                viewModel.toggleMessageSelection(message.id)
+                            }
+                        },
+                        onImageClick = { imagePath ->
+                            haptics.perform(HapticPattern.Pop)
+                            selectedFullImage = imagePath
+                        },
+                        onReaction = { messageId, reaction ->
+                            haptics.perform(HapticPattern.Tick)
+                            viewModel.addReaction(messageId, reaction)
+                        },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -616,7 +644,7 @@ fun ChatScreen(
                             listState.animateScrollToLastItem()
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomEnd)
+                    modifier = Modifier.align(Alignment.BottomEnd),
                 )
             }
         }
@@ -633,7 +661,7 @@ fun ChatScreen(
         },
         onDeleteForEveryone = { msgId ->
             pendingDeleteAction = DeleteAction.Single(msgId, DeleteType.DELETE_FOR_EVERYONE)
-        }
+        },
     )
 
     // Full Image Viewer
@@ -648,7 +676,7 @@ fun ChatScreen(
             onDiscard = {
                 showBackConfirmationDialog = false
                 onBackClick()
-            }
+            },
         )
     }
 
@@ -659,14 +687,17 @@ fun ChatScreen(
             onDismiss = { pendingDeleteAction = null },
             onConfirm = {
                 when (action) {
-                    is DeleteAction.Single ->
+                    is DeleteAction.Single -> {
                         viewModel.deleteMessage(action.messageId, action.deleteType)
-                    is DeleteAction.Multiple ->
+                    }
+
+                    is DeleteAction.Multiple -> {
                         viewModel.deleteSelectedMessages(DeleteType.DELETE_FOR_ME)
+                    }
                 }
                 pendingDeleteAction = null
             },
-            hapticTick = { haptics.perform(HapticPattern.Tick) }
+            hapticTick = { haptics.perform(HapticPattern.Tick) },
         )
     }
 
@@ -681,7 +712,7 @@ fun ChatScreen(
             confirmLabel = stringResource(R.string.btn_send_unencrypted),
             onConfirm = viewModel::confirmSendUnencrypted,
             confirmDestructive = true,
-            dismissLabel = stringResource(R.string.dialog_btn_cancel)
+            dismissLabel = stringResource(R.string.dialog_btn_cancel),
         ) {
             Text(stringResource(R.string.dialog_unsupported_peer_message))
         }
@@ -697,47 +728,50 @@ fun ChatScreen(
 private fun SearchResultsList(
     results: List<MessageEntity>,
     query: String,
-    onClearClick: () -> Unit
+    onClearClick: () -> Unit,
 ) {
     val highlightColor = MaterialTheme.colorScheme.primaryContainer
     // Highlighting is a pure transform of (results, query, color). Building it
     // in composition made every visible row re-scan text on every scroll frame.
-    val highlighted = remember(results, query, highlightColor) {
-        results.map { it.id to buildHighlightedText(it.text ?: "", query, highlightColor) }
-    }
+    val highlighted =
+        remember(results, query, highlightColor) {
+            results.map { it.id to buildHighlightedText(it.text ?: "", query, highlightColor) }
+        }
     val highlightedById = remember(highlighted) { highlighted.toMap() }
 
     if (results.isEmpty() && query.isNotBlank()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(MeshifyDesignSystem.Spacing.Lg),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(
-                MeshifyDesignSystem.Spacing.Md,
-                Alignment.CenterVertically
-            )
+            verticalArrangement =
+                Arrangement.spacedBy(
+                    MeshifyDesignSystem.Spacing.Md,
+                    Alignment.CenterVertically,
+                ),
         ) {
             Box(
-                modifier = Modifier
-                    .size(AppConfig.ChatUi.EMPTY_BADGE_SIZE_DP.dp)
-                    .clip(DxPolygonShape(DxExpressiveShapes.SoftBurst))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+                modifier =
+                    Modifier
+                        .size(AppConfig.ChatUi.EMPTY_BADGE_SIZE_DP.dp)
+                        .clip(DxPolygonShape(DxExpressiveShapes.SoftBurst))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
                     modifier = Modifier.size(AppConfig.ChatUi.EMPTY_BADGE_ICON_SIZE_DP.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
             Text(
                 text = stringResource(R.string.search_no_results),
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(
                 onClick = onClearClick,
-                shapes = ButtonDefaults.shapes()
+                shapes = ButtonDefaults.shapes(),
             ) {
                 Text(stringResource(R.string.chat_search_clear))
             }
@@ -745,12 +779,12 @@ private fun SearchResultsList(
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = MeshifyDesignSystem.Spacing.Sm)
+            contentPadding = PaddingValues(vertical = MeshifyDesignSystem.Spacing.Sm),
         ) {
             items(results, key = { it.id }) { message ->
                 SearchResultItem(
                     message = message,
-                    highlightedText = highlightedById[message.id] ?: AnnotatedString(message.text ?: "")
+                    highlightedText = highlightedById[message.id] ?: AnnotatedString(message.text ?: ""),
                 )
             }
         }
@@ -761,7 +795,7 @@ private fun SearchResultsList(
 private fun buildHighlightedText(
     text: String,
     query: String,
-    highlightColor: Color
+    highlightColor: Color,
 ): AnnotatedString {
     if (query.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
@@ -789,23 +823,24 @@ private fun buildHighlightedText(
 @Composable
 private fun SearchResultItem(
     message: MessageEntity,
-    highlightedText: AnnotatedString
+    highlightedText: AnnotatedString,
 ) {
     val isFromMe = message.isFromMe
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs)
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (isFromMe) Arrangement.End else Arrangement.Start
+            horizontalArrangement = if (isFromMe) Arrangement.End else Arrangement.Start,
         ) {
             Text(
                 text = if (isFromMe) stringResource(R.string.chat_message_you) else "",
                 style = MaterialTheme.typography.labelSmallEmphasized,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
             )
         }
 
@@ -813,17 +848,18 @@ private fun SearchResultItem(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-                color = if (isFromMe) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                }
+                color =
+                    if (isFromMe) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
             ) {
                 Text(
                     text = highlightedText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Sm)
+                    modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Sm),
                 )
             }
         }
@@ -832,13 +868,13 @@ private fun SearchResultItem(
             text = formatChatTime(message.timestamp),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = MeshifyDesignSystem.Spacing.Xxs)
+            modifier = Modifier.padding(top = MeshifyDesignSystem.Spacing.Xxs),
         )
 
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
     }
 }
 
-private fun formatChatTime(timestamp: Long): String {
-    return com.p2p.meshify.core.common.util.formatMessageTime(timestamp)
-}
+private fun formatChatTime(timestamp: Long): String =
+    com.p2p.meshify.core.common.util
+        .formatMessageTime(timestamp)

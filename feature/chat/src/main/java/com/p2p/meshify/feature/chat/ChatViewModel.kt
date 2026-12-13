@@ -69,6 +69,10 @@ data class ChatUiState(
     val replyById: Map<String, MessageEntity> = emptyMap(),
     val hasNoMoreHistory: Boolean = false,
     val isOnline: Boolean = false,
+    /** Peer avatar hash learned from handshake/discovery; null renders the initials polygon. */
+    val avatarHash: String? = null,
+    /** Bumped when the avatar file arrives, forcing the avatar to re-resolve. */
+    val avatarRevision: Long = 0L,
     val inputText: String = "",
     val draftText: String = "",
     val replyTo: MessageEntity? = null,
@@ -241,6 +245,18 @@ class ChatViewModel
                 viewModelScope.launch {
                     repository.onlinePeers.collect { online ->
                         _uiState.update { it.copy(isOnline = online.contains(peerId)) }
+                    }
+                }
+
+                viewModelScope.launch {
+                    repository.peerAvatarHashes.collect { hashes ->
+                        val entry = hashes[peerId]
+                        _uiState.update {
+                            it.copy(
+                                avatarHash = entry?.hash,
+                                avatarRevision = entry?.revision ?: 0L,
+                            )
+                        }
                     }
                 }
 

@@ -3,14 +3,15 @@ package com.p2p.meshify.feature.home
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.domain.repository.PeerAvatarHash
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
@@ -54,7 +55,6 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RecentChatsViewModelTest {
-
     @get:Rule
     val mainRule = MainDispatcherRule(kotlinx.coroutines.test.StandardTestDispatcher())
 
@@ -62,6 +62,7 @@ class RecentChatsViewModelTest {
     private val allChatsFlow = MutableStateFlow<List<ChatEntity>>(emptyList())
     private val searchFlow = MutableStateFlow<List<ChatEntity>>(emptyList())
     private val onlinePeersFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val avatarHashesFlow = MutableStateFlow<Map<String, PeerAvatarHash>>(emptyMap())
     private var currentVm: RecentChatsViewModel? = null
 
     @Before
@@ -82,100 +83,151 @@ class RecentChatsViewModelTest {
         every { repository.getAllChats() } returns allChatsFlow
         every { repository.searchChats(any()) } returns searchFlow
         every { repository.onlinePeers } returns onlinePeersFlow
+        every { repository.peerAvatarHashes } returns avatarHashesFlow
         coEvery { repository.deleteChat(any()) } returns Unit
         coEvery { repository.markChatAsRead(any()) } returns Unit
     }
 
-    private fun newVm(): RecentChatsViewModel =
-        RecentChatsViewModel(repository).also { currentVm = it }
+    private fun newVm(): RecentChatsViewModel = RecentChatsViewModel(repository).also { currentVm = it }
 
-    private fun chat(peerId: String, name: String = "name-$peerId") = ChatEntity(
+    private fun chat(
+        peerId: String,
+        name: String = "name-$peerId",
+    ) = ChatEntity(
         peerId = peerId,
         peerName = name,
         lastMessage = "hi",
         lastTimestamp = 1_700_000_000L,
-        unreadCount = 0
+        unreadCount = 0,
     )
 
     @Test
-    fun `init — loads all chats after the search debounce and clears isLoading`() = runTest {
-        allChatsFlow.value = listOf(chat("p1"), chat("p2"))
-        val vm = newVm()
-        // before debounce fires the query is still "", so getAllChats hasn't been collected yet
-        runCurrent()
-        assertTrue(vm.uiState.value.isLoading)
+    fun `init — loads all chats after the search debounce and clears isLoading`() =
+        runTest {
+            allChatsFlow.value = listOf(chat("p1"), chat("p2"))
+            val vm = newVm()
+            // before debounce fires the query is still "", so getAllChats hasn't been collected yet
+            runCurrent()
+            assertTrue(vm.uiState.value.isLoading)
 
-        // Advance past the 300ms debounce so flatMapLatest switches to getAllChats().
-        advanceTimeBy(350L)
-        runCurrent()
+            // Advance past the 300ms debounce so flatMapLatest switches to getAllChats().
+            advanceTimeBy(350L)
+            runCurrent()
 
-        assertEquals(listOf("p1", "p2"), vm.uiState.value.chats.map { it.peerId })
-        assertFalse(vm.uiState.value.isLoading)
-        coVerify(exactly = 0) { repository.searchChats(any()) }
-    }
-
-    @Test
-    fun `updateSearchQuery — debounced search routes to searchChats with the final query`() = runTest {
-        val vm = newVm()
-        advanceTimeBy(350L)
-        runCurrent()
-        allChatsFlow.value = listOf(chat("alice"), chat("albert"), chat("bob"))
-
-        // Rapid keystrokes before the debounce window closes — must be collapsed to the last one.
-        vm.updateSearchQuery("a")
-        vm.updateSearchQuery("al")
-        vm.updateSearchQuery("ali")
-        runCurrent()
-        advanceTimeBy(350L)
-        runCurrent()
-
-        searchFlow.value = listOf(chat("alice"), chat("albert"))
-        runCurrent()
-
-        assertEquals(listOf("alice", "albert"), vm.uiState.value.chats.map { it.peerId })
-        // flatMapLatest only ever collected searchChats for the collapsed final query.
-        coVerify(exactly = 1) { repository.searchChats("ali") }
-        coVerify(exactly = 0) { repository.searchChats("a") }
-        coVerify(exactly = 0) { repository.searchChats("al") }
-    }
+            assertEquals(
+                listOf("p1", "p2"),
+                vm.uiState.value.chats
+                    .map { it.peerId },
+            )
+            assertFalse(vm.uiState.value.isLoading)
+            coVerify(exactly = 0) { repository.searchChats(any()) }
+        }
 
     @Test
-    fun `deleteChat — delegates to the repository`() = runTest {
-        val vm = newVm()
-        advanceTimeBy(350L)
-        runCurrent()
+    fun `updateSearchQuery — debounced search routes to searchChats with the final query`() =
+        runTest {
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+            allChatsFlow.value = listOf(chat("alice"), chat("albert"), chat("bob"))
 
-        vm.deleteChat("p1")
-        runCurrent()
+            // Rapid keystrokes before the debounce window closes — must be collapsed to the last one.
+            vm.updateSearchQuery("a")
+            vm.updateSearchQuery("al")
+            vm.updateSearchQuery("ali")
+            runCurrent()
+            advanceTimeBy(350L)
+            runCurrent()
 
-        coVerify(exactly = 1) { repository.deleteChat("p1") }
-    }
+            searchFlow.value = listOf(chat("alice"), chat("albert"))
+            runCurrent()
+
+            assertEquals(
+                listOf("alice", "albert"),
+                vm.uiState.value.chats
+                    .map { it.peerId },
+            )
+            // flatMapLatest only ever collected searchChats for the collapsed final query.
+            coVerify(exactly = 1) { repository.searchChats("ali") }
+            coVerify(exactly = 0) { repository.searchChats("a") }
+            coVerify(exactly = 0) { repository.searchChats("al") }
+        }
 
     @Test
-    fun `markChatAsRead — delegates to the repository`() = runTest {
-        val vm = newVm()
-        advanceTimeBy(350L)
-        runCurrent()
+    fun `deleteChat — delegates to the repository`() =
+        runTest {
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
 
-        vm.markChatAsRead("p1")
-        runCurrent()
+            vm.deleteChat("p1")
+            runCurrent()
 
-        coVerify(exactly = 1) { repository.markChatAsRead("p1") }
-    }
+            coVerify(exactly = 1) { repository.deleteChat("p1") }
+        }
 
     @Test
-    fun `onlinePeers collector — mirrors the repository flow`() = runTest {
-        val vm = newVm()
-        advanceTimeBy(350L)
-        runCurrent()
-        assertTrue(vm.uiState.value.onlinePeers.isEmpty())
+    fun `markChatAsRead — delegates to the repository`() =
+        runTest {
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
 
-        onlinePeersFlow.value = setOf("p1", "p2")
-        runCurrent()
-        assertEquals(setOf("p1", "p2"), vm.uiState.value.onlinePeers)
+            vm.markChatAsRead("p1")
+            runCurrent()
 
-        onlinePeersFlow.value = emptySet()
-        runCurrent()
-        assertTrue(vm.uiState.value.onlinePeers.isEmpty())
-    }
+            coVerify(exactly = 1) { repository.markChatAsRead("p1") }
+        }
+
+    @Test
+    fun `onlinePeers collector — mirrors the repository flow`() =
+        runTest {
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+            assertTrue(
+                vm.uiState.value.onlinePeers
+                    .isEmpty(),
+            )
+
+            onlinePeersFlow.value = setOf("p1", "p2")
+            runCurrent()
+            assertEquals(setOf("p1", "p2"), vm.uiState.value.onlinePeers)
+
+            onlinePeersFlow.value = emptySet()
+            runCurrent()
+            assertTrue(
+                vm.uiState.value.onlinePeers
+                    .isEmpty(),
+            )
+        }
+
+    @Test
+    fun `peerAvatarHashes collector — mirrors hashes and clears removed peers`() =
+        runTest {
+            val vm = newVm()
+            runCurrent()
+            assertTrue(
+                vm.uiState.value.peerAvatarHashes
+                    .isEmpty(),
+            )
+
+            avatarHashesFlow.value = mapOf("p1" to PeerAvatarHash("hash-1", 1L))
+            runCurrent()
+            assertEquals(mapOf("p1" to "hash-1"), vm.uiState.value.peerAvatarHashes)
+            assertEquals(1L, vm.uiState.value.peerAvatarRevisions["p1"])
+
+            // Same hash, new revision: UiState must change so the row re-resolves.
+            avatarHashesFlow.value = mapOf("p1" to PeerAvatarHash("hash-1", 2L))
+            runCurrent()
+            assertEquals(mapOf("p1" to "hash-1"), vm.uiState.value.peerAvatarHashes)
+            assertEquals(2L, vm.uiState.value.peerAvatarRevisions["p1"])
+
+            avatarHashesFlow.value = emptyMap()
+            runCurrent()
+            assertTrue(
+                vm.uiState.value.peerAvatarHashes
+                    .isEmpty(),
+            )
+        }
 }

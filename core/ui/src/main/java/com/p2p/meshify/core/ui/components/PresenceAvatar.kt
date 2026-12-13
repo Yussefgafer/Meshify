@@ -1,5 +1,6 @@
 package com.p2p.meshify.core.ui.components
 
+import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -33,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import com.p2p.meshify.core.common.R as CommonR
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
@@ -41,6 +41,7 @@ import com.p2p.meshify.core.ui.theme.StatusOnline
 import com.p2p.meshify.core.util.FileUtils
 import com.p2p.meshify.core.util.Logger
 import java.io.File
+import com.p2p.meshify.core.common.R as CommonR
 
 /**
  * A peer's avatar silhouette is picked deterministically from their name: it
@@ -48,19 +49,19 @@ import java.io.File
  * config changes (no flicker, no persisted state).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-private val AvatarSilhouettes = listOf(
-    DxExpressiveShapes.Cookie9Sided,
-    DxExpressiveShapes.Sunny,
-    DxExpressiveShapes.Clover4Leaf,
-    DxExpressiveShapes.SoftBurst,
-    DxExpressiveShapes.Flower,
-    DxExpressiveShapes.Gem
-)
+private val AvatarSilhouettes =
+    listOf(
+        DxExpressiveShapes.Cookie9Sided,
+        DxExpressiveShapes.Sunny,
+        DxExpressiveShapes.Clover4Leaf,
+        DxExpressiveShapes.SoftBurst,
+        DxExpressiveShapes.Flower,
+        DxExpressiveShapes.Gem,
+    )
 
 /** Stable silhouette index for a peer; exposed for determinism tests. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-fun presenceSilhouetteIndex(peerName: String): Int =
-    (peerName.hashCode() and Int.MAX_VALUE) % AvatarSilhouettes.size
+fun presenceSilhouetteIndex(peerName: String): Int = (peerName.hashCode() and Int.MAX_VALUE) % AvatarSilhouettes.size
 
 /**
  * Read once per screen, not once per row. A failed settings query fails safe:
@@ -74,7 +75,7 @@ fun rememberReducedMotion(): Boolean {
             Settings.Global.getFloat(
                 context.contentResolver,
                 Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
+                1f,
             ) == 0f
         } catch (e: Exception) {
             Logger.e("PresenceAvatar -> reduced-motion query failed; assuming reduced motion", e)
@@ -92,6 +93,17 @@ fun rememberReducedMotion(): Boolean {
  *   enclosing row already shows "Online"/"Offline" as text, otherwise TalkBack
  *   would announce the status twice.
  */
+
+/**
+ * Content-addressed avatar lookup. Deliberately not remembered: the hash can be
+ * learned before its file is written, so the same hash must resolve again after
+ * the download lands.
+ */
+internal fun resolvePeerAvatarFile(
+    context: Context,
+    hash: String?,
+): File? = hash?.let { FileUtils.getFilePath(context, it, "avatars")?.let(::File) }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MeshifyPresenceAvatar(
@@ -100,47 +112,57 @@ fun MeshifyPresenceAvatar(
     isOnline: Boolean,
     reducedMotion: Boolean,
     size: Dp = AppConfig.AVATAR_DEFAULT_SIZE_DP.dp,
-    presenceDescription: String? = stringResource(
-        if (isOnline) CommonR.string.chat_status_online else CommonR.string.chat_status_offline
-    ),
-    modifier: Modifier = Modifier
+    presenceDescription: String? =
+        stringResource(
+            if (isOnline) CommonR.string.chat_status_online else CommonR.string.chat_status_offline,
+        ),
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val shape = remember(peerName) {
-        DxPolygonShape(AvatarSilhouettes[presenceSilhouetteIndex(peerName)])
-    }
-    val avatarFile = remember(avatarHash, context) {
-        avatarHash?.let { hash ->
-            FileUtils.getFilePath(context, hash, "avatars")?.let(::File)
+    val shape =
+        remember(peerName) {
+            DxPolygonShape(AvatarSilhouettes[presenceSilhouetteIndex(peerName)])
         }
-    }
-    val imageModel = remember(avatarFile, context) {
-        avatarFile?.let { ImageRequest.Builder(context).data(it).crossfade(true).build() }
-    }
+    val avatarFile = resolvePeerAvatarFile(context, avatarHash)
+    val imageModel =
+        remember(avatarFile, context) {
+            avatarFile?.let {
+                ImageRequest
+                    .Builder(context)
+                    .data(it)
+                    .crossfade(true)
+                    .build()
+            }
+        }
 
     Box(
-        modifier = modifier
-            .size(size)
-            .then(
-                if (presenceDescription != null) {
-                    Modifier.semantics { contentDescription = presenceDescription!! }
-                } else Modifier
-            ),
-        contentAlignment = Alignment.Center
+        modifier =
+            modifier
+                .size(size)
+                .then(
+                    if (presenceDescription != null) {
+                        Modifier.semantics { contentDescription = presenceDescription }
+                    } else {
+                        Modifier
+                    },
+                ),
+        contentAlignment = Alignment.Center,
     ) {
         if (isOnline && !reducedMotion) {
             val rotation by rememberInfiniteTransition(label = "online-avatar-rotation")
                 .animateFloat(
                     initialValue = 0f,
                     targetValue = AppConfig.AVATAR_FULL_TURN_DEGREES,
-                    animationSpec = infiniteRepeatable<Float>(
-                        animation = tween<Float>(
-                            durationMillis = AppConfig.AVATAR_ONLINE_ROTATION_DURATION_MS,
-                            easing = LinearEasing
+                    animationSpec =
+                        infiniteRepeatable<Float>(
+                            animation =
+                                tween<Float>(
+                                    durationMillis = AppConfig.AVATAR_ONLINE_ROTATION_DURATION_MS,
+                                    easing = LinearEasing,
+                                ),
+                            repeatMode = RepeatMode.Restart,
                         ),
-                        repeatMode = RepeatMode.Restart
-                    ),
-                    label = "online-avatar-rotation"
+                    label = "online-avatar-rotation",
                 )
             Silhouette(shape, size, imageModel, peerName) { rotation }
         } else {
@@ -153,8 +175,8 @@ fun MeshifyPresenceAvatar(
                         .background(StatusOnline)
                         .border(
                             AppConfig.AVATAR_STATUS_DOT_BORDER_DP.dp,
-                            MaterialTheme.colorScheme.surface
-                        )
+                            MaterialTheme.colorScheme.surface,
+                        ),
                 )
             }
         }
@@ -168,36 +190,38 @@ private fun Silhouette(
     size: Dp,
     imageModel: ImageRequest?,
     peerName: String,
-    rotation: () -> Float
+    rotation: () -> Float,
 ) {
     Box(
-        modifier = Modifier
-            .size(size * AppConfig.AVATAR_SHAPE_SCALE)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .graphicsLayer { rotationZ = rotation() },
-        contentAlignment = Alignment.Center
+        modifier =
+            Modifier
+                .size(size * AppConfig.AVATAR_SHAPE_SCALE)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .graphicsLayer { rotationZ = rotation() },
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier.graphicsLayer { rotationZ = -rotation() },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
             if (imageModel != null) {
                 AsyncImage(
                     model = imageModel,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
                 )
             } else {
                 Text(
-                    text = peerName
-                        .filter { it.isLetterOrDigit() }
-                        .take(AppConfig.AVATAR_INITIALS_MAX_LENGTH)
-                        .uppercase()
-                        .ifEmpty { "?" },
+                    text =
+                        peerName
+                            .filter { it.isLetterOrDigit() }
+                            .take(AppConfig.AVATAR_INITIALS_MAX_LENGTH)
+                            .uppercase()
+                            .ifEmpty { "?" },
                     style = MaterialTheme.typography.titleMediumEmphasized,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
         }

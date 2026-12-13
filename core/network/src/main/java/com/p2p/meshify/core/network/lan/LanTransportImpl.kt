@@ -208,9 +208,13 @@ class LanTransportImpl(
                     try {
                         when (payload.type) {
                             Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data))
+
                             Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, payload)
+
                             Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(senderId, String(payload.data))
-                            Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(senderId, payload)
+
+                            // Avatar bytes are saved by the repository (shared with BLE),
+                            // which also publishes the revision that refreshes the UI.
                             else -> _events.emit(TransportEvent.PayloadReceived(senderId, payload))
                         }
                     } catch (e: Exception) {
@@ -416,17 +420,6 @@ class LanTransportImpl(
                 Logger.w("LanTransport -> Avatar file not found for hash: $requestedHash")
             }
         }
-    }
-
-    private suspend fun handleAvatarResponse(
-        senderId: String,
-        payload: Payload,
-    ) {
-        val bytes = payload.data
-        val hash = FileUtils.calculateHash(bytes)
-        Logger.i("LanTransport -> Received avatar from $senderId (hash: $hash)")
-        FileUtils.saveBytesToInternalStorage(context, hash, bytes, "avatars")
-        // No need to update local settings, the UI will find it by hash when needed
     }
 
     /**

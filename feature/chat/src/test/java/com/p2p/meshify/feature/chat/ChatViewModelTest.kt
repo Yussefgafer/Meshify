@@ -8,7 +8,6 @@ import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.domain.model.DeleteType
-import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.security.model.SecurityEvent
 import com.p2p.meshify.testing.MainDispatcherRule
@@ -24,23 +23,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
+import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 
 /**
  * Unit tests for [ChatViewModel].
@@ -89,7 +89,6 @@ import java.io.IOException
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
-
     @get:Rule
     val mainRule = MainDispatcherRule(kotlinx.coroutines.test.StandardTestDispatcher())
 
@@ -117,6 +116,7 @@ class ChatViewModelTest {
     // Mutable streams so individual tests can drive edge cases.
     private val latestMessagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
     private val onlinePeersFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val avatarHashesFlow = MutableStateFlow<Map<String, com.p2p.meshify.domain.repository.PeerAvatarHash>>(emptyMap())
     private val securityEventsFlow = MutableSharedFlow<SecurityEvent>(extraBufferCapacity = 8)
 
     @Before
@@ -136,6 +136,7 @@ class ChatViewModelTest {
         every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
         every { repository.searchMessagesInChat(any(), any()) } returns emptyFlow()
         every { repository.onlinePeers } returns onlinePeersFlow
+        every { repository.peerAvatarHashes } returns avatarHashesFlow
         every { repository.securityEvents } returns securityEventsFlow
         // Suspend query methods (getMessagesBefore / getMessagesByIds / getAttachmentsForGroups / markChatAsRead).
         coEvery { repository.getMessagesBefore(any(), any(), any()) } returns emptyList()
@@ -156,7 +157,7 @@ class ChatViewModelTest {
 
     private fun newVm(
         peerId: String = "peer-1",
-        peerName: String = "Alice"
+        peerName: String = "Alice",
     ): ChatViewModel {
         val handle = SavedStateHandle(mapOf("peerId" to peerId, "peerName" to peerName))
         return ChatViewModel(context, handle, repository).also { currentVm = it }
@@ -170,7 +171,7 @@ class ChatViewModelTest {
         timestamp: Long = 1_700_000_000L,
         type: DomainMessageType = DomainMessageType.TEXT,
         groupId: String? = null,
-        replyToId: String? = null
+        replyToId: String? = null,
     ) = MessageEntity(
         id = id,
         chatId = "chat-$peerId",
@@ -181,7 +182,7 @@ class ChatViewModelTest {
         isFromMe = isFromMe,
         status = status,
         replyToId = replyToId,
-        groupId = groupId
+        groupId = groupId,
     )
 
     private val peerId get() = "peer-1"
@@ -196,348 +197,385 @@ class ChatViewModelTest {
      * suite) defers the coroutine and cannot catch this — hence Unconfined here.
      */
     @Test
-    fun `init - eager Main dispatcher sees initialized olderPages flow`() = runTest {
-        val eagerMain = UnconfinedTestDispatcher(testScheduler)
-        Dispatchers.setMain(eagerMain)
-        try {
-            latestMessagesFlow.value = listOf(
-                messageEntity(id = "m-2", timestamp = 2L),
-                messageEntity(id = "m-1", timestamp = 1L)
-            )
+    fun `init - eager Main dispatcher sees initialized olderPages flow`() =
+        runTest {
+            val eagerMain = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(eagerMain)
+            try {
+                latestMessagesFlow.value =
+                    listOf(
+                        messageEntity(id = "m-2", timestamp = 2L),
+                        messageEntity(id = "m-1", timestamp = 1L),
+                    )
 
-            val vm = newVm() // construction itself must not throw
+                val vm = newVm() // construction itself must not throw
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf("m-1", "m-2"),
+                    vm.uiState.value.messages
+                        .map { it.id },
+                )
+                assertNull(vm.uiState.value.sendError)
+            } finally {
+                Dispatchers.setMain(mainRule.dispatcher)
+            }
+        }
+
+    @Test
+    fun `observation failure exposes retryable error and explicit retry recovers`() =
+        runTest {
+            every { repository.observeLatestMessages(any(), any()) } returns
+                flow<List<MessageEntity>> { throw IOException("db locked") }
+
+            val vm = newVm()
+            runCurrent() // process the failure, but not the backoff delay
+
+            assertNotNull(vm.uiState.value.messagesError)
+            assertNull(vm.uiState.value.sendError) // observation error is not a send error
+
+            latestMessagesFlow.value =
+                listOf(
+                    messageEntity(id = "m-1", timestamp = 1L),
+                    messageEntity(id = "m-2", timestamp = 2L),
+                )
+            every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
+
+            vm.retryMessageObservation()
             advanceUntilIdle()
 
-            assertEquals(listOf("m-1", "m-2"), vm.uiState.value.messages.map { it.id })
-            assertNull(vm.uiState.value.sendError)
-        } finally {
-            Dispatchers.setMain(mainRule.dispatcher)
+            assertNull(vm.uiState.value.messagesError)
+            assertEquals(
+                listOf("m-1", "m-2"),
+                vm.uiState.value.messages
+                    .map { it.id },
+            )
         }
-    }
 
     @Test
-    fun `observation failure exposes retryable error and explicit retry recovers`() = runTest {
-        every { repository.observeLatestMessages(any(), any()) } returns
-            flow<List<MessageEntity>> { throw IOException("db locked") }
+    fun `observation failure self-heals by resubscribing after backoff`() =
+        runTest {
+            every { repository.observeLatestMessages(any(), any()) } returnsMany
+                listOf(
+                    flow<List<MessageEntity>> { throw IOException("db locked") },
+                    latestMessagesFlow,
+                )
+            latestMessagesFlow.value = listOf(messageEntity(id = "m-1"))
 
-        val vm = newVm()
-        runCurrent() // process the failure, but not the backoff delay
+            val vm = newVm()
+            advanceUntilIdle() // advances the virtual backoff delay too
 
-        assertNotNull(vm.uiState.value.messagesError)
-        assertNull(vm.uiState.value.sendError) // observation error is not a send error
-
-        latestMessagesFlow.value = listOf(
-            messageEntity(id = "m-1", timestamp = 1L),
-            messageEntity(id = "m-2", timestamp = 2L)
-        )
-        every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
-
-        vm.retryMessageObservation()
-        advanceUntilIdle()
-
-        assertNull(vm.uiState.value.messagesError)
-        assertEquals(listOf("m-1", "m-2"), vm.uiState.value.messages.map { it.id })
-    }
-
-    @Test
-    fun `observation failure self-heals by resubscribing after backoff`() = runTest {
-        every { repository.observeLatestMessages(any(), any()) } returnsMany listOf(
-            flow<List<MessageEntity>> { throw IOException("db locked") },
-            latestMessagesFlow
-        )
-        latestMessagesFlow.value = listOf(messageEntity(id = "m-1"))
-
-        val vm = newVm()
-        advanceUntilIdle() // advances the virtual backoff delay too
-
-        assertNull(vm.uiState.value.messagesError)
-        assertEquals(listOf("m-1"), vm.uiState.value.messages.map { it.id })
-    }
+            assertNull(vm.uiState.value.messagesError)
+            assertEquals(
+                listOf("m-1"),
+                vm.uiState.value.messages
+                    .map { it.id },
+            )
+        }
 
     // ===== sendMessage =====
 
     @Test
-    fun `sendMessage — blank input and no attachments is a no-op`() = runTest {
-        val vm = newVm()
-        // Drain init emissions.
-        advanceUntilIdle()
+    fun `sendMessage — blank input and no attachments is a no-op`() =
+        runTest {
+            val vm = newVm()
+            // Drain init emissions.
+            advanceUntilIdle()
 
-        vm.sendMessage()
+            vm.sendMessage()
 
-        coVerify(exactly = 0) { repository.sendMessage(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { repository.sendGroupedMessage(any(), any(), any(), any(), any()) }
-        // isSending must remain false — no transition was kicked off.
-        assertFalse(vm.uiState.value.isSending)
-    }
-
-    @Test
-    fun `sendMessage — text only happy path clears input`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-
-        vm.onInputChanged("hello world")
-        vm.sendMessage()
-        advanceUntilIdle()
-
-        coVerify(exactly = 1) { repository.sendMessage("peer-1", "Alice", "hello world", null) }
-        // Input cleared on success.
-        assertEquals("", vm.uiState.value.inputText)
-        // No error / no failed message id.
-        assertNull(vm.uiState.value.sendError)
-        assertNull(vm.uiState.value.failedMessageId)
-    }
-
-    @Test
-    fun `sendMessage — concurrent tap is swallowed by isSending guard`() = runTest {
-        // First call: don't advance (so isSending stays true). Second call must be no-op.
-        val vm = newVm()
-        advanceUntilIdle()
-        vm.onInputChanged("hi")
-
-        vm.sendMessage()
-        // Intentionally do NOT advance — the coroutine inside viewModelScope.launch is
-        // scheduled but not yet resumed with UnconfinedTestDispatcher when sendMessage
-        // returned synchronously. Actually with Unconfined it runs eagerly, so we use
-        // a slow sendMessage to assert the second call is dropped.
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } coAnswers {
-            // Block until the test thread reaches the second sendMessage invocation.
-            kotlinx.coroutines.yield()
-            Result.success(Unit)
+            coVerify(exactly = 0) { repository.sendMessage(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { repository.sendGroupedMessage(any(), any(), any(), any(), any()) }
+            // isSending must remain false — no transition was kicked off.
+            assertFalse(vm.uiState.value.isSending)
         }
-        // Reset and replay with the slow stub.
-        vm.onInputChanged("hi-2")
-        vm.sendMessage()
-        // While the first send is in flight, isSending == true. A second sendMessage call
-        // must be dropped (coVerify still exactly 1).
-        vm.sendMessage()
-        advanceUntilIdle()
-
-        coVerify(exactly = 1) { repository.sendMessage(any(), any(), any(), any()) }
-    }
 
     @Test
-    fun `sendMessage — text failure populates sendError and failedMessageId`() = runTest {
-        val failed = messageEntity(id = "msg-failed", isFromMe = true, status = MessageStatus.FAILED)
-        latestMessagesFlow.value = listOf(failed)
-        coEvery {
-            repository.sendMessage(any(), any(), any(), any())
-        } returns Result.failure(RuntimeException("boom"))
+    fun `sendMessage — text only happy path clears input`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        val vm = newVm()
-        advanceUntilIdle()
+            vm.onInputChanged("hello world")
+            vm.sendMessage()
+            advanceUntilIdle()
 
-        vm.onInputChanged("will-fail")
-        vm.sendMessage()
-        advanceUntilIdle()
+            coVerify(exactly = 1) { repository.sendMessage("peer-1", "Alice", "hello world", null) }
+            // Input cleared on success.
+            assertEquals("", vm.uiState.value.inputText)
+            // No error / no failed message id.
+            assertNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+        }
 
-        coVerify(exactly = 1) { repository.sendMessage("peer-1", "Alice", "will-fail", null) }
-        // Input is restored on failure (so user can retry)…
-        assertEquals("will-fail", vm.uiState.value.inputText)
-        // …and the error + failed id surface.
-        assertNotNull(vm.uiState.value.sendError)
-        assertEquals("msg-failed", vm.uiState.value.failedMessageId)
-        // isSending reset in finally.
-        assertFalse(vm.uiState.value.isSending)
-    }
+    @Test
+    fun `sendMessage — concurrent tap is swallowed by isSending guard`() =
+        runTest {
+            // First call: don't advance (so isSending stays true). Second call must be no-op.
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.onInputChanged("hi")
+
+            vm.sendMessage()
+            // Intentionally do NOT advance — the coroutine inside viewModelScope.launch is
+            // scheduled but not yet resumed with UnconfinedTestDispatcher when sendMessage
+            // returned synchronously. Actually with Unconfined it runs eagerly, so we use
+            // a slow sendMessage to assert the second call is dropped.
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } coAnswers {
+                // Block until the test thread reaches the second sendMessage invocation.
+                kotlinx.coroutines.yield()
+                Result.success(Unit)
+            }
+            // Reset and replay with the slow stub.
+            vm.onInputChanged("hi-2")
+            vm.sendMessage()
+            // While the first send is in flight, isSending == true. A second sendMessage call
+            // must be dropped (coVerify still exactly 1).
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.sendMessage(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `sendMessage — text failure populates sendError and failedMessageId`() =
+        runTest {
+            val failed = messageEntity(id = "msg-failed", isFromMe = true, status = MessageStatus.FAILED)
+            latestMessagesFlow.value = listOf(failed)
+            coEvery {
+                repository.sendMessage(any(), any(), any(), any())
+            } returns Result.failure(RuntimeException("boom"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onInputChanged("will-fail")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.sendMessage("peer-1", "Alice", "will-fail", null) }
+            // Input is restored on failure (so user can retry)…
+            assertEquals("will-fail", vm.uiState.value.inputText)
+            // …and the error + failed id surface.
+            assertNotNull(vm.uiState.value.sendError)
+            assertEquals("msg-failed", vm.uiState.value.failedMessageId)
+            // isSending reset in finally.
+            assertFalse(vm.uiState.value.isSending)
+        }
 
     // ===== retryFailedMessage =====
 
     @Test
-    fun `retryFailedMessage — success clears failedMessageId`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `retryFailedMessage — success clears failedMessageId`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        // Seed an error state by simulating a failure.
-        latestMessagesFlow.value = listOf(
-            messageEntity(id = "msg-x", isFromMe = true, status = MessageStatus.FAILED)
-        )
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.failure(RuntimeException("boom"))
-        vm.onInputChanged("retry-me")
-        vm.sendMessage()
-        advanceUntilIdle()
-        assertEquals("msg-x", vm.uiState.value.failedMessageId)
+            // Seed an error state by simulating a failure.
+            latestMessagesFlow.value =
+                listOf(
+                    messageEntity(id = "msg-x", isFromMe = true, status = MessageStatus.FAILED),
+                )
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.failure(RuntimeException("boom"))
+            vm.onInputChanged("retry-me")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertEquals("msg-x", vm.uiState.value.failedMessageId)
 
-        // Now let retry succeed.
-        coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
+            // Now let retry succeed.
+            coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
 
-        vm.retryFailedMessage("msg-x")
-        advanceUntilIdle()
+            vm.retryFailedMessage("msg-x")
+            advanceUntilIdle()
 
-        coVerify(exactly = 1) { repository.retryFailedMessage("msg-x", "Alice") }
-        assertNull(vm.uiState.value.failedMessageId)
-        assertNull(vm.uiState.value.sendError)
-    }
+            coVerify(exactly = 1) { repository.retryFailedMessage("msg-x", "Alice") }
+            assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.sendError)
+        }
 
     @Test
-    fun `retryFailedMessage — failure keeps failedMessageId and surfaces error`() = runTest {
-        coEvery { repository.retryFailedMessage(any(), any()) } returns
-            Result.failure(RuntimeException("still down"))
+    fun `retryFailedMessage — failure keeps failedMessageId and surfaces error`() =
+        runTest {
+            coEvery { repository.retryFailedMessage(any(), any()) } returns
+                Result.failure(RuntimeException("still down"))
 
-        val vm = newVm()
-        advanceUntilIdle()
+            val vm = newVm()
+            advanceUntilIdle()
 
-        vm.retryFailedMessage("msg-y")
-        advanceUntilIdle()
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
 
-        coVerify(exactly = 1) { repository.retryFailedMessage("msg-y", "Alice") }
-        assertEquals("msg-y", vm.uiState.value.failedMessageId)
-        assertNotNull(vm.uiState.value.sendError)
-    }
+            coVerify(exactly = 1) { repository.retryFailedMessage("msg-y", "Alice") }
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
+            assertNotNull(vm.uiState.value.sendError)
+        }
 
     // ===== deleteMessage / deleteSelectedMessages =====
 
     @Test
-    fun `deleteMessage — calls repository and prunes transportUsed`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `deleteMessage — calls repository and prunes transportUsed`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        // Pre-seed transportUsed with the message id to verify pruning.
-        vm.onInputChanged("anything")
-        vm.sendMessage()
-        advanceUntilIdle()
-        // transportUsed isn't populated here because observeLatestMessages emits [] in the
-        // default setUp — so we directly drive deleteMessage instead and just verify the call.
-        vm.deleteMessage("msg-z", DeleteType.DELETE_FOR_ME)
-        advanceUntilIdle()
+            // Pre-seed transportUsed with the message id to verify pruning.
+            vm.onInputChanged("anything")
+            vm.sendMessage()
+            advanceUntilIdle()
+            // transportUsed isn't populated here because observeLatestMessages emits [] in the
+            // default setUp — so we directly drive deleteMessage instead and just verify the call.
+            vm.deleteMessage("msg-z", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
 
-        coVerify(exactly = 1) { repository.deleteMessage("msg-z", DeleteType.DELETE_FOR_ME) }
-        // After delete, transportUsed must not contain msg-z (was absent, still absent).
-        assertFalse(vm.uiState.value.transportUsed.containsKey("msg-z"))
-    }
-
-    @Test
-    fun `deleteSelectedMessages — success over selection with no failures`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-
-        vm.toggleMessageSelection("a")
-        vm.toggleMessageSelection("b")
-        advanceUntilIdle()
-        assertEquals(setOf("a", "b"), vm.selectedMessages.value)
-
-        vm.deleteSelectedMessages(DeleteType.DELETE_FOR_EVERYONE)
-        advanceUntilIdle()
-
-        coVerify(exactly = 1) { repository.deleteMessage("a", DeleteType.DELETE_FOR_EVERYONE) }
-        coVerify(exactly = 1) { repository.deleteMessage("b", DeleteType.DELETE_FOR_EVERYONE) }
-    }
+            coVerify(exactly = 1) { repository.deleteMessage("msg-z", DeleteType.DELETE_FOR_ME) }
+            // After delete, transportUsed must not contain msg-z (was absent, still absent).
+            assertFalse(
+                vm.uiState.value.transportUsed
+                    .containsKey("msg-z"),
+            )
+        }
 
     @Test
-    fun `deleteSelectedMessages — counts failures and surfaces error`() = runTest {
-        coEvery { repository.deleteMessage("a", any()) } returns Result.success(Unit)
-        coEvery { repository.deleteMessage("b", any()) } returns Result.failure(RuntimeException("nope"))
+    fun `deleteSelectedMessages — success over selection with no failures`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        val vm = newVm()
-        advanceUntilIdle()
+            vm.toggleMessageSelection("a")
+            vm.toggleMessageSelection("b")
+            advanceUntilIdle()
+            assertEquals(setOf("a", "b"), vm.selectedMessages.value)
 
-        vm.toggleMessageSelection("a")
-        vm.toggleMessageSelection("b")
-        advanceUntilIdle()
+            vm.deleteSelectedMessages(DeleteType.DELETE_FOR_EVERYONE)
+            advanceUntilIdle()
 
-        vm.deleteSelectedMessages(DeleteType.DELETE_FOR_EVERYONE)
-        advanceUntilIdle()
+            coVerify(exactly = 1) { repository.deleteMessage("a", DeleteType.DELETE_FOR_EVERYONE) }
+            coVerify(exactly = 1) { repository.deleteMessage("b", DeleteType.DELETE_FOR_EVERYONE) }
+        }
 
-        coVerify(exactly = 1) { repository.deleteMessage("a", DeleteType.DELETE_FOR_EVERYONE) }
-        coVerify(exactly = 1) { repository.deleteMessage("b", DeleteType.DELETE_FOR_EVERYONE) }
-        assertNotNull(vm.uiState.value.sendError)
-    }
+    @Test
+    fun `deleteSelectedMessages — counts failures and surfaces error`() =
+        runTest {
+            coEvery { repository.deleteMessage("a", any()) } returns Result.success(Unit)
+            coEvery { repository.deleteMessage("b", any()) } returns Result.failure(RuntimeException("nope"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.toggleMessageSelection("a")
+            vm.toggleMessageSelection("b")
+            advanceUntilIdle()
+
+            vm.deleteSelectedMessages(DeleteType.DELETE_FOR_EVERYONE)
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.deleteMessage("a", DeleteType.DELETE_FOR_EVERYONE) }
+            coVerify(exactly = 1) { repository.deleteMessage("b", DeleteType.DELETE_FOR_EVERYONE) }
+            assertNotNull(vm.uiState.value.sendError)
+        }
 
     // ===== selection =====
 
     @Test
-    fun `toggleMessageSelection — adds and removes from selected set`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `toggleMessageSelection — adds and removes from selected set`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        assertFalse(vm.isInSelectionMode)
-        assertTrue(vm.selectedMessages.value.isEmpty())
+            assertFalse(vm.isInSelectionMode)
+            assertTrue(vm.selectedMessages.value.isEmpty())
 
-        vm.toggleMessageSelection("a")
-        advanceUntilIdle()
-        assertTrue(vm.isInSelectionMode)
-        assertEquals(setOf("a"), vm.selectedMessages.value)
+            vm.toggleMessageSelection("a")
+            advanceUntilIdle()
+            assertTrue(vm.isInSelectionMode)
+            assertEquals(setOf("a"), vm.selectedMessages.value)
 
-        vm.toggleMessageSelection("b")
-        advanceUntilIdle()
-        assertEquals(setOf("a", "b"), vm.selectedMessages.value)
+            vm.toggleMessageSelection("b")
+            advanceUntilIdle()
+            assertEquals(setOf("a", "b"), vm.selectedMessages.value)
 
-        // Toggling the same id removes it.
-        vm.toggleMessageSelection("a")
-        advanceUntilIdle()
-        assertEquals(setOf("b"), vm.selectedMessages.value)
-    }
+            // Toggling the same id removes it.
+            vm.toggleMessageSelection("a")
+            advanceUntilIdle()
+            assertEquals(setOf("b"), vm.selectedMessages.value)
+        }
 
     @Test
-    fun `clearSelection — empties the selection`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-        vm.toggleMessageSelection("a")
-        vm.toggleMessageSelection("b")
-        advanceUntilIdle()
+    fun `clearSelection — empties the selection`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.toggleMessageSelection("a")
+            vm.toggleMessageSelection("b")
+            advanceUntilIdle()
 
-        vm.clearSelection()
+            vm.clearSelection()
 
-        assertTrue(vm.selectedMessages.value.isEmpty())
-        assertFalse(vm.isInSelectionMode)
-    }
+            assertTrue(vm.selectedMessages.value.isEmpty())
+            assertFalse(vm.isInSelectionMode)
+        }
 
     // ===== loadOlderMessages =====
 
     @Test
-    fun `loadOlderMessages — queries with the oldest window timestamp`() = runTest {
-        val oldest = messageEntity(id = "old-1", timestamp = 100L)
-        val newer = messageEntity(id = "new-1", timestamp = 200L)
-        latestMessagesFlow.value = listOf(newer, oldest)
-        coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns listOf(
-            messageEntity(id = "old-2", timestamp = 50L),
-            messageEntity(id = "old-3", timestamp = 25L)
-        )
+    fun `loadOlderMessages — queries with the oldest window timestamp`() =
+        runTest {
+            val oldest = messageEntity(id = "old-1", timestamp = 100L)
+            val newer = messageEntity(id = "new-1", timestamp = 200L)
+            latestMessagesFlow.value = listOf(newer, oldest)
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns
+                listOf(
+                    messageEntity(id = "old-2", timestamp = 50L),
+                    messageEntity(id = "old-3", timestamp = 25L),
+                )
 
-        val vm = newVm()
-        advanceUntilIdle()
+            val vm = newVm()
+            advanceUntilIdle()
 
-        vm.loadOlderMessages()
-        // The launch hops through Dispatchers.IO; advanceUntilIdle drains both
-        // sides once the IO completion has been observed.
-        advanceUntilIdle()
+            vm.loadOlderMessages()
+            // The launch hops through Dispatchers.IO; advanceUntilIdle drains both
+            // sides once the IO completion has been observed.
+            advanceUntilIdle()
 
-        coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
-        assertFalse(vm.uiState.value.hasNoMoreHistory)
-    }
-
-    @Test
-    fun `loadOlderMessages — empty page triggers a DAO query for history`() = runTest {
-        val oldest = messageEntity(id = "old-1", timestamp = 100L)
-        latestMessagesFlow.value = listOf(oldest)
-        coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns emptyList()
-
-        val vm = newVm()
-        advanceUntilIdle()
-
-        vm.loadOlderMessages()
-        advanceUntilIdle()
-
-        // The DAO is hit with the window's oldest timestamp; the resulting
-        // `_uiState.hasNoMoreHistory = true` flip is exercised through the
-        // IO→Main dispatcher hop and is not asserted here to avoid
-        // racing the real IO thread.
-        coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
-    }
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
+            assertFalse(vm.uiState.value.hasNoMoreHistory)
+        }
 
     @Test
-    fun `loadOlderMessages — does nothing when window is empty`() = runTest {
-        latestMessagesFlow.value = emptyList()
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `loadOlderMessages — empty page triggers a DAO query for history`() =
+        runTest {
+            val oldest = messageEntity(id = "old-1", timestamp = 100L)
+            latestMessagesFlow.value = listOf(oldest)
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns emptyList()
 
-        vm.loadOlderMessages()
-        advanceUntilIdle()
+            val vm = newVm()
+            advanceUntilIdle()
 
-        // No query, no prepend.
-        coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
-        assertEquals(emptyList<MessageEntity>(), vm.uiState.value.messages)
-        assertFalse(vm.uiState.value.hasNoMoreHistory)
-    }
+            vm.loadOlderMessages()
+            advanceUntilIdle()
+
+            // The DAO is hit with the window's oldest timestamp; the resulting
+            // `_uiState.hasNoMoreHistory = true` flip is exercised through the
+            // IO→Main dispatcher hop and is not asserted here to avoid
+            // racing the real IO thread.
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
+        }
+
+    @Test
+    fun `loadOlderMessages — does nothing when window is empty`() =
+        runTest {
+            latestMessagesFlow.value = emptyList()
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.loadOlderMessages()
+            advanceUntilIdle()
+
+            // No query, no prepend.
+            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
+            assertEquals(emptyList<MessageEntity>(), vm.uiState.value.messages)
+            assertFalse(vm.uiState.value.hasNoMoreHistory)
+        }
 
     // ===== search =====
     //
@@ -549,35 +587,37 @@ class ChatViewModelTest {
     //     another search (cancelled job).
 
     @Test
-    fun `startSearch + updateSearchQuery — triggers search after debounce`() = runTest {
-        val vm = newVm()
-        // Drain init (init doesn't start search, but flush any pending window combine).
-        advanceUntilIdle()
+    fun `startSearch + updateSearchQuery — triggers search after debounce`() =
+        runTest {
+            val vm = newVm()
+            // Drain init (init doesn't start search, but flush any pending window combine).
+            advanceUntilIdle()
 
-        vm.startSearch()
-        vm.updateSearchQuery("needle")
-        // Past the 300ms debounce window.
-        advanceTimeBy(400L)
-        runCurrent()
+            vm.startSearch()
+            vm.updateSearchQuery("needle")
+            // Past the 300ms debounce window.
+            advanceTimeBy(400L)
+            runCurrent()
 
-        coVerify(exactly = 1) { repository.searchMessagesInChat("peer-1", "needle") }
-    }
+            coVerify(exactly = 1) { repository.searchMessagesInChat("peer-1", "needle") }
+        }
 
     @Test
-    fun `stopSearch — cancels pending debounce so a follow-up query is ignored`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `stopSearch — cancels pending debounce so a follow-up query is ignored`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        vm.startSearch()
-        vm.updateSearchQuery("anything")
-        // Cancel BEFORE the debounce fires.
-        vm.stopSearch()
-        advanceTimeBy(400L)
-        runCurrent()
+            vm.startSearch()
+            vm.updateSearchQuery("anything")
+            // Cancel BEFORE the debounce fires.
+            vm.stopSearch()
+            advanceTimeBy(400L)
+            runCurrent()
 
-        // Cancelled job → repository.searchMessagesInChat was never invoked.
-        coVerify(exactly = 0) { repository.searchMessagesInChat(any(), any()) }
-    }
+            // Cancelled job → repository.searchMessagesInChat was never invoked.
+            coVerify(exactly = 0) { repository.searchMessagesInChat(any(), any()) }
+        }
 
     // ===== transport type label =====
 
@@ -597,135 +637,212 @@ class ChatViewModelTest {
         // LAN and the others must differ — otherwise the badge system is a no-op.
         assertFalse(
             vm.getTransportTypeLabel(TransportType.BLE) ==
-                vm.getTransportTypeLabel(TransportType.LAN)
+                vm.getTransportTypeLabel(TransportType.LAN),
         )
     }
 
     // ===== init edge case =====
 
     @Test
-    fun `init — blank peerId surfaces error`() = runTest {
-        val vm = newVm(peerId = "", peerName = "")
-        advanceUntilIdle()
+    fun `init — blank peerId surfaces error`() =
+        runTest {
+            val vm = newVm(peerId = "", peerName = "")
+            advanceUntilIdle()
 
-        assertFalse(vm.uiState.value.isLoading)
-        assertNotNull(vm.uiState.value.sendError)
-    }
-
-    @Test
-    fun `init — non-blank peerId reaches isLoading=false via window collector`() = runTest {
-        val msg = messageEntity(id = "init-1", timestamp = 500L)
-        latestMessagesFlow.value = listOf(msg)
-
-        val vm = newVm()
-        advanceUntilIdle()
-
-        assertFalse(vm.uiState.value.isLoading)
-        assertEquals(listOf("init-1"), vm.uiState.value.messages.map { it.id })
-    }
+            assertFalse(vm.uiState.value.isLoading)
+            assertNotNull(vm.uiState.value.sendError)
+        }
 
     @Test
-    fun `onlinePeers collector — flips isOnline when peer id is present`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.isOnline)
+    fun `init — non-blank peerId reaches isLoading=false via window collector`() =
+        runTest {
+            val msg = messageEntity(id = "init-1", timestamp = 500L)
+            latestMessagesFlow.value = listOf(msg)
 
-        onlinePeersFlow.value = setOf("peer-1")
-        advanceUntilIdle()
-        assertTrue(vm.uiState.value.isOnline)
+            val vm = newVm()
+            advanceUntilIdle()
 
-        onlinePeersFlow.value = emptySet()
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.isOnline)
-    }
+            assertFalse(vm.uiState.value.isLoading)
+            assertEquals(
+                listOf("init-1"),
+                vm.uiState.value.messages
+                    .map { it.id },
+            )
+        }
+
+    @Test
+    fun `onlinePeers collector — flips isOnline when peer id is present`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isOnline)
+
+            onlinePeersFlow.value = setOf("peer-1")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isOnline)
+
+            onlinePeersFlow.value = emptySet()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isOnline)
+        }
 
     // ===== unencrypted-send consent flow =====
 
     @Test
-    fun `sendMessage — unsupported peer opens the consent dialog instead of an error`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `sendMessage — unsupported peer opens the consent dialog instead of an error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-            Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
 
-        vm.onInputChanged("secret hello")
-        vm.sendMessage()
-        advanceUntilIdle()
+            vm.onInputChanged("secret hello")
+            vm.sendMessage()
+            advanceUntilIdle()
 
-        // No generic error — the dialog state is populated with the blocked text.
-        assertNull(vm.uiState.value.sendError)
-        assertNotNull(vm.uiState.value.pendingUnencryptedSend)
-        assertEquals("secret hello", vm.uiState.value.pendingUnencryptedSend!!.text)
-        // The input text is NOT cleared while waiting for consent.
-        assertEquals("secret hello", vm.uiState.value.inputText)
-        // Send state reset so the dialog's confirm path can proceed.
-        assertFalse(vm.uiState.value.isSending)
-    }
-
-    @Test
-    fun `confirmSendUnencrypted — confirmed consent replays plaintext and clears input`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-            Result.failure(PeerUnsupportedEncryptionException("peer-1"))
-        coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns Result.success(Unit)
-
-        vm.onInputChanged("secret hello")
-        vm.sendMessage()
-        advanceUntilIdle()
-        assertNotNull(vm.uiState.value.pendingUnencryptedSend)
-
-        vm.confirmSendUnencrypted()
-        advanceUntilIdle()
-
-        // Explicit opt-in replayed the same text, unencrypted, with the reply target.
-        coVerify(exactly = 1) { repository.sendMessageUnencrypted("peer-1", "Alice", "secret hello", null) }
-        // Dialog closed, input cleared.
-        assertNull(vm.uiState.value.pendingUnencryptedSend)
-        assertEquals("", vm.uiState.value.inputText)
-        assertNull(vm.uiState.value.sendError)
-    }
+            // No generic error — the dialog state is populated with the blocked text.
+            assertNull(vm.uiState.value.sendError)
+            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
+            assertEquals(
+                "secret hello",
+                vm.uiState.value.pendingUnencryptedSend!!
+                    .text,
+            )
+            // The input text is NOT cleared while waiting for consent.
+            assertEquals("secret hello", vm.uiState.value.inputText)
+            // Send state reset so the dialog's confirm path can proceed.
+            assertFalse(vm.uiState.value.isSending)
+        }
 
     @Test
-    fun `confirmSendUnencrypted — failure surfaces error but keeps no dialog`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `confirmSendUnencrypted — confirmed consent replays plaintext and clears input`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-            Result.failure(PeerUnsupportedEncryptionException("peer-1"))
-        coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns
-            Result.failure(RuntimeException("offline"))
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+            coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns Result.success(Unit)
 
-        vm.onInputChanged("hello again")
-        vm.sendMessage()
-        advanceUntilIdle()
-        vm.confirmSendUnencrypted()
-        advanceUntilIdle()
+            vm.onInputChanged("secret hello")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
 
-        assertNull(vm.uiState.value.pendingUnencryptedSend)
-        assertNotNull(vm.uiState.value.sendError)
-    }
+            vm.confirmSendUnencrypted()
+            advanceUntilIdle()
+
+            // Explicit opt-in replayed the same text, unencrypted, with the reply target.
+            coVerify(exactly = 1) { repository.sendMessageUnencrypted("peer-1", "Alice", "secret hello", null) }
+            // Dialog closed, input cleared.
+            assertNull(vm.uiState.value.pendingUnencryptedSend)
+            assertEquals("", vm.uiState.value.inputText)
+            assertNull(vm.uiState.value.sendError)
+        }
 
     @Test
-    fun `dismissUnencryptedPrompt — declines the send and keeps the draft`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
+    fun `confirmSendUnencrypted — failure surfaces error but keeps no dialog`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
 
-        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-            Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+            coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns
+                Result.failure(RuntimeException("offline"))
 
-        vm.onInputChanged("draft kept")
-        vm.sendMessage()
-        advanceUntilIdle()
-        assertNotNull(vm.uiState.value.pendingUnencryptedSend)
+            vm.onInputChanged("hello again")
+            vm.sendMessage()
+            advanceUntilIdle()
+            vm.confirmSendUnencrypted()
+            advanceUntilIdle()
 
-        vm.dismissUnencryptedPrompt()
+            assertNull(vm.uiState.value.pendingUnencryptedSend)
+            assertNotNull(vm.uiState.value.sendError)
+        }
 
-        assertNull(vm.uiState.value.pendingUnencryptedSend)
-        // The draft is preserved so the user can edit/retry later.
-        assertEquals("draft kept", vm.uiState.value.inputText)
-        coVerify(exactly = 0) { repository.sendMessageUnencrypted(any(), any(), any(), any()) }
-    }
+    @Test
+    fun `dismissUnencryptedPrompt — declines the send and keeps the draft`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+
+            vm.onInputChanged("draft kept")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
+
+            vm.dismissUnencryptedPrompt()
+
+            assertNull(vm.uiState.value.pendingUnencryptedSend)
+            // The draft is preserved so the user can edit/retry later.
+            assertEquals("draft kept", vm.uiState.value.inputText)
+            coVerify(exactly = 0) { repository.sendMessageUnencrypted(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `peerAvatarHashes collector — exposes only this peer's hash and survives online flips`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.avatarHash)
+
+            avatarHashesFlow.value =
+                mapOf(
+                    "peer-1" to
+                        com.p2p.meshify.domain.repository
+                            .PeerAvatarHash("hash-1", 1L),
+                    "other" to
+                        com.p2p.meshify.domain.repository
+                            .PeerAvatarHash("hash-2", 1L),
+                )
+            runCurrent()
+            assertEquals("hash-1", vm.uiState.value.avatarHash)
+
+            onlinePeersFlow.value = setOf("peer-1")
+            runCurrent()
+            assertEquals("hash-1", vm.uiState.value.avatarHash)
+
+            avatarHashesFlow.value =
+                mapOf(
+                    "other" to
+                        com.p2p.meshify.domain.repository
+                            .PeerAvatarHash("hash-2", 1L),
+                )
+            runCurrent()
+            assertNull(vm.uiState.value.avatarHash)
+        }
+
+    @Test
+    fun `peerAvatarHashes collector — same hash with a new revision updates UiState`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            avatarHashesFlow.value =
+                mapOf(
+                    "peer-1" to
+                        com.p2p.meshify.domain.repository
+                            .PeerAvatarHash("hash-1", 1L),
+                )
+            runCurrent()
+            assertEquals("hash-1", vm.uiState.value.avatarHash)
+            assertEquals(1L, vm.uiState.value.avatarRevision)
+
+            // Avatar file landed: same hash, bumped revision. This must change
+            // UiState so the avatar composable re-resolves the file.
+            avatarHashesFlow.value =
+                mapOf(
+                    "peer-1" to
+                        com.p2p.meshify.domain.repository
+                            .PeerAvatarHash("hash-1", 2L),
+                )
+            runCurrent()
+            assertEquals("hash-1", vm.uiState.value.avatarHash)
+            assertEquals(2L, vm.uiState.value.avatarRevision)
+        }
 }

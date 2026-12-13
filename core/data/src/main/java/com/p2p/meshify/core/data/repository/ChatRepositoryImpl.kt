@@ -3,6 +3,7 @@ package com.p2p.meshify.core.data.repository
 import android.content.Context
 import androidx.room.withTransaction
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.common.util.PeerNameParser
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
@@ -14,11 +15,14 @@ import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
+import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.network.base.TransportEvent
+import com.p2p.meshify.core.util.FileUtils
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.core.util.NotificationHelper
+import com.p2p.meshify.domain.model.AppConstants
 import com.p2p.meshify.domain.model.DeleteRequest
 import com.p2p.meshify.domain.model.DeleteType
-import com.p2p.meshify.domain.model.AppConstants
 import com.p2p.meshify.domain.model.Handshake
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
@@ -26,25 +30,30 @@ import com.p2p.meshify.domain.model.ReactionUpdate
 import com.p2p.meshify.domain.repository.IChatRepository
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
-import com.p2p.meshify.core.network.TransportManager
-import com.p2p.meshify.core.common.util.PeerNameParser
+import com.p2p.meshify.domain.repository.PeerAvatarHash
 import com.p2p.meshify.domain.security.model.MessageEnvelope
 import com.p2p.meshify.domain.security.model.SecurityEvent
-import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.Closeable
 import java.io.File
@@ -68,63 +77,110 @@ class ChatRepositoryImpl(
     private val notificationHelper: NotificationHelper,
     private val settingsRepository: ISettingsRepository,
     private val messageCipher: MessageCipher? = null,
-    private val transactionRunner: TransactionRunner = object : TransactionRunner {
-        override suspend fun <T> run(block: suspend () -> T): T = database.withTransaction(block)
-    }
-) : IChatRepository, Closeable {
-
+    private val transactionRunner: TransactionRunner =
+        object : TransactionRunner {
+            override suspend fun <T> run(block: suspend () -> T): T = database.withTransaction(block)
+        },
+) : IChatRepository,
+    Closeable {
     init {
         require(context.applicationContext != null) {
             "Context must be Application Context to prevent memory leaks"
         }
     }
 
-    private val messageRepository: MessageRepository = MessageRepository(
-        database = database,
-        messageDao = messageDao,
-        chatDao = chatDao,
-        pendingMessageDao = pendingMessageDao,
-        transportManager = transportManager,
-        fileManager = fileManager,
-        settingsRepository = settingsRepository
-    )
+    private val messageRepository: MessageRepository =
+        MessageRepository(
+            database = database,
+            messageDao = messageDao,
+            chatDao = chatDao,
+            pendingMessageDao = pendingMessageDao,
+            transportManager = transportManager,
+            fileManager = fileManager,
+            settingsRepository = settingsRepository,
+        )
 
-    private val chatManagementRepository: ChatManagementRepository = ChatManagementRepository(
-        context = context,
-        chatDao = chatDao,
-        messageDao = messageDao
-    )
+    private val chatManagementRepository: ChatManagementRepository =
+        ChatManagementRepository(
+            context = context,
+            chatDao = chatDao,
+            messageDao = messageDao,
+        )
 
-    private val pendingMessageRepository: PendingMessageRepository = PendingMessageRepository(
-        pendingMessageDao = pendingMessageDao,
-        messageDao = messageDao,
-        transportManager = transportManager,
-        fileManager = fileManager,
-        // Never replay a stored ciphertext on retry — the peer's key may have
-        // changed since the message was queued. Re-encrypt the plaintext
-        // envelope with the current key; null means the key is unavailable and
-        // the retry must fail (never silently downgrade to plaintext).
-        textReencryptor = { peerId, envelope ->
-            when (val result = messageCipher?.encryptFor(peerId, envelope)) {
-                is com.p2p.meshify.core.crypto.EncryptResult.Success -> result.ciphertext
-                else -> null
-            }
-        }
-    )
+    private val pendingMessageRepository: PendingMessageRepository =
+        PendingMessageRepository(
+            pendingMessageDao = pendingMessageDao,
+            messageDao = messageDao,
+            transportManager = transportManager,
+            fileManager = fileManager,
+            // Never replay a stored ciphertext on retry — the peer's key may have
+            // changed since the message was queued. Re-encrypt the plaintext
+            // envelope with the current key; null means the key is unavailable and
+            // the retry must fail (never silently downgrade to plaintext).
+            textReencryptor = { peerId, envelope ->
+                when (val result = messageCipher?.encryptFor(peerId, envelope)) {
+                    is com.p2p.meshify.core.crypto.EncryptResult.Success -> result.ciphertext
+                    else -> null
+                }
+            },
+        )
 
-    private val messageAttachmentRepository: MessageAttachmentRepository = MessageAttachmentRepository(
-        messageDao = messageDao,
-        fileManager = fileManager
-    )
+    private val messageAttachmentRepository: MessageAttachmentRepository =
+        MessageAttachmentRepository(
+            messageDao = messageDao,
+            fileManager = fileManager,
+        )
 
-    private val reactionRepository: ReactionRepository = ReactionRepository(
-        messageDao = messageDao,
-        transportManager = transportManager,
-        settingsRepository = settingsRepository
-    )
+    private val reactionRepository: ReactionRepository =
+        ReactionRepository(
+            messageDao = messageDao,
+            transportManager = transportManager,
+            settingsRepository = settingsRepository,
+        )
 
     private val repositoryJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + repositoryJob)
+
+    private val _peerAvatarHashes = MutableStateFlow<Map<String, PeerAvatarHash>>(emptyMap())
+    override val peerAvatarHashes: StateFlow<Map<String, PeerAvatarHash>> = _peerAvatarHashes.asStateFlow()
+
+    init {
+        transportManager
+            .getAllEventsFlow()
+            .onEach { event ->
+                val discovered = event as? TransportEvent.DeviceDiscovered
+                val hash = discovered?.avatarHash
+                if (hash != null) {
+                    _peerAvatarHashes.update { current ->
+                        if (discovered.deviceId in current) {
+                            current
+                        } else {
+                            current + (discovered.deviceId to PeerAvatarHash(hash, 1L))
+                        }
+                    }
+                }
+            }.launchIn(scope)
+    }
+
+    /**
+     * A null hash clears the peer's entry: the next handshake from an avatar-less
+     * peer is a removal, not an absent value. A non-null hash bumps the revision so
+     * StateFlow emits even when the hash itself is unchanged — the avatar file can
+     * land after the hash was advertised, and collectors must re-resolve it.
+     */
+    private fun updatePeerAvatarHash(
+        peerId: String,
+        hash: String?,
+    ) {
+        _peerAvatarHashes.update { current ->
+            if (hash == null) {
+                current - peerId
+            } else {
+                val revision = (current[peerId]?.revision ?: 0L) + 1L
+                current + (peerId to PeerAvatarHash(hash, revision))
+            }
+        }
+    }
 
     // MULTI_PATH delivers a single logical message over both LAN and BLE, so the same
     // payload.id arrives twice; dedupe by id so the unread-count bump and notification
@@ -135,36 +191,53 @@ class ChatRepositoryImpl(
     override val securityEvents: SharedFlow<SecurityEvent> = _securityEvents.asSharedFlow()
 
     fun getAllChats(): Flow<List<ChatEntity>> = chatManagementRepository.getAllChats()
+
     fun searchChats(query: String): Flow<List<ChatEntity>> = chatManagementRepository.searchChats(query)
+
     fun getMessages(chatId: String): Flow<List<MessageEntity>> = messageRepository.getMessages(chatId)
-    fun searchMessagesInChat(chatId: String, query: String): Flow<List<MessageEntity>> =
-        messageRepository.searchMessagesInChat(chatId, query)
-    fun getMessagesPaged(chatId: String, limit: Int, offset: Int): Flow<List<MessageEntity>> =
-        messageRepository.getMessagesPaged(chatId, limit, offset)
+
+    fun searchMessagesInChat(
+        chatId: String,
+        query: String,
+    ): Flow<List<MessageEntity>> = messageRepository.searchMessagesInChat(chatId, query)
+
+    fun getMessagesPaged(
+        chatId: String,
+        limit: Int,
+        offset: Int,
+    ): Flow<List<MessageEntity>> = messageRepository.getMessagesPaged(chatId, limit, offset)
 
     suspend fun getMessageAttachments(groupId: String): List<com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity> =
         messageAttachmentRepository.getAttachmentsForMessage(groupId)
 
-    fun observeLatestMessages(chatId: String, limit: Int): Flow<List<MessageEntity>> =
-        messageRepository.observeLatestMessages(chatId, limit)
+    fun observeLatestMessages(
+        chatId: String,
+        limit: Int,
+    ): Flow<List<MessageEntity>> = messageRepository.observeLatestMessages(chatId, limit)
 
-    suspend fun getMessagesBefore(chatId: String, beforeTimestamp: Long, limit: Int): List<MessageEntity> =
-        messageRepository.getMessagesBefore(chatId, beforeTimestamp, limit)
+    suspend fun getMessagesBefore(
+        chatId: String,
+        beforeTimestamp: Long,
+        limit: Int,
+    ): List<MessageEntity> = messageRepository.getMessagesBefore(chatId, beforeTimestamp, limit)
 
     suspend fun getAttachmentsForGroups(groupIds: List<String>): List<com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity> =
         messageRepository.getAttachmentsForGroups(groupIds)
 
-    suspend fun getMessagesByIds(ids: List<String>): List<MessageEntity> =
-        messageRepository.getMessagesByIds(ids)
+    suspend fun getMessagesByIds(ids: List<String>): List<MessageEntity> = messageRepository.getMessagesByIds(ids)
 
-    override val onlinePeers: Flow<Set<String>> = transportManager.getAllEventsFlow()
-        .map { event ->
-            transportManager.getAllTransports().flatMap { it.onlinePeers.value }.toSet()
-        }
-    override val typingPeers: Flow<Set<String>> = transportManager.getAllEventsFlow()
-        .map { event ->
-            transportManager.getAllTransports().flatMap { it.typingPeers.value }.toSet()
-        }
+    override val onlinePeers: Flow<Set<String>> =
+        transportManager
+            .getAllEventsFlow()
+            .map { event ->
+                transportManager.getAllTransports().flatMap { it.onlinePeers.value }.toSet()
+            }
+    override val typingPeers: Flow<Set<String>> =
+        transportManager
+            .getAllEventsFlow()
+            .map { event ->
+                transportManager.getAllTransports().flatMap { it.typingPeers.value }.toSet()
+            }
 
     // ==================== Message Sending ====================
 
@@ -172,7 +245,7 @@ class ChatRepositoryImpl(
         peerId: String,
         peerName: String,
         text: String,
-        replyToId: String?
+        replyToId: String?,
     ): Result<Unit> {
         val envelopeBytes = buildTextEnvelope(peerId, text)
         return sendPlaintextPayload(text, peerId, peerName, envelopeBytes, replyToId, forceUnencrypted = false)
@@ -182,22 +255,26 @@ class ChatRepositoryImpl(
         peerId: String,
         peerName: String,
         text: String,
-        replyToId: String?
+        replyToId: String?,
     ): Result<Unit> {
         val envelopeBytes = buildTextEnvelope(peerId, text)
         return sendPlaintextPayload(text, peerId, peerName, envelopeBytes, replyToId, forceUnencrypted = true)
     }
 
-    private suspend fun buildTextEnvelope(peerId: String, text: String): ByteArray {
+    private suspend fun buildTextEnvelope(
+        peerId: String,
+        text: String,
+    ): ByteArray {
         val myId = settingsRepository.getDeviceId()
         val timestamp = System.currentTimeMillis()
-        val envelope = MessageEnvelope(
-            senderId = myId,
-            recipientId = peerId,
-            text = text,
-            timestamp = timestamp,
-            messageType = "text"
-        )
+        val envelope =
+            MessageEnvelope(
+                senderId = myId,
+                recipientId = peerId,
+                text = text,
+                timestamp = timestamp,
+                messageType = "text",
+            )
         return serializeMessageEnvelope(envelope)
     }
 
@@ -209,9 +286,9 @@ class ChatRepositoryImpl(
         fileType: MessageType,
         caption: String,
         replyToId: String?,
-        progressCallback: ((Int) -> Unit)?
-    ): Result<Unit> {
-        return messageRepository.sendFileWithProgress(
+        progressCallback: ((Int) -> Unit)?,
+    ): Result<Unit> =
+        messageRepository.sendFileWithProgress(
             messageId = messageId,
             peerId = peerId,
             peerName = peerName,
@@ -219,16 +296,15 @@ class ChatRepositoryImpl(
             fileType = fileType,
             caption = caption,
             replyToId = replyToId,
-            progressCallback = progressCallback
+            progressCallback = progressCallback,
         )
-    }
 
     override suspend fun sendGroupedMessage(
         peerId: String,
         peerName: String,
         caption: String,
         attachments: List<Pair<ByteArray, MessageType>>,
-        replyToId: String?
+        replyToId: String?,
     ): Result<Unit> {
         if (attachments.isEmpty()) return Result.failure(Exception("No attachments"))
 
@@ -236,19 +312,20 @@ class ChatRepositoryImpl(
         val myId = settingsRepository.getDeviceId()
         val timestamp = System.currentTimeMillis()
 
-        val message = MessageEntity(
-            id = messageId,
-            chatId = peerId,
-            senderId = myId,
-            text = caption.ifBlank { null },
-            mediaPath = null,
-            type = if (attachments.all { it.second == MessageType.VIDEO }) MessageType.VIDEO else MessageType.IMAGE,
-            timestamp = timestamp,
-            isFromMe = true,
-            status = MessageStatus.QUEUED,
-            replyToId = replyToId,
-            groupId = messageId
-        )
+        val message =
+            MessageEntity(
+                id = messageId,
+                chatId = peerId,
+                senderId = myId,
+                text = caption.ifBlank { null },
+                mediaPath = null,
+                type = if (attachments.all { it.second == MessageType.VIDEO }) MessageType.VIDEO else MessageType.IMAGE,
+                timestamp = timestamp,
+                isFromMe = true,
+                status = MessageStatus.QUEUED,
+                replyToId = replyToId,
+                groupId = messageId,
+            )
 
         val cleanName = parseName(peerName)
         chatDao.insertChat(ChatEntity(peerId, cleanName, caption.ifBlank { "[Album]" }, timestamp))
@@ -263,14 +340,15 @@ class ChatRepositoryImpl(
         attachments.forEach { (bytes, type) ->
             // Forward the real attachment type so each file keeps its media type and
             // original name in the metadata block.
-            val result = messageRepository.sendFileMessage(
-                peerId = peerId,
-                peerName = peerName,
-                fileBytes = bytes,
-                fileName = caption.ifBlank { "Media" },
-                fileType = type,
-                replyToId = replyToId
-            )
+            val result =
+                messageRepository.sendFileMessage(
+                    peerId = peerId,
+                    peerName = peerName,
+                    fileBytes = bytes,
+                    fileName = caption.ifBlank { "Media" },
+                    fileType = type,
+                    replyToId = replyToId,
+                )
             if (result.isFailure) {
                 hasFailure = true
                 Logger.e("ChatRepository -> Failed to send album attachment: ${result.exceptionOrNull()?.message}")
@@ -290,9 +368,13 @@ class ChatRepositoryImpl(
 
     // ==================== Chat Management ====================
 
-    override suspend fun deleteMessage(messageId: String, deleteType: DeleteType): Result<Unit> {
-        val message = messageDao.getMessageById(messageId)
-            ?: return Result.failure(Exception("Message not found"))
+    override suspend fun deleteMessage(
+        messageId: String,
+        deleteType: DeleteType,
+    ): Result<Unit> {
+        val message =
+            messageDao.getMessageById(messageId)
+                ?: return Result.failure(Exception("Message not found"))
 
         return try {
             if (deleteType == DeleteType.DELETE_FOR_ME) {
@@ -304,13 +386,15 @@ class ChatRepositoryImpl(
                 // This prevents the UI from showing the message as deleted while
                 // the peer still has it (e.g. transport failure or no network).
                 val request = DeleteRequest(messageId, deleteType, message.senderId)
-                val payload = Payload(
-                    senderId = message.senderId,
-                    type = Payload.PayloadType.DELETE_REQUEST,
-                    data = Json.encodeToString(request).toByteArray()
-                )
-                val transport = transportManager.selectBestTransport(message.chatId).firstOrNull()
-                    ?: return Result.failure(Exception("No available transport"))
+                val payload =
+                    Payload(
+                        senderId = message.senderId,
+                        type = Payload.PayloadType.DELETE_REQUEST,
+                        data = Json.encodeToString(request).toByteArray(),
+                    )
+                val transport =
+                    transportManager.selectBestTransport(message.chatId).firstOrNull()
+                        ?: return Result.failure(Exception("No available transport"))
                 transport.sendPayload(message.chatId, payload)
 
                 // Mark locally only after the send succeeded
@@ -354,13 +438,17 @@ class ChatRepositoryImpl(
 
     // ==================== Reactions ====================
 
-    override suspend fun addReaction(messageId: String, reaction: String?): Result<Unit> {
-        return reactionRepository.addReaction(messageId, reaction)
-    }
+    override suspend fun addReaction(
+        messageId: String,
+        reaction: String?,
+    ): Result<Unit> = reactionRepository.addReaction(messageId, reaction)
 
     // ==================== Incoming Payload Handling ====================
 
-    override suspend fun handleIncomingPayload(peerId: String, payload: Payload) {
+    override suspend fun handleIncomingPayload(
+        peerId: String,
+        payload: Payload,
+    ) {
         if (payload.id in processedPayloadIds) {
             Logger.d("ChatRepository -> Dropping duplicate payload ${payload.id}", tag = "ChatRepository")
             return
@@ -370,31 +458,59 @@ class ChatRepositoryImpl(
         // unrecorded so the sender's redelivery is actually retried — burning
         // the id up-front would drop the message permanently whenever the
         // first attempt failed.
-        val handled = try {
-            when (payload.type) {
-                Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(peerId, payload)
-                Payload.PayloadType.DELETE_REQUEST -> handleDeleteRequest(peerId, payload)
-                Payload.PayloadType.REACTION -> handleReaction(peerId, payload)
-                Payload.PayloadType.TEXT -> handlePlaintextMessage(peerId, payload)
-                Payload.PayloadType.HANDSHAKE -> handleHandshake(peerId, payload)
-                Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(peerId, payload)
-                Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(peerId, payload)
-                Payload.PayloadType.FILE, Payload.PayloadType.VIDEO -> handleFilePayload(peerId, payload)
-                else -> {
-                    Logger.w("ChatRepository -> Unhandled payload type: ${payload.type} from $peerId")
-                    true
+        val handled =
+            try {
+                when (payload.type) {
+                    Payload.PayloadType.SYSTEM_CONTROL -> {
+                        handleSystemCommand(peerId, payload)
+                    }
+
+                    Payload.PayloadType.DELETE_REQUEST -> {
+                        handleDeleteRequest(peerId, payload)
+                    }
+
+                    Payload.PayloadType.REACTION -> {
+                        handleReaction(peerId, payload)
+                    }
+
+                    Payload.PayloadType.TEXT -> {
+                        handlePlaintextMessage(peerId, payload)
+                    }
+
+                    Payload.PayloadType.HANDSHAKE -> {
+                        handleHandshake(peerId, payload)
+                    }
+
+                    Payload.PayloadType.AVATAR_REQUEST -> {
+                        handleAvatarRequest(peerId, payload)
+                    }
+
+                    Payload.PayloadType.AVATAR_RESPONSE -> {
+                        handleAvatarResponse(peerId, payload)
+                    }
+
+                    Payload.PayloadType.FILE, Payload.PayloadType.VIDEO -> {
+                        handleFilePayload(peerId, payload)
+                    }
+
+                    else -> {
+                        Logger.w("ChatRepository -> Unhandled payload type: ${payload.type} from $peerId")
+                        true
+                    }
                 }
+            } catch (e: Exception) {
+                Logger.e("ChatRepository -> Failed to handle payload ${payload.id} from $peerId", e, "ChatRepository")
+                false
             }
-        } catch (e: Exception) {
-            Logger.e("ChatRepository -> Failed to handle payload ${payload.id} from $peerId", e, "ChatRepository")
-            false
-        }
         if (handled) {
             processedPayloadIds.add(payload.id)
         }
     }
 
-    private suspend fun handleSystemCommand(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleSystemCommand(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         val command = String(payload.data)
         if (command.startsWith("ACK_")) {
             val messageId = command.removePrefix("ACK_")
@@ -403,7 +519,10 @@ class ChatRepositoryImpl(
         return true
     }
 
-    private suspend fun handleDeleteRequest(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleDeleteRequest(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         // A remote delete-for-everyone is authorized only when the target message
         // belongs to the requesting peer's chat AND the request's deletedBy
         // matches the message's original sender. Without both checks any peer
@@ -413,7 +532,7 @@ class ChatRepositoryImpl(
         if (message == null) {
             Logger.w(
                 "ChatRepository -> Delete request for unknown message ${req.messageId} from $peerId; ignoring",
-                tag = "ChatRepository"
+                tag = "ChatRepository",
             )
             return true
         }
@@ -421,7 +540,7 @@ class ChatRepositoryImpl(
             Logger.w(
                 "ChatRepository -> Rejecting unauthorized delete-for-everyone for ${req.messageId} from $peerId " +
                     "(message chat=${message.chatId}, sender=${message.senderId}, deletedBy=${req.deletedBy})",
-                tag = "ChatRepository"
+                tag = "ChatRepository",
             )
             return true
         }
@@ -429,55 +548,64 @@ class ChatRepositoryImpl(
         return true
     }
 
-    private suspend fun handleReaction(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleReaction(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         val update = Json.decodeFromString<ReactionUpdate>(String(payload.data))
         messageDao.updateReaction(update.messageId, update.reaction)
         return true
     }
 
-    private suspend fun handlePlaintextMessage(peerId: String, payload: Payload): Boolean {
+    private suspend fun handlePlaintextMessage(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         try {
-            val envelopeData: ByteArray = if (payload.isEncrypted && messageCipher != null) {
-                try {
-                    messageCipher.decrypt(payload.data)
-                } catch (e: CryptoDecryptionException) {
-                    Logger.e(
-                        "Decryption failed for incoming payload ${payload.id} from $peerId; storing visible placeholder instead of silently re-parsing ciphertext as envelope. " +
-                            "This usually means the sender's keyset is out of sync with ours (e.g. cold-restart keyset regen).",
-                        e,
-                        tag = "ChatRepository"
-                    )
-                    val placeholder = context.getString(R.string.error_decryption_failed)
-                    val saveResult = saveIncomingMessage(
-                        peerId = peerId,
-                        senderId = payload.senderId,
-                        text = placeholder,
-                        mediaPath = null,
-                        type = MessageType.TEXT,
-                        timestamp = payload.timestamp,
-                        messageId = payload.id
-                    )
-                    if (saveResult.isSuccess) {
-                        Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
+            val envelopeData: ByteArray =
+                if (payload.isEncrypted && messageCipher != null) {
+                    try {
+                        messageCipher.decrypt(payload.data)
+                    } catch (e: CryptoDecryptionException) {
+                        Logger.e(
+                            "Decryption failed for incoming payload ${payload.id} from $peerId; storing visible placeholder instead of silently re-parsing ciphertext as envelope. " +
+                                "This usually means the sender's keyset is out of sync with ours (e.g. cold-restart keyset regen).",
+                            e,
+                            tag = "ChatRepository",
+                        )
+                        val placeholder = context.getString(R.string.error_decryption_failed)
+                        val saveResult =
+                            saveIncomingMessage(
+                                peerId = peerId,
+                                senderId = payload.senderId,
+                                text = placeholder,
+                                mediaPath = null,
+                                type = MessageType.TEXT,
+                                timestamp = payload.timestamp,
+                                messageId = payload.id,
+                            )
+                        if (saveResult.isSuccess) {
+                            Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
+                        }
+                        return saveResult.isSuccess
                     }
-                    return saveResult.isSuccess
+                } else {
+                    payload.data
                 }
-            } else {
-                payload.data
-            }
 
             val envelope = deserializeMessageEnvelope(envelopeData)
             val text = envelope.text
 
-            val saveResult = saveIncomingMessage(
-                peerId = peerId,
-                senderId = payload.senderId,
-                text = text,
-                mediaPath = null,
-                type = MessageType.TEXT,
-                timestamp = payload.timestamp,
-                messageId = payload.id
-            )
+            val saveResult =
+                saveIncomingMessage(
+                    peerId = peerId,
+                    senderId = payload.senderId,
+                    text = text,
+                    mediaPath = null,
+                    type = MessageType.TEXT,
+                    timestamp = payload.timestamp,
+                    messageId = payload.id,
+                )
 
             if (saveResult.isSuccess) {
                 sendSystemCommand(payload.senderId, "ACK_${payload.id}")
@@ -488,20 +616,24 @@ class ChatRepositoryImpl(
             return saveResult.isSuccess
         } catch (e: Exception) {
             Logger.e("Failed to process plaintext message from $peerId", e, "ChatRepository")
-            val placeholderResult = saveIncomingMessage(
-                peerId = peerId,
-                senderId = payload.senderId,
-                text = context.getString(R.string.error_message_processing_failed),
-                mediaPath = null,
-                type = MessageType.TEXT,
-                timestamp = payload.timestamp,
-                messageId = "processing_failed_${UUID.randomUUID()}"
-            )
+            val placeholderResult =
+                saveIncomingMessage(
+                    peerId = peerId,
+                    senderId = payload.senderId,
+                    text = context.getString(R.string.error_message_processing_failed),
+                    mediaPath = null,
+                    type = MessageType.TEXT,
+                    timestamp = payload.timestamp,
+                    messageId = "processing_failed_${UUID.randomUUID()}",
+                )
             return placeholderResult.isSuccess
         }
     }
 
-    private suspend fun handleHandshake(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleHandshake(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         // The chat row must be keyed on the TRANSPORT peer id — the same key the
         // text/file save paths, the pending queue and the UI use. Keying on
         // the wire sender id instead would split one conversation into two
@@ -509,16 +641,18 @@ class ChatRepositoryImpl(
         // entries up by the peer id they were queued under).
         return try {
             val rawData = String(payload.data)
-            val handshake = if (rawData.startsWith("{")) {
-                Json.decodeFromString<Handshake>(rawData)
-            } else {
-                Handshake(name = rawData.removePrefix("HELO_"))
-            }
+            val handshake =
+                if (rawData.startsWith("{")) {
+                    Json.decodeFromString<Handshake>(rawData)
+                } else {
+                    Handshake(name = rawData.removePrefix("HELO_"))
+                }
+            updatePeerAvatarHash(peerId, handshake.avatarHash)
             val cleanName = parseName(handshake.name)
             val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
             chatDao.insertChat(
                 ChatEntity(peerId, cleanName, "Connected", payload.timestamp)
-                    .copy(unreadCount = preservedUnread)
+                    .copy(unreadCount = preservedUnread),
             )
 
             scope.launch {
@@ -535,57 +669,88 @@ class ChatRepositoryImpl(
         }
     }
 
-    private suspend fun handleAvatarRequest(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleAvatarRequest(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         Logger.d("ChatRepository -> Avatar request received from $peerId (handled by LanTransport)")
         return true
     }
 
-    private suspend fun handleAvatarResponse(peerId: String, payload: Payload): Boolean {
-        Logger.d("ChatRepository -> Avatar response received from $peerId (handled by LanTransport)")
+    private suspend fun handleAvatarResponse(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
+        // Both LAN and BLE forward AVATAR_RESPONSE here. Save the bytes under the
+        // advertised hash (content-addressed), then bump the revision so StateFlow
+        // emits even when the hash is unchanged: the avatar components re-resolve
+        // the file and swap initials -> photo without a reconnect.
+        val hash = FileUtils.calculateHash(payload.data)
+        val path = FileUtils.saveBytesToInternalStorage(context, hash, payload.data, "avatars")
+        if (path == null) {
+            Logger.e("ChatRepository -> Failed to save avatar from $peerId (hash: $hash)")
+            return false
+        }
+        updatePeerAvatarHash(peerId, hash)
+        Logger.d("ChatRepository -> Saved avatar from $peerId (hash: $hash)")
         return true
     }
 
-    private suspend fun handleFilePayload(peerId: String, payload: Payload): Boolean {
+    private suspend fun handleFilePayload(
+        peerId: String,
+        payload: Payload,
+    ): Boolean {
         try {
             val fileBytes = payload.data
             // The V5 metadata block carries the real media type; the wire type is only
             // a coarse FILE/VIDEO hint, so metadata wins. An unknown value (or
             // TEXT, which a FILE payload must never map back to) falls back to
             // the wire-type chain.
-            val metadataType = payload.mediaType
-                ?.let { name -> runCatching { MessageType.valueOf(name) }.getOrNull() }
-                ?.takeIf { it != MessageType.TEXT }
-            val messageType = metadataType ?: when (payload.type) {
-                Payload.PayloadType.VIDEO -> MessageType.VIDEO
-                else -> MessageType.FILE
-            }
+            val metadataType =
+                payload.mediaType
+                    ?.let { name -> runCatching { MessageType.valueOf(name) }.getOrNull() }
+                    ?.takeIf { it != MessageType.TEXT }
+            val messageType =
+                metadataType ?: when (payload.type) {
+                    Payload.PayloadType.VIDEO -> MessageType.VIDEO
+                    else -> MessageType.FILE
+                }
 
             // Extension: the sender's original file name first, then per-type defaults.
-            val originalExt = payload.fileName
-                ?.substringAfterLast('.', "")
-                ?.lowercase()
-                ?.takeIf { it.isNotBlank() && it.length <= 8 && it.all { c -> c.isLetterOrDigit() } }
-            val extension = originalExt ?: when (messageType) {
-                MessageType.VIDEO -> "mp4" // Default to mp4 for videos
-                MessageType.IMAGE -> "jpg" // Default to jpg for images
-                else -> "bin" // Default to bin for generic files
-            }
+            val originalExt =
+                payload.fileName
+                    ?.substringAfterLast('.', "")
+                    ?.lowercase()
+                    ?.takeIf { it.isNotBlank() && it.length <= 8 && it.all { c -> c.isLetterOrDigit() } }
+            val extension =
+                originalExt ?: when (messageType) {
+                    MessageType.VIDEO -> "mp4" // Default to mp4 for videos
+                    MessageType.IMAGE -> "jpg" // Default to jpg for images
+                    else -> "bin" // Default to bin for generic files
+                }
 
             // Store under a unique name that still embeds the sender's original
             // name so exports show it; unsafe characters are stripped here and
             // again by FileManagerImpl.sanitizeFileName on write.
-            val safeOriginalName = payload.fileName
-                ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                ?.trim('.', '_')
-                ?.takeIf { it.isNotBlank() }
-            val fileName = when {
-                safeOriginalName != null && safeOriginalName.contains('.') ->
-                    "received_${payload.id}_$safeOriginalName"
-                safeOriginalName != null ->
-                    "received_${payload.id}_$safeOriginalName.$extension"
-                else ->
-                    "received_${payload.id}.$extension"
-            }
+            val safeOriginalName =
+                payload.fileName
+                    ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    ?.trim('.', '_')
+                    ?.takeIf { it.isNotBlank() }
+            val fileName =
+                when {
+                    safeOriginalName != null && safeOriginalName.contains('.') -> {
+                        "received_${payload.id}_$safeOriginalName"
+                    }
+
+                    safeOriginalName != null -> {
+                        "received_${payload.id}_$safeOriginalName.$extension"
+                    }
+
+                    else -> {
+                        "received_${payload.id}.$extension"
+                    }
+                }
             val savedPath = fileManager.saveMedia(fileName, fileBytes)
 
             if (savedPath == null) {
@@ -596,27 +761,35 @@ class ChatRepositoryImpl(
             Logger.d("ChatRepository -> File saved successfully: $savedPath (${fileBytes.size} bytes)")
 
             // Create message in database
-            val message = MessageEntity(
-                id = payload.id,
-                chatId = peerId,
-                senderId = payload.senderId,
-                text = null,
-                mediaPath = savedPath,
-                type = messageType,
-                timestamp = payload.timestamp,
-                isFromMe = false,
-                status = MessageStatus.SENT
-            )
+            val message =
+                MessageEntity(
+                    id = payload.id,
+                    chatId = peerId,
+                    senderId = payload.senderId,
+                    text = null,
+                    mediaPath = savedPath,
+                    type = messageType,
+                    timestamp = payload.timestamp,
+                    isFromMe = false,
+                    status = MessageStatus.SENT,
+                )
 
             // Save message to database — same unread-badge treatment as text:
             // carry the existing count over INSERT OR REPLACE, then bump it.
             val existingChat = chatDao.getChatById(peerId)
-            val finalName = if (existingChat != null) parseName(existingChat.peerName) else "${AppConstants.DEFAULT_PEER_NAME_PREFIX}${peerId.take(4)}"
+            val finalName =
+                if (existingChat !=
+                    null
+                ) {
+                    parseName(existingChat.peerName)
+                } else {
+                    "${AppConstants.DEFAULT_PEER_NAME_PREFIX}${peerId.take(4)}"
+                }
             transactionRunner.run {
                 val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
                 chatDao.insertChat(
                     ChatEntity(peerId, finalName, "[${messageType.name}]", payload.timestamp)
-                        .copy(unreadCount = preservedUnread)
+                        .copy(unreadCount = preservedUnread),
                 )
                 messageDao.insertMessage(message)
                 chatDao.incrementUnreadCount(peerId)
@@ -641,21 +814,24 @@ class ChatRepositoryImpl(
         }
     }
 
-    override suspend fun sendSystemCommand(peerId: String, command: String): Result<Unit> {
+    override suspend fun sendSystemCommand(
+        peerId: String,
+        command: String,
+    ): Result<Unit> {
         val myId = settingsRepository.getDeviceId()
-        val payload = Payload(
-            senderId = myId,
-            type = Payload.PayloadType.SYSTEM_CONTROL,
-            data = command.toByteArray()
-        )
-        val transport = transportManager.selectBestTransport(peerId).firstOrNull()
-            ?: return Result.failure(Exception("No available transport for peer: $peerId"))
+        val payload =
+            Payload(
+                senderId = myId,
+                type = Payload.PayloadType.SYSTEM_CONTROL,
+                data = command.toByteArray(),
+            )
+        val transport =
+            transportManager.selectBestTransport(peerId).firstOrNull()
+                ?: return Result.failure(Exception("No available transport for peer: $peerId"))
         return transport.sendPayload(peerId, payload)
     }
 
-    override suspend fun retryPendingMessages(peerId: String): Result<Unit> {
-        return pendingMessageRepository.retryPendingMessages(peerId)
-    }
+    override suspend fun retryPendingMessages(peerId: String): Result<Unit> = pendingMessageRepository.retryPendingMessages(peerId)
 
     /**
      * P0-08: Re-sends the original content of a failed message identified by
@@ -663,9 +839,13 @@ class ChatRepositoryImpl(
      * ensures a pending-queue entry exists (some failure paths don't create
      * one) and delegates to the single-attempt manual retry.
      */
-    suspend fun retryFailedMessage(messageId: String, peerName: String): Result<Unit> {
-        val message = messageDao.getMessageById(messageId)
-            ?: return Result.failure(Exception("Message not found"))
+    suspend fun retryFailedMessage(
+        messageId: String,
+        peerName: String,
+    ): Result<Unit> {
+        val message =
+            messageDao.getMessageById(messageId)
+                ?: return Result.failure(Exception("Message not found"))
         if (!message.isFromMe ||
             (message.status != MessageStatus.FAILED && message.status != MessageStatus.SENDING)
         ) {
@@ -679,8 +859,8 @@ class ChatRepositoryImpl(
                     recipientName = parseName(peerName),
                     content = message.text ?: "[Media]",
                     type = message.type,
-                    timestamp = message.timestamp
-                )
+                    timestamp = message.timestamp,
+                ),
             )
         }
         val result = pendingMessageRepository.retrySingleMessage(messageId)
@@ -701,22 +881,30 @@ class ChatRepositoryImpl(
         mediaPath: String?,
         type: MessageType,
         timestamp: Long,
-        messageId: String
-    ): Result<Unit> {
-        return try {
+        messageId: String,
+    ): Result<Unit> =
+        try {
             val existingChat = chatDao.getChatById(peerId)
-            val finalName = if (existingChat != null) parseName(existingChat.peerName) else "${AppConstants.DEFAULT_PEER_NAME_PREFIX}${peerId.take(4)}"
-            val message = MessageEntity(
-                id = messageId,
-                chatId = peerId,
-                senderId = senderId,
-                text = text,
-                mediaPath = mediaPath,
-                type = type,
-                timestamp = timestamp,
-                isFromMe = false,
-                status = MessageStatus.SENT
-            )
+            val finalName =
+                if (existingChat !=
+                    null
+                ) {
+                    parseName(existingChat.peerName)
+                } else {
+                    "${AppConstants.DEFAULT_PEER_NAME_PREFIX}${peerId.take(4)}"
+                }
+            val message =
+                MessageEntity(
+                    id = messageId,
+                    chatId = peerId,
+                    senderId = senderId,
+                    text = text,
+                    mediaPath = mediaPath,
+                    type = type,
+                    timestamp = timestamp,
+                    isFromMe = false,
+                    status = MessageStatus.SENT,
+                )
             // Chat preview + message row must land together or not at all.
             // insertChat is INSERT OR REPLACE and would zero unreadCount (the
             // entity default), so carry the existing count over the replace,
@@ -725,7 +913,7 @@ class ChatRepositoryImpl(
                 val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
                 chatDao.insertChat(
                     ChatEntity(peerId, finalName, text ?: "[Media]", timestamp)
-                        .copy(unreadCount = preservedUnread)
+                        .copy(unreadCount = preservedUnread),
                 )
                 messageDao.insertMessage(message)
                 chatDao.incrementUnreadCount(peerId)
@@ -740,7 +928,6 @@ class ChatRepositoryImpl(
             Logger.e("ChatRepository -> Failed to save incoming message", e)
             Result.failure(e)
         }
-    }
 
     private suspend fun sendPlaintextPayload(
         displayText: String,
@@ -748,38 +935,40 @@ class ChatRepositoryImpl(
         peerName: String,
         envelopeData: ByteArray,
         replyToId: String?,
-        forceUnencrypted: Boolean = false
+        forceUnencrypted: Boolean = false,
     ): Result<Unit> {
         val messageId = UUID.randomUUID().toString()
         val myId = settingsRepository.getDeviceId()
         val timestamp = System.currentTimeMillis()
         val cleanName = parseName(peerName)
 
-        val message = MessageEntity(
-            id = messageId,
-            chatId = peerId,
-            senderId = myId,
-            text = displayText,
-            mediaPath = null,
-            type = MessageType.TEXT,
-            timestamp = timestamp,
-            isFromMe = true,
-            status = MessageStatus.QUEUED,
-            replyToId = replyToId
-        )
+        val message =
+            MessageEntity(
+                id = messageId,
+                chatId = peerId,
+                senderId = myId,
+                text = displayText,
+                mediaPath = null,
+                type = MessageType.TEXT,
+                timestamp = timestamp,
+                isFromMe = true,
+                status = MessageStatus.QUEUED,
+                replyToId = replyToId,
+            )
 
         // encryptOrRollback inserts a placeholder chat+message row, attempts
         // encryption outside any transaction (may wait up to 4s for the peer key),
         // then on failure deletes the message row and either deletes the chat row
         // (new peer) or restores the prior chat row (existing peer). A crash between
         // the insert and the rollback leaves both rows orphaned.
-        val txResult = encryptOrRollback(
-            peerId = peerId,
-            cleanName = cleanName,
-            message = message,
-            envelopeData = envelopeData,
-            forceUnencrypted = forceUnencrypted
-        )
+        val txResult =
+            encryptOrRollback(
+                peerId = peerId,
+                cleanName = cleanName,
+                message = message,
+                envelopeData = envelopeData,
+                forceUnencrypted = forceUnencrypted,
+            )
         val payloadData: ByteArray = txResult.getOrElse { return Result.failure(it) }
 
         val isOnline = transportManager.getAllTransports().any { it.onlinePeers.value.contains(peerId) }
@@ -792,20 +981,21 @@ class ChatRepositoryImpl(
                     recipientName = cleanName,
                     content = message.text ?: "[Message]",
                     type = MessageType.TEXT,
-                    encryptedPayload = payloadData
-                )
+                    encryptedPayload = payloadData,
+                ),
             )
             return Result.success(Unit)
         }
 
-        val payload = Payload(
-            id = messageId,
-            senderId = myId,
-            timestamp = timestamp,
-            type = Payload.PayloadType.TEXT,
-            data = payloadData,
-            isEncrypted = messageCipher != null && !forceUnencrypted
-        )
+        val payload =
+            Payload(
+                id = messageId,
+                senderId = myId,
+                timestamp = timestamp,
+                type = Payload.PayloadType.TEXT,
+                data = payloadData,
+                isEncrypted = messageCipher != null && !forceUnencrypted,
+            )
 
         return try {
             messageDao.updateMessageStatus(messageId, MessageStatus.SENDING)
@@ -822,18 +1012,19 @@ class ChatRepositoryImpl(
                         recipientName = cleanName,
                         content = message.text ?: "[Message]",
                         type = MessageType.TEXT,
-                        encryptedPayload = payloadData
-                    )
+                        encryptedPayload = payloadData,
+                    ),
                 )
                 Result.failure(Exception("No available transport"))
             } else {
-                val results = transports.map { transport ->
-                    runCatching {
-                        withTimeout(30000L) {
-                            transport.sendPayload(peerId, payload)
+                val results =
+                    transports.map { transport ->
+                        runCatching {
+                            withTimeout(30000L) {
+                                transport.sendPayload(peerId, payload)
+                            }
                         }
                     }
-                }
 
                 val firstSuccess = results.find { it.getOrNull()?.isSuccess ?: false }
                 if (firstSuccess != null) {
@@ -848,8 +1039,8 @@ class ChatRepositoryImpl(
                             recipientName = cleanName,
                             content = message.text ?: "[Message]",
                             type = MessageType.TEXT,
-                            encryptedPayload = payloadData
-                        )
+                            encryptedPayload = payloadData,
+                        ),
                     )
                     Result.failure(Exception("All transports failed"))
                 }
@@ -882,7 +1073,7 @@ class ChatRepositoryImpl(
         cleanName: String,
         message: MessageEntity,
         envelopeData: ByteArray,
-        forceUnencrypted: Boolean = false
+        forceUnencrypted: Boolean = false,
     ): Result<ByteArray> {
         // Capture the chat row before our insert so a failed encryption can
         // restore the conversation list exactly: new peers have their chat row
@@ -897,16 +1088,20 @@ class ChatRepositoryImpl(
 
         // Phase 2: Encrypt outside transaction (may wait for peer key up to 4s)
         return try {
-            val payloadBytes = when {
-                messageCipher != null && !forceUnencrypted -> {
-                    when (val encryptResult = messageCipher.encryptFor(peerId, envelopeData)) {
-                        is EncryptResult.Success -> encryptResult.ciphertext
-                        EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(peerId)
-                        EncryptResult.PublicKeyUnavailable -> throw PeerPublicKeyUnavailableException(peerId)
+            val payloadBytes =
+                when {
+                    messageCipher != null && !forceUnencrypted -> {
+                        when (val encryptResult = messageCipher.encryptFor(peerId, envelopeData)) {
+                            is EncryptResult.Success -> encryptResult.ciphertext
+                            EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(peerId)
+                            EncryptResult.PublicKeyUnavailable -> throw PeerPublicKeyUnavailableException(peerId)
+                        }
+                    }
+
+                    else -> {
+                        envelopeData
                     }
                 }
-                else -> envelopeData
-            }
             Result.success(payloadBytes)
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Never swallow cancellation: a cancelled coroutine must not enter a
