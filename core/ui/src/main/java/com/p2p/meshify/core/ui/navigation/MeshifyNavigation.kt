@@ -1,13 +1,10 @@
 package com.p2p.meshify.core.ui.navigation
 
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -15,7 +12,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -40,34 +36,16 @@ fun MeshifyNavHost(
     onDeveloperRoute: @Composable () -> Unit = { MissingComposable() },
     onRealDeviceTestingRoute: @Composable () -> Unit = { MissingComposable() }
 ) {
-    // MD3E motion: every route move comes from the theme's motion scheme.
-    // Entering slides a short distance and fades in; exiting leaves faster.
-    // Slide signs follow layout direction so Arabic navigation moves forward too.
+    // Predictive-back recipe: a plain slide with no animationSpec. Fading two
+    // heavy screens at once (chat + previous list) kept both compositions alive
+    // through the whole transition and made navigation feel heavy. A short
+    // slide scrubbed by the framework is cheaper and follows the finger.
+    // Sign follows layout direction so Arabic navigation moves forward too.
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
-    val enterTransition = fadeIn(
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    ) + slideInHorizontally(
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>(),
-        initialOffsetX = { direction * it / 12 }
-    )
-    val exitTransition = fadeOut(
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    ) + slideOutHorizontally(
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>(),
-        targetOffsetX = { -direction * it / 16 }
-    )
-    val popEnterTransition = fadeIn(
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    ) + slideInHorizontally(
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>(),
-        initialOffsetX = { -direction * it / 16 }
-    )
-    val popExitTransition = fadeOut(
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    ) + slideOutHorizontally(
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>(),
-        targetOffsetX = { direction * it / 12 }
-    )
+    val enterTransition = slideInHorizontally(initialOffsetX = { direction * it / 12 })
+    val exitTransition = slideOutHorizontally(targetOffsetX = { -direction * it / 16 })
+    val popEnterTransition = slideInHorizontally(initialOffsetX = { -direction * it / 16 })
+    val popExitTransition = slideOutHorizontally(targetOffsetX = { direction * it / 12 })
 
     NavHost(
         navController = navController,

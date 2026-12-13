@@ -8,13 +8,16 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
-import com.p2p.meshify.core.util.Logger
-import com.p2p.meshify.domain.model.Payload
-import com.p2p.meshify.domain.repository.ISettingsRepository
+import com.p2p.meshify.core.network.HandshakeProtocol
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.core.network.base.TransportEvent
+import com.p2p.meshify.core.util.Logger
+import com.p2p.meshify.domain.model.Handshake
+import com.p2p.meshify.domain.model.Payload
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -29,26 +32,24 @@ private const val SCAN_EXPIRY_MS = 30_000L // Drop peers not seen advertising fo
 
 /**
  * BLE Transport Implementation.
- * 
+ *
  * Implements IMeshTransport for BLE communication.
  * Uses BleAdvertiser for discovery, BleScanner for peer discovery,
  * and BleGattServer/Client for data transfer.
- * 
+ *
  * Supports multi-path transmission (LAN + BLE simultaneously).
  */
 class BleTransportImpl(
     private val context: Context,
     private val settingsRepository: ISettingsRepository,
     private val peerId: String,
-    // Optional. Injected from Hilt (same singleton the cipher reads) so BLE
-    // peers are explicitly marked as not supporting encryption — the cipher
-    // then returns PeerDoesNotSupportEncryption and the UI flows the user
-    // through the "Send Unencrypted" consent dialog. BLE itself ships no
-    // handshake-with-key path in this release, so BLE-only peers are
-    // plaintext by explicit user consent.
-    private val peerPublicKeyStore: PeerPublicKeyStore? = null
+    // Injected from Hilt; the same singleton the cipher reads. Used to absorb
+    // public keys from inbound handshakes and to fall back to the explicit
+    // "Send Unencrypted" consent path for peers that predate encryption.
+    private val peerPublicKeyStore: PeerPublicKeyStore? = null,
+    // Injected from Hilt. Supplies our public key for outbound handshakes.
+    private val messageCipher: MessageCipher? = null,
 ) : IMeshTransport {
-
     // Transport metadata
     override val transportName: String = "ble"
     override val isAvailable: Boolean
@@ -57,10 +58,11 @@ class BleTransportImpl(
             return bluetoothManager?.adapter?.isEnabled == true
         }
 
-    override val capabilities: Set<TransportCapability> = setOf(
-        TransportCapability.LOW_POWER,
-        TransportCapability.OFFLINE
-    )
+    override val capabilities: Set<TransportCapability> =
+        setOf(
+            TransportCapability.LOW_POWER,
+            TransportCapability.OFFLINE,
+        )
 
     // Event flows
     private val _events = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
@@ -98,12 +100,14 @@ class BleTransportImpl(
     // this, a user disabling BT in the system shade leaves the transport in a half-live
     // state: server registered, advertiser started, but every operation fails silently.
     private var bluetoothStateReceiver: BroadcastReceiver? = null
+
     // Owned scope for the system-BT monitor. Deliberately SEPARATE from the transport
     // `scope`: a failed start() cancels the transport scope (tearDownPartialStart), and
     // if the monitor were a child of it the receiver would leak un-unregistered. Keeping
     // the monitor on its own scope lets start() fail without stranding the receiver.
     private var bluetoothStateScope: CoroutineScope? = null
     private var bluetoothStateJob: Job? = null
+
     // Set to false only by an explicit stop() so the ACTION_STATE_CHANGED handler can
     // distinguish a user-driven teardown from a system-driven one and skip the auto-restart
     // for the former.
@@ -113,8 +117,7 @@ class BleTransportImpl(
     // head-of-line blocking sends to other peers
     private val sendLocks = ConcurrentHashMap<String, Mutex>()
 
-    private fun sendLockFor(connectionKey: String): Mutex =
-        sendLocks.computeIfAbsent(connectionKey) { Mutex() }
+    private fun sendLockFor(connectionKey: String): Mutex = sendLocks.computeIfAbsent(connectionKey) { Mutex() }
 
     // Canonical identity registry: mesh UUID -> MAC (device.address). The MAC is the one
     // internal connection key shared by the scan path, the GATT client registry and the
@@ -124,13 +127,26 @@ class BleTransportImpl(
     // keeps it near one alias per peer.
     private val macByMeshId = ConcurrentHashMap<String, String>()
 
-    private fun registerAlias(meshId: String, mac: String) {
+    private fun registerAlias(
+        meshId: String,
+        mac: String,
+    ) {
         if (meshId.isBlank() || mac.isBlank()) return
         macByMeshId[meshId] = mac
     }
 
-    private fun meshIdForMac(mac: String): String? =
-        macByMeshId.entries.firstOrNull { it.value == mac }?.key
+    private fun meshIdForMac(mac: String): String? = macByMeshId.entries.firstOrNull { it.value == mac }?.key
+
+    /**
+     * A scan-time `ble_*` id is a duplicate of a peer whose real mesh UUID is
+     * already known and present. Suppress it only while that peer is present —
+     * after a disconnect the next scan must re-register and auto-connect.
+     */
+    internal fun shouldSuppressSyntheticDiscovery(
+        peerId: String,
+        resolvedMeshId: String?,
+        presentPeerIds: Set<String>,
+    ): Boolean = peerId.startsWith("ble_") && resolvedMeshId != null && presentPeerIds.contains(resolvedMeshId)
 
     // MACs linked to OUR GATT server whose alias is still unknown; drained when the
     // alias resolves (connect with known alias, first inbound payload, disconnect)
@@ -141,6 +157,12 @@ class BleTransportImpl(
     // this set, so a server-side link-up that races ahead of the alias resolution
     // (and therefore emitted no ConnectionEstablished) does not produce a phantom lost.
     private val establishedMacs: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // MACs already sent a fresh (non-reply) handshake on the current link. Both the
+    // GATT client and server roles fire connection callbacks for the same peer, and the
+    // server-side send bridges a client connection that fires another callback — without
+    // this set each link would emit two identical handshakes.
+    private val handshakeSentMacs: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     // Open GATT links per MAC (client + server roles combined). Presence for a MAC
     // survives disconnect callbacks until its last link drops.
@@ -182,31 +204,33 @@ class BleTransportImpl(
             // Initialize GATT Server — release any stale instance from a prior cycle first
             // (its rate-limiter scope would otherwise leak since start() reassigns the field).
             bleGattServer?.cleanup()
-            bleGattServer = BleGattServer(
-                context = context,
-                onPayloadReceived = { peerId, data ->
-                    scope?.launch { handleIncomingPayload(peerId, data) }
-                },
-                onClientConnected = { address ->
-                    scope?.launch { handleClientConnected(address) }
-                },
-                onClientDisconnected = { address ->
-                    scope?.launch { handleClientDisconnected(address) }
-                }
-            )
+            bleGattServer =
+                BleGattServer(
+                    context = context,
+                    onPayloadReceived = { peerId, data ->
+                        scope?.launch { handleIncomingPayload(peerId, data) }
+                    },
+                    onClientConnected = { address ->
+                        scope?.launch { handleClientConnected(address) }
+                    },
+                    onClientDisconnected = { address ->
+                        scope?.launch { handleClientDisconnected(address) }
+                    },
+                )
             bleGattServer?.startServer()
             // Honest started-state: only mark transport started once the system confirms
             // service addition (or fail loudly if it does not).
-            val serverReady = try {
-                withTimeout(AppConfig.BLE_READY_TIMEOUT_MS) {
-                    bleGattServer?.awaitForServiceAdded() ?: false
+            val serverReady =
+                try {
+                    withTimeout(AppConfig.BLE_READY_TIMEOUT_MS) {
+                        bleGattServer?.awaitForServiceAdded() ?: false
+                    }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    Logger.e("BLE Server service-add await timed out after ${AppConfig.BLE_READY_TIMEOUT_MS}ms", tag = TAG)
+                    false
+                } catch (e: CancellationException) {
+                    throw e
                 }
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                Logger.e("BLE Server service-add await timed out after ${AppConfig.BLE_READY_TIMEOUT_MS}ms", tag = TAG)
-                false
-            } catch (e: CancellationException) {
-                throw e
-            }
             if (!serverReady) {
                 Logger.e("BLE GATT server service-add failed; tearing down transport", tag = TAG)
                 _events.emit(TransportEvent.Error("BLE GATT service-add failed", null))
@@ -215,25 +239,27 @@ class BleTransportImpl(
             }
 
             // Initialize GATT Client
-            bleGattClient = BleGattClient(
-                context = context,
-                onPayloadReceived = { peerId, data ->
-                    scope?.launch { handleIncomingPayload(peerId, data) }
-                },
-                onConnectionStateChanged = { peerId, connected ->
-                    scope?.launch { handleConnectionStateChanged(peerId, connected) }
-                }
-            )
+            bleGattClient =
+                BleGattClient(
+                    context = context,
+                    onPayloadReceived = { peerId, data ->
+                        scope?.launch { handleIncomingPayload(peerId, data) }
+                    },
+                    onConnectionStateChanged = { peerId, connected ->
+                        scope?.launch { handleConnectionStateChanged(peerId, connected) }
+                    },
+                )
 
             // Read the display name lazily here (start() is suspending) instead of blocking
             // the DI graph in NetworkModule; keeps the value live without runBlocking.
             val deviceName = settingsRepository.displayName.first()
 
             // Start advertising
-            bleAdvertiser = BleAdvertiser(
-                peerId = peerId,
-                deviceName = deviceName
-            )
+            bleAdvertiser =
+                BleAdvertiser(
+                    peerId = peerId,
+                    deviceName = deviceName,
+                )
             bleAdvertiser?.startAdvertising()
 
             isStarted = true
@@ -322,6 +348,7 @@ class BleTransportImpl(
         pendingLinkMacs.clear()
         activeLinkCounts.clear()
         establishedMacs.clear()
+        handshakeSentMacs.clear()
         sendLocks.clear()
 
         discoveryJob?.cancel()
@@ -353,11 +380,12 @@ class BleTransportImpl(
 
             // Collect discovered devices — track job for cancellation
             val currentScope = scope ?: return
-            discoveryJob = currentScope.launch {
-                bleScanner?.discoveryFlow?.collect { device ->
-                    handleDeviceDiscovered(device)
+            discoveryJob =
+                currentScope.launch {
+                    bleScanner?.discoveryFlow?.collect { device ->
+                        handleDeviceDiscovered(device)
+                    }
                 }
-            }
 
             bleScanner?.startScanning()
             isDiscovering = true
@@ -380,7 +408,7 @@ class BleTransportImpl(
             // Cancel discovery coroutine
             discoveryJob?.cancel()
             discoveryJob = null
-            
+
             bleScanner?.stopScanning()
             bleScanner?.cleanup()
             bleScanner = null
@@ -399,11 +427,16 @@ class BleTransportImpl(
      * Resolves the mesh UUID to its MAC alias; when only a server-side link exists,
      * bridges it into a client connection before sending.
      */
-    override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> {
-        val client = bleGattClient
-            ?: return Result.failure(IllegalStateException("BLE Client not initialized"))
-        val mac = macByMeshId[targetDeviceId]
-            ?: return Result.failure(IllegalStateException("Unknown peer $targetDeviceId"))
+    override suspend fun sendPayload(
+        targetDeviceId: String,
+        payload: Payload,
+    ): Result<Unit> {
+        val client =
+            bleGattClient
+                ?: return Result.failure(IllegalStateException("BLE Client not initialized"))
+        val mac =
+            macByMeshId[targetDeviceId]
+                ?: return Result.failure(IllegalStateException("Unknown peer $targetDeviceId"))
         return try {
             withTimeout(AppConfig.BLE_SEND_TIMEOUT_MS) {
                 sendLockFor(mac).withLock {
@@ -421,14 +454,16 @@ class BleTransportImpl(
                     if (!ready) {
                         return@withLock Result.failure(IllegalStateException("Not connected to $targetDeviceId"))
                     }
-                    val negotiatedMtu = client.getNegotiatedMtu(mac)
-                        ?: return@withLock Result.failure(IllegalStateException("Not connected to $targetDeviceId"))
+                    val negotiatedMtu =
+                        client.getNegotiatedMtu(mac)
+                            ?: return@withLock Result.failure(IllegalStateException("Not connected to $targetDeviceId"))
 
                     // Size chunks from the live negotiated MTU, not the requested one
-                    val chunks = BlePayloadSerializer.serializeToChunks(
-                        payload,
-                        negotiatedMtu - AppConfig.BLE_ATT_OVERHEAD_BYTES
-                    )
+                    val chunks =
+                        BlePayloadSerializer.serializeToChunks(
+                            payload,
+                            negotiatedMtu - AppConfig.BLE_ATT_OVERHEAD_BYTES,
+                        )
                     if (chunks.isEmpty()) {
                         return@withLock Result.failure(IllegalStateException("Serialization produced no chunks for payload ${payload.id}"))
                     }
@@ -442,7 +477,11 @@ class BleTransportImpl(
                         }
                     }
 
-                    Logger.d("BLE Sent payload ${payload.id} to $targetDeviceId (${payload.data.size} bytes in ${chunks.size} chunks)", tag = TAG)
+                    Logger
+                        .d(
+                            "BLE Sent payload ${payload.id} to $targetDeviceId (${payload.data.size} bytes in ${chunks.size} chunks)",
+                            tag = TAG,
+                        )
                     connectionPool?.markActive(mac)
                     Result.success(Unit)
                 }
@@ -466,6 +505,21 @@ class BleTransportImpl(
 
         val mac = device.device.address.uppercase()
 
+        // Convergence replaces the scan-time ble_* alias with the real mesh
+        // UUID, but the scanner re-emits the synthetic id every debounce window.
+        // Suppress it only while that real peer is still present: after a
+        // disconnect the alias is removed, so the next scan must re-register
+        // the peer and auto-connect again.
+        val resolvedMeshId =
+            macByMeshId.entries
+                .firstOrNull {
+                    it.value == mac && !it.key.startsWith("ble_")
+                }?.key
+        if (shouldSuppressSyntheticDiscovery(device.peerId, resolvedMeshId, _onlinePeers.value)) {
+            Logger.d("BLE Ignoring re-emitted synthetic id ${device.peerId} for present peer $resolvedMeshId", tag = TAG)
+            return
+        }
+
         // Advertised mesh id -> canonical MAC, registered before any connection exists
         registerAlias(device.peerId, mac)
 
@@ -476,8 +530,8 @@ class BleTransportImpl(
                 deviceName = device.deviceName,
                 address = device.device.address,
                 rssi = device.rssi,
-                transportType = com.p2p.meshify.domain.model.TransportType.BLE
-            )
+                transportType = com.p2p.meshify.domain.model.TransportType.BLE,
+            ),
         )
 
         // Update online peers atomically
@@ -507,7 +561,10 @@ class BleTransportImpl(
      * Handle incoming payload from a peer.
      * Reassembles chunks and emits to the event stream.
      */
-    private suspend fun handleIncomingPayload(linkKey: String, data: ByteArray) {
+    private suspend fun handleIncomingPayload(
+        linkKey: String,
+        data: ByteArray,
+    ) {
         try {
             val payload = BlePayloadSerializer.processChunkForKey(linkKey, data)
             if (payload != null) {
@@ -521,10 +578,12 @@ class BleTransportImpl(
                 // Evict competing aliases (e.g. a scan-time synthetic ble_* id) pointing
                 // at the same MAC, then re-key presence to the real mesh UUID in one
                 // atomic transform.
-                val staleIds = macByMeshId.entries.asSequence()
-                    .filter { it.key != senderIdentity && it.value == linkKey }
-                    .map { it.key }
-                    .toList()
+                val staleIds =
+                    macByMeshId.entries
+                        .asSequence()
+                        .filter { it.key != senderIdentity && it.value == linkKey }
+                        .map { it.key }
+                        .toList()
                 // Re-key boundary: a scan-time synthetic ble_* id is replaced by the real
                 // mesh UUID carried in the first payload. Surface the swap to the discovery
                 // layer (driven solely by DeviceDiscovered/DeviceLost) so the orphan row is
@@ -543,8 +602,8 @@ class BleTransportImpl(
                             deviceName = advertisedName ?: "",
                             address = linkKey,
                             rssi = advertisedRssi,
-                            transportType = com.p2p.meshify.domain.model.TransportType.BLE
-                        )
+                            transportType = com.p2p.meshify.domain.model.TransportType.BLE,
+                        ),
                     )
                     // The link was already established under the old alias, so subscribers
                     // would otherwise see the peer as "discovered" but never "established"
@@ -555,7 +614,46 @@ class BleTransportImpl(
                 }
                 Logger.d("BLE Reassembled payload ${payload.id} from $senderIdentity", tag = TAG)
                 connectionPool?.markActive(linkKey)
-                _events.emit(TransportEvent.PayloadReceived(senderIdentity, payload))
+
+                if (payload.type == Payload.PayloadType.HANDSHAKE) {
+                    val parsed = HandshakeProtocol.parse(String(payload.data))
+                    if (parsed is HandshakeProtocol.ParsedHandshake.Valid) {
+                        val handshake = parsed.handshake
+                        HandshakeProtocol.absorb(peerPublicKeyStore, senderIdentity, handshake)
+                        if (HandshakeProtocol.requiresReply(handshake)) {
+                            // The alias was registered above, so the reply is
+                            // addressable even for a link whose peer was never
+                            // seen advertising. Launched so a slow GATT write
+                            // cannot stall ingestion of the handshake itself.
+                            scope?.launch { sendHandshakeOnce(senderIdentity, linkKey, isReply = true) }
+                        }
+                        // Keep the repository contract: a handshake becomes a chat
+                        // row ("Connected") and triggers the pending-message retry.
+                        _events.emit(
+                            TransportEvent.PayloadReceived(
+                                senderIdentity,
+                                HandshakeProtocol.toDisplayPayload(payload, handshake),
+                            ),
+                        )
+                    } else {
+                        // Corrupt handshake: leave the stored key untouched.
+                        Logger.w("BLE Malformed handshake from $senderIdentity; leaving key state untouched", tag = TAG)
+                        _events.emit(
+                            TransportEvent.PayloadReceived(
+                                senderIdentity,
+                                HandshakeProtocol.toDisplayPayload(payload, Handshake(name = HandshakeProtocol.UNKNOWN_NAME)),
+                            ),
+                        )
+                    }
+                } else {
+                    // Every non-handshake payload proves the link works and
+                    // carries the sender identity. If the proactive handshake
+                    // could not be addressed when the link came up (unknown
+                    // alias) or its first send failed, this is the retry point.
+                    // Deduped per link inside sendHandshakeOnce.
+                    scope?.launch { sendHandshakeOnce(senderIdentity, linkKey, isReply = false) }
+                    _events.emit(TransportEvent.PayloadReceived(senderIdentity, payload))
+                }
             }
         } catch (e: Exception) {
             Logger.e("BLE Error processing payload from $linkKey: ${e.message}", e, tag = TAG)
@@ -565,7 +663,10 @@ class BleTransportImpl(
     /**
      * Handle client connected to GATT Server.
      */
-    private suspend fun handleClientConnected(address: String, connectionType: BleConnectionType = BleConnectionType.SERVER) {
+    private suspend fun handleClientConnected(
+        address: String,
+        connectionType: BleConnectionType = BleConnectionType.SERVER,
+    ) {
         Logger.d("BLE Client connected: $address (${connectionType.name})", tag = TAG)
 
         connectionPool?.addConnection(address, connectionType)
@@ -574,56 +675,138 @@ class BleTransportImpl(
         incLink(address)
 
         // Unknown alias means no mesh UUID to key the event with yet —
-        // ConnectionEstablished is deferred to the first inbound payload
+        // ConnectionEstablished is deferred to the first inbound payload.
+        // The legacy-encryption fallback still starts: if no payload ever
+        // resolves the alias there is nothing to encrypt for anyway.
         val meshId = meshIdForMac(address)
         if (meshId == null) {
             pendingLinkMacs.add(address)
+            scheduleEncryptionFallback(address)
             return
         }
         pendingLinkMacs.remove(address)
         _onlinePeers.update { it + meshId }
 
-        // Encryption: BLE has no handshake-with-publicKey path in this release.
-        // For peers we do NOT already know a public key for,
-        // mark them as unsupported so the cipher returns
-        // PeerDoesNotSupportEncryption and the UI flows through the explicit
-        // "Send Unencrypted" consent dialog instead of silently falling back
-        // to plaintext. The data still flows over BLE — the user just sees
-        // and consents to plaintext.
-        //
-        // If this peer already has a stored public key (e.g. from a prior LAN
-        // handshake on the same meshId), we must NOT remove it here.
-        // Otherwise LAN encryption would break moments after a BLE connection
-        // succeeds on the same peer.
-        val hasKnownKey = peerPublicKeyStore?.hasKnownKey(meshId) == true
-        if (!hasKnownKey) {
-            peerPublicKeyStore?.markPeerAsUnsupported(meshId)
-        }
+        // Exchange public keys while the link is hot. BLE used to mark every
+        // connected peer as encryption-unsupported here, which forced all BLE
+        // traffic onto the plaintext consent path.
+        scope?.launch { sendHandshakeOnce(meshId, address, isReply = false) }
+        scheduleEncryptionFallback(address)
 
         establishedMacs.add(address)
         _events.emit(TransportEvent.ConnectionEstablished(meshId))
     }
 
     /**
+     * Sends our handshake (carrying our public key) over the link identified by
+     * [mac]. A fresh handshake is deduped per link because both GATT roles fire
+     * connection callbacks for the same peer; replies always go out because a
+     * reply is the direct answer to a packet we just received.
+     *
+     * A failed fresh send clears the dedupe entry so the next inbound payload
+     * retries it — that is how a link which came up before the peer was
+     * identifiable still ends up with keys on both sides.
+     */
+    internal suspend fun sendHandshakeOnce(
+        meshId: String,
+        mac: String,
+        isReply: Boolean,
+        attempt: Int = 0,
+    ) {
+        if (!isReply && !handshakeSentMacs.add(mac)) return
+        val payload =
+            HandshakeProtocol.buildPayload(
+                senderId = settingsRepository.getDeviceId(),
+                name = settingsRepository.displayName.firstOrNull() ?: "Unknown",
+                avatarHash = settingsRepository.avatarHash.firstOrNull(),
+                cipher = messageCipher,
+                isReply = isReply,
+            ) ?: run {
+                // No handshake was sent, so the link must remain eligible for
+                // the next inbound payload's retry.
+                if (!isReply) handshakeSentMacs.remove(mac)
+                return
+            }
+        val result = sendPayload(meshId, payload)
+        if (result.isFailure) {
+            if (!isReply) {
+                // Clear the dedupe entry so the next inbound payload retries.
+                handshakeSentMacs.remove(mac)
+            } else if (attempt == 0) {
+                // A lost reply is terminal otherwise: the peer stays keyless
+                // and neither side sends anything more. One bounded retry.
+                scope?.launch {
+                    delay(AppConfig.HANDSHAKE_REPLY_RETRY_DELAY_MS)
+                    sendHandshakeOnce(meshId, mac, isReply = true, attempt = 1)
+                }
+            }
+            Logger.w(
+                "BLE handshake (reply=$isReply) to $meshId ($mac) failed: ${result.exceptionOrNull()?.message}",
+                tag = TAG,
+            )
+        }
+    }
+
+    /**
+     * Legacy fallback: a peer that never completes a handshake within the grace
+     * window cannot decrypt our messages, so record it as unsupported and let
+     * the cipher route the user through the explicit plaintext consent dialog
+     * instead of failing forever with a key that never arrives.
+     * A handshake arriving later overwrites this (PeerPublicKeyStore.store
+     * clears the unsupported flag).
+     */
+    private fun scheduleEncryptionFallback(mac: String) {
+        val store = peerPublicKeyStore ?: return
+        scope?.launch {
+            delay(AppConfig.PEER_UNSUPPORTED_GRACE_MS)
+            if (!activeLinkCounts.containsKey(mac)) return@launch
+            val currentMeshId = meshIdForMac(mac) ?: return@launch
+            // Atomic check-and-mark: a handshake landing between a plain
+            // hasKnownKey() and markPeerAsUnsupported() would otherwise have
+            // its freshly stored key wiped, permanently downgrading the peer.
+            if (store.markUnsupportedIfNoKey(currentMeshId)) {
+                Logger.d("BLE peer $currentMeshId never handshaked; treating as legacy (no encryption)", tag = TAG)
+            }
+        }
+    }
+
+    /**
      * Handle client disconnected from GATT Server.
      */
     private suspend fun handleClientDisconnected(address: String) {
-        Logger.d("BLE Client disconnected: $address", tag = TAG)
+        val mac = address.uppercase()
+        Logger.d("BLE Client disconnected: $mac", tag = TAG)
 
-        connectionPool?.removeConnection(address)
-        pendingLinkMacs.remove(address)
+        connectionPool?.removeConnection(mac)
+        pendingLinkMacs.remove(mac)
 
         // The opposite-direction link (client or server side) may still hold this MAC
         // open; presence is dropped only when the last link goes away
-        if (decLink(address)) return
+        if (decLink(mac)) return
+        handshakeSentMacs.remove(mac)
 
-        val meshId = meshIdForMac(address) ?: return
+        val meshId = meshIdForMac(mac) ?: return
         _onlinePeers.update { it - meshId }
+        // DeviceLost is the only event DiscoveryViewModel/TransportManager use
+        // to drop a peer row. Without it the old real-UUID row survives while
+        // the next scan re-registers the peer under its synthetic ble_* id —
+        // the same device then appears twice, and the stale row cannot send.
+        _events.emit(TransportEvent.DeviceLost(meshId, com.p2p.meshify.domain.model.TransportType.BLE))
+
+        // The real UUID is no longer present. Drop every alias for this MAC so
+        // the next scan can re-register the peer and auto-connect; otherwise
+        // the duplicate-id guard would suppress it for the rest of the session.
+        macByMeshId.entries
+            .asSequence()
+            .filter { it.value == mac }
+            .map { it.key }
+            .toList()
+            .forEach { macByMeshId.remove(it, mac) }
 
         // A link-up that was deferred (unknown alias at connect time) never produced a
         // matching ConnectionEstablished, so emitting a ConnectionLost for it would be a
         // phantom event the subscriber can't reconcile.
-        if (establishedMacs.remove(address)) {
+        if (establishedMacs.remove(mac)) {
             _events.emit(TransportEvent.ConnectionLost(meshId, "disconnected"))
         }
     }
@@ -631,7 +814,10 @@ class BleTransportImpl(
     /**
      * Handle BLE client connection state changes.
      */
-    private suspend fun handleConnectionStateChanged(address: String, connected: Boolean) {
+    private suspend fun handleConnectionStateChanged(
+        address: String,
+        connected: Boolean,
+    ) {
         if (connected) {
             handleClientConnected(address, BleConnectionType.CLIENT)
         } else {
@@ -669,12 +855,14 @@ class BleTransportImpl(
         // advertising visibility — Android routinely drops advertisements under 2.4GHz
         // interference or Doze mode while the GATT link stays alive. Only expiry peers
         // that have been scan-quiet AND have no link surviving.
-        val stalePeerIds = _onlinePeers.value.filter { meshId ->
-            val mac = macByMeshId[meshId] ?: return@filter true
-            if ((activeLinkCounts[mac]?.get() ?: 0) > 0) return@filter false
-            val lastSeen = scanner.getLastSeenFor(mac)
-            lastSeen == null || now - lastSeen > SCAN_EXPIRY_MS
-        }.toList()
+        val stalePeerIds =
+            _onlinePeers.value
+                .filter { meshId ->
+                    val mac = macByMeshId[meshId] ?: return@filter true
+                    if ((activeLinkCounts[mac]?.get() ?: 0) > 0) return@filter false
+                    val lastSeen = scanner.getLastSeenFor(mac)
+                    lastSeen == null || now - lastSeen > SCAN_EXPIRY_MS
+                }.toList()
         if (stalePeerIds.isEmpty()) return
         _onlinePeers.update { it - stalePeerIds.toSet() }
         stalePeerIds.forEach { meshId ->
@@ -697,9 +885,7 @@ class BleTransportImpl(
     /**
      * Check if BLE is enabled.
      */
-    fun isBleEnabled(): Boolean {
-        return getBluetoothAdapter()?.isEnabled == true
-    }
+    fun isBleEnabled(): Boolean = getBluetoothAdapter()?.isEnabled == true
 
     /**
      * Observes BluetoothAdapter ACTION_STATE_CHANGED so a system-shade BT toggle (which
@@ -715,13 +901,17 @@ class BleTransportImpl(
         if (bluetoothStateReceiver != null) return
 
         val channel = Channel<Int>(capacity = Channel.CONFLATED)
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
-                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-                channel.trySend(state)
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    ctx: Context,
+                    intent: Intent,
+                ) {
+                    if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    channel.trySend(state)
+                }
             }
-        }
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -736,11 +926,12 @@ class BleTransportImpl(
         // scope via tearDownPartialStart, which must NOT strand this monitor/receiver.
         val monitorScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         bluetoothStateScope = monitorScope
-        bluetoothStateJob = monitorScope.launch {
-            for (state in channel) {
-                handleBluetoothStateChange(state)
+        bluetoothStateJob =
+            monitorScope.launch {
+                for (state in channel) {
+                    handleBluetoothStateChange(state)
+                }
             }
-        }
     }
 
     /**
@@ -790,7 +981,9 @@ class BleTransportImpl(
         bluetoothStateScope?.cancel()
         bluetoothStateScope = null
         bluetoothStateReceiver?.let {
-            try { context.unregisterReceiver(it) } catch (_: IllegalArgumentException) {
+            try {
+                context.unregisterReceiver(it)
+            } catch (_: IllegalArgumentException) {
                 // already unregistered (e.g. context-restarted receiver)
             }
         }

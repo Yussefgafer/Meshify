@@ -10,8 +10,12 @@ Read this before writing or reviewing any Compose screen in this repo.
 
 ## 1. Corners and press morph (decided, not negotiable)
 
-- Resting state: **outer radius 28dp, inner seam radius 8dp**. Adjacent rows in
-  one group use `DxSettingsRowPosition` (First / Middle / Last / Single).
+- Resting state: **outer radius 28dp, inner seam radius 8dp**. Position inside
+  a group is **derived automatically**: `DxSettingsSection` provides a
+  `DxSettingsGroupState`, each row registers itself via
+  `rememberDxSettingsRowPosition()`, and the order among registered rows decides
+  the corners. Never pass `First`/`Last` manually — hiding a row must re-round
+  its neighbour on the next recomposition.
 - On press, the **inner radius morphs 8dp → 28dp** (toward a pill) with a
   `MaterialTheme.motionScheme.fastSpatialSpec()`; the outer radius stays 28dp.
   The row also scales to `0.97f`. Both changes are symmetric on the two ends of

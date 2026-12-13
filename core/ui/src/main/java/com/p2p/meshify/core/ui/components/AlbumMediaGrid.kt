@@ -10,10 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -61,28 +60,39 @@ fun AlbumMediaGrid(
             Spacer(modifier = Modifier.height(2.dp))
         }
 
-        // PF11: FIX grid columns changing with count - use fixed columns = 3
-        // Previous dynamic columns caused layout recalculations on every item change
-        // Fixed columns provide consistent layout and better performance
-        val columns = 3 // Fixed 3 columns for consistent grid layout
+        // A lazy grid is illegal here: this composable is measured inside a
+        // LazyColumn item, which passes an infinite max height and makes a
+        // nested vertical scrollable throw IllegalStateException. Album
+        // attachments are few and already in memory, so a plain Row grid is
+        // both correct and cheaper.
+        val columns = 3
 
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            items(attachments.size) { index ->
-                val attachment = attachments[index]
-                AlbumMediaItem(
-                    attachment = attachment,
-                    onClick = onImageClick,
-                    modifier = Modifier
-                        .aspectRatio(1f)
-                        .clip(MaterialTheme.shapes.extraSmall)
-                )
+            attachments.chunked(columns).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    rowItems.forEach { attachment ->
+                        AlbumMediaItem(
+                            attachment = attachment,
+                            onClick = onImageClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .clip(MaterialTheme.shapes.extraSmall)
+                        )
+                    }
+                    // Keep the last row on the same 3-column rhythm.
+                    repeat(columns - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }

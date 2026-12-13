@@ -55,9 +55,9 @@ fun DxSwitchSettingItem(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     iconTint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
-    enabled: Boolean = true,
-    position: DxSettingsRowPosition = DxSettingsRowPosition.Single
+    enabled: Boolean = true
 ) {
+    val position = rememberDxSettingsRowPosition()
     val haptics = LocalPremiumHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()

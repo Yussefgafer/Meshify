@@ -74,7 +74,6 @@ interface IChatRepository {
     suspend fun deleteMessage(messageId: String, deleteType: DeleteType): Result<Unit>
     suspend fun deleteChat(peerId: String)
     suspend fun markChatAsRead(peerId: String)
-    suspend fun forwardMessage(messageId: String, targetPeerIds: List<String>): Result<Unit>
 
     // Reactions
     suspend fun addReaction(messageId: String, reaction: String?): Result<Unit>

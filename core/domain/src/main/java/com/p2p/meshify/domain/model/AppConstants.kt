@@ -5,7 +5,7 @@ package com.p2p.meshify.domain.model
  */
 object AppConstants {
     /**
-     * Maximum file size for media forwarding.
+     * Maximum file size for shared media.
      *
      * Rationale:
      * - Must fit a single wire frame (receiver rejects frames over the cap)

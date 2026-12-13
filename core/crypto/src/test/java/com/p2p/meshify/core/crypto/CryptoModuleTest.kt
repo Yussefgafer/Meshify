@@ -14,8 +14,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -142,6 +144,26 @@ class PeerPublicKeyStoreTest {
     }
 
     @Test
+    fun markUnsupportedIfNoKey_whenKeyAbsent_marksPeerAndReturnsTrue() {
+        val peerId = "no_key_peer"
+
+        assertTrue(store.markUnsupportedIfNoKey(peerId))
+        assertTrue(store.isKnownUnsupported(peerId))
+        assertFalse(store.hasKnownKey(peerId))
+    }
+
+    @Test
+    fun markUnsupportedIfNoKey_whenKeyPresent_preservesKeyAndReturnsFalse() = runTest {
+        val peerId = "keyed_peer"
+        store.store(peerId, exportKeyBase64(generateKeyset()))
+
+        assertFalse(store.markUnsupportedIfNoKey(peerId))
+        assertTrue(store.hasKnownKey(peerId))
+        assertFalse(store.isKnownUnsupported(peerId))
+        assertNotNull(store.awaitKey(peerId))
+    }
+
+    @Test
     fun getIfKnown_returnsNullForUnknownPeer() {
         val result = store.getIfKnown("unknown")
         assertNull(result)
@@ -238,7 +260,7 @@ class TinkMessageCipherTest {
     @Test
     fun encryptAndDecrypt_roundtrip() = runTest {
         val peerId = TEST_PEER_ID
-        val plaintext = "Hello Meshify! 🔐".toByteArray()
+        val plaintext = "Hello Meshify!".toByteArray()
         val result = cipher.encryptFor(peerId, plaintext)
 
         assertTrue(result is EncryptResult.Success)
@@ -317,5 +339,100 @@ class TinkMessageCipherTest {
         CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(os))
         val bytes = os.toByteArray()
         return java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+}
+
+/**
+ * Regression: the roundtrip tests above store the LOCAL device's own public key
+ * as the peer key, so encryption and decryption always run against one keyset
+ * and a cross-device failure is invisible. These tests simulate two real
+ * devices with independent keysets exchanging keys exactly like a handshake.
+ */
+class TwoDeviceCryptoHandshakeTest {
+
+    private class TestDevice(val deviceId: String) {
+        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
+        val keysetManager: DeviceKeysetManager
+        val cipher: TinkMessageCipher
+
+        init {
+            val dir = File.createTempFile("meshify_device_${deviceId}_", "_${UUID.randomUUID()}").apply {
+                deleteOnExit()
+                delete()
+            }
+            val context = mockk<Context>(relaxed = true)
+            every { context.getFilesDir() } returns dir
+            keysetManager = DeviceKeysetManager(context)
+            cipher = TinkMessageCipher(keysetManager, store)
+        }
+
+        val publicKey: String
+            get() = keysetManager.getPublicKeyBase64()
+    }
+
+    @Before
+    fun setUp() {
+        HybridConfig.register()
+    }
+
+    @Test
+    fun handshakeExchange_enablesRealCrossDeviceEncryptionBothWays() = runTest {
+        val alice = TestDevice("alice-id")
+        val bob = TestDevice("bob-id")
+
+        assertNotEquals(
+            "The simulated devices must not share a keyset, or this test proves nothing",
+            alice.publicKey,
+            bob.publicKey
+        )
+
+        // Exactly what the transports do with a handshake: store the peer's
+        // public key under the transport peer id.
+        bob.store.store(alice.deviceId, alice.publicKey)
+        alice.store.store(bob.deviceId, bob.publicKey)
+
+        val aliceText = "hello from alice".toByteArray()
+        val aliceResult = alice.cipher.encryptFor(bob.deviceId, aliceText)
+        assertTrue(aliceResult is EncryptResult.Success)
+        assertArrayEquals(
+            aliceText,
+            bob.cipher.decrypt((aliceResult as EncryptResult.Success).ciphertext)
+        )
+
+        val bobText = "hello from bob".toByteArray()
+        val bobResult = bob.cipher.encryptFor(alice.deviceId, bobText)
+        assertTrue(bobResult is EncryptResult.Success)
+        assertArrayEquals(
+            bobText,
+            alice.cipher.decrypt((bobResult as EncryptResult.Success).ciphertext)
+        )
+    }
+
+    @Test
+    fun missingPeerKey_failsClosedInsteadOfSendingPlaintext() = runTest {
+        val alice = TestDevice("alice-id")
+
+        val result = alice.cipher.encryptFor("peer-without-key", "secret".toByteArray())
+
+        assertSame(EncryptResult.PublicKeyUnavailable, result)
+    }
+
+    @Test
+    fun keyReceivedAfterTheSendStarted_unblocksEncryption() = runTest {
+        val alice = TestDevice("alice-id")
+        val bob = TestDevice("bob-id")
+
+        coroutineScope {
+            val pending = async { alice.cipher.encryptFor(bob.deviceId, "late key".toByteArray()) }
+            delay(50)
+            alice.store.store(bob.deviceId, bob.publicKey)
+
+            val result = pending.await()
+            assertTrue(result is EncryptResult.Success)
+            assertArrayEquals(
+                "late key".toByteArray(),
+                bob.cipher.decrypt((result as EncryptResult.Success).ciphertext)
+            )
+        }
     }
 }

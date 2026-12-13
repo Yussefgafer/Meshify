@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Accessibility Content Descriptions -->
-    <string name="forward_dialog_search_desc">بحث</string>
-    <string name="forward_dialog_error">خطأ</string>
-    <string name="forward_dialog_error_outline">خطأ</string>
-    <string name="forward_dialog_message_type">رسالة</string>
-    <string name="forward_dialog_image_type">صورة</string>
-    <string name="forward_dialog_video_type">فيديو</string>
-    <string name="forward_dialog_file_type">ملف</string>
-    <string name="forward_dialog_section_icon">قسم</string>
 
     <string name="avatar_desc">الصورة الرمزية</string>
 

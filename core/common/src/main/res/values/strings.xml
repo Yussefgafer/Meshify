@@ -106,7 +106,6 @@
     
     <!-- Chat Screen - Actions -->
     <string name="chat_action_reply">Reply</string>
-    <string name="chat_action_forward">Forward</string>
     <string name="chat_action_copy">Copy</string>
     <string name="chat_action_delete">Delete</string>
     <string name="chat_action_delete_for_me">Delete for Me</string>
@@ -121,7 +120,6 @@
     <string name="chat_selection_subtitle">Select more or take action</string>
     <string name="chat_selection_exit_desc">Exit selection mode</string>
     <string name="chat_selection_copy_desc">Copy</string>
-    <string name="chat_selection_forward_desc">Forward</string>
     <string name="chat_selection_delete_desc">Delete</string>
 
     <!-- Settings Screen -->
@@ -195,40 +193,8 @@
     <string name="home_error_retry">Retry</string>
 
     <!-- Forward Message Dialog -->
-    <string name="forward_dialog_title">Forward</string>
-    <string name="forward_dialog_close_desc">Close</string>
-    <string name="forward_dialog_search_placeholder">Search conversations…</string>
-    <string name="forward_dialog_clear_desc">Clear</string>
-    <string name="forward_dialog_preview">Preview</string>
-    <string name="forward_dialog_forwarding">Forwarding %1$d/%2$d…</string>
-    <string name="forward_dialog_section_quick">Quick Access (%d)</string>
-    <string name="forward_dialog_section_discovered">Discovered Devices (%d)</string>
-    <string name="forward_dialog_section_all">All Conversations (%d)</string>
-    <string name="forward_dialog_btn_cancel">Cancel</string>
-    <string name="forward_dialog_btn_forward">Forward (%d)</string>
-    <string name="forward_dialog_btn_forward_retry">Retry</string>
-    <string name="error_forward_partial">%1$d of %2$d peers could not receive the message</string>
-    <string name="forward_success">Forwarded %1$d message(s) to %2$d peer(s)</string>
 
     <!-- Forward Message Context -->
-    <string name="forward_context_text">Forwarded from %1$s:\n%2$s</string>
-    <string name="forward_context_image">Forwarded image from %s</string>
-    <string name="forward_context_video">Forwarded video from %s</string>
-    <string name="forward_context_audio">Forwarded audio from %s</string>
-    <string name="forward_context_file">Forwarded file: %1$s from %2$s</string>
-    <string name="forward_context_document">Forwarded document from %s</string>
-    <string name="forward_context_archive">Forwarded archive: %1$s from %2$s</string>
-    <string name="forward_context_apk">Forwarded APK: %1$s from %2$s</string>
-    <string name="forward_context_unknown">unknown</string>
-    <string name="forward_dialog_media_image">Image</string>
-    <string name="forward_dialog_media_video">Video</string>
-    <string name="forward_dialog_media_file">File</string>
-    <string name="forward_dialog_signal_strong">Strong</string>
-    <string name="forward_dialog_signal_medium">Medium</string>
-    <string name="forward_dialog_signal_weak">Weak</string>
-    <string name="forward_dialog_signal_offline">Offline</string>
-    <string name="forward_dialog_empty_search">No conversations found</string>
-    <string name="forward_dialog_empty_search_desc">Try searching for \"%s\" or use different keywords</string>
 
     <string name="about_version_format">Version %s</string>
 
@@ -274,14 +240,6 @@
     <string name="content_desc_close_search">Close search</string>
 
     <!-- Accessibility Content Descriptions - Added for TalkBack support -->
-    <string name="forward_dialog_search_desc">Search</string>
-    <string name="forward_dialog_error">Error</string>
-    <string name="forward_dialog_error_outline">Error</string>
-    <string name="forward_dialog_message_type">Message</string>
-    <string name="forward_dialog_image_type">Image</string>
-    <string name="forward_dialog_video_type">Video</string>
-    <string name="forward_dialog_file_type">File</string>
-    <string name="forward_dialog_section_icon">Section</string>
     
     <string name="avatar_desc">User Avatar</string>
     
@@ -496,13 +454,7 @@
     <string name="settings_dialog_choose_theme">Choose Theme</string>
 
     <!-- Forward Message Dialog -->
-    <string name="forward_dialog_progress_format">%1$d/%2$d</string>
-    <plurals name="forward_dialog_more_messages">
-        <item quantity="one">+%d more</item>
-        <item quantity="other">+%d more</item>
-    </plurals>
 
-    <string name="label_forwarded">Forwarded:</string>
     <string name="label_timestamp_format">" (%s)"</string>
 
     <!-- Message Labels -->

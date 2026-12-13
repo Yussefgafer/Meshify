@@ -47,6 +47,12 @@ data class Payload(
 
 @Serializable
 data class Handshake(
+    /**
+     * Wire version. 4 (and older) is a fresh handshake, 5 is the direct answer
+     * to one. The marker lives in the existing Int field so builds that only
+     * know version 4 can still parse the JSON (an extra `isReply` field would
+     * make strict `Json` throw and delete a stored peer key).
+     */
     val version: Int = 4,
     val name: String,
     val avatarHash: String? = null,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.graphics.shapes.RoundedPolygon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -31,6 +33,7 @@ import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
+import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
@@ -53,24 +56,18 @@ fun DeleteConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.dialog_btn_delete), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.dialog_btn_cancel))
-            }
-        },
-        shape = DxShape.Dialog,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+    MeshifyDialogCard(
+        title = title,
+        onDismiss = onDismiss,
+        icon = Icons.Default.Delete,
+        iconTint = MaterialTheme.colorScheme.error,
+        confirmLabel = stringResource(R.string.dialog_btn_delete),
+        onConfirm = onConfirm,
+        confirmDestructive = true,
+        dismissLabel = stringResource(R.string.dialog_btn_cancel)
+    ) {
+        Text(text)
+    }
 }
 
 @Composable
@@ -110,11 +107,16 @@ fun FullImageViewer(imagePath: String, onDismiss: () -> Unit) {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MeshifyDialogCard(
+fun MeshifyDialogCard(
     title: String,
     onDismiss: () -> Unit,
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconBackground: Color = iconTint.copy(alpha = AppConfig.SettingsUi.DIALOG_ICON_ALPHA),
+    polygon: RoundedPolygon? = null,
     confirmLabel: String? = null,
     onConfirm: (() -> Unit)? = null,
+    confirmDestructive: Boolean = false,
     dismissLabel: String? = null,
     body: @Composable ColumnScope.() -> Unit
 ) {
@@ -132,8 +134,28 @@ private fun MeshifyDialogCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)
                 ) {
+                    if (icon != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(AppConfig.SettingsUi.DIALOG_ICON_BADGE_SIZE_DP.dp)
+                                .clip(
+                                    polygon?.let { DxPolygonShape(it) }
+                                        ?: MeshifyDesignSystem.Shapes.IconContainer
+                                )
+                                .background(iconBackground),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(AppConfig.SettingsUi.DIALOG_ICON_SIZE_DP.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleLargeEmphasized,
@@ -162,10 +184,21 @@ private fun MeshifyDialogCard(
                             TextButton(onClick = onDismiss) { Text(label) }
                         }
                         confirmLabel?.let { label ->
-                            FilledTonalButton(
-                                onClick = { onConfirm?.invoke() },
-                                shapes = ButtonDefaults.shapes()
-                            ) { Text(label) }
+                            if (confirmDestructive) {
+                                Button(
+                                    onClick = { onConfirm?.invoke() },
+                                    shapes = ButtonDefaults.shapes(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    )
+                                ) { Text(label) }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { onConfirm?.invoke() },
+                                    shapes = ButtonDefaults.shapes()
+                                ) { Text(label) }
+                            }
                         }
                     }
                 }

@@ -1,10 +1,25 @@
 V1.1.6
+
+- [Fix] LAN encryption now actually exchanges keys — `LanTransportImpl.handleHandshake` only answered a handshake when `!peerMap.containsKey(senderId)`, but the inbound collector registers the sender before dispatching, so the condition was always false and the reply carrying our public key was never sent. The initiating peer stayed keyless, its first encrypted send failed with `PublicKeyUnavailable`, the placeholder row was rolled back, and the user saw "Encryption key pending" with no way out. Every fresh handshake is now answered exactly once, the answer is written straight to the socket address that delivered the handshake (not through `peerMap`), and the handshake also refreshes the peer's real display name/avatar in discovery.
+- [Fix] BLE messages are now encrypted — `BleTransportImpl` used to mark every connected peer as encryption-unsupported, forcing all BLE traffic onto the plaintext consent path. It now carries the shared `HandshakeProtocol`: our key is sent on connect, on the first inbound payload when the alias was unknown, and as a reply to a fresh handshake; inbound keys are absorbed before the payload reaches the repository. Peers that stay silent for a 10s grace window are marked legacy so the explicit plaintext consent still works; a late handshake clears that flag.
+- [Refactor] Shared `HandshakeProtocol` (parse JSON + legacy `HELO_`, absorb key or mark legacy, needs-reply rule, reply loop prevention via `Handshake.isReply`, name-only display payload) — LAN and BLE no longer have two divergent handshake implementations.
+- [Test] Encryption tests that can actually fail — new two-device crypto tests use two independent Tink keysets and encrypt/decrypt both directions (the old roundtrip tests stored the local device's own key as the peer key, so they never exercised cross-device correctness); `HandshakeProtocolTest` pins the parse/absorb/reply contract; LAN integration tests prove a fresh handshake is answered at the source address and a reply is never answered again.
+- [Fix] V1.1.5 wire compatibility — the reply marker now lives in the existing `Handshake.version` Int (4 = fresh, 5 = reply) instead of a new JSON field. V1.1.5 decodes `Handshake` with a strict `Json`, so an extra field made it throw, treat the peer as keyless and delete its stored key. A strict-decode regression test pins this.
+- [Fix] Malformed or corrupt handshakes no longer wipe a good key — parsing now returns a typed outcome; malformed input is ignored (name shown as Unknown, no key-state change). Only a recognized keyless handshake marks a peer legacy.
+- [Fix] Lost handshake replies no longer strand a peer — both transports make one bounded retry; BLE clears its send dedupe on failure so the next inbound payload re-offers the key. LAN replies are written on a child coroutine, so a peer whose TCP connect blackholes cannot block the serial ingress collector for other devices.
+- [Fix] BLE duplicate peer row — scan-time `ble_*` ids are ignored for MACs whose real mesh UUID is already known, so the duplicate chat row (whose id was never keyed) no longer reappears and fails with "key pending".
+- [Fix] Key-pending Retry is no longer a dead button — the rolled-back text and reply target are preserved; the Snackbar offers Retry only when it can act, and Retry replays the original send. A Snackbar with no action is dismissible. Stale retry state is cleared when a new send starts.
+- [Fix] BLE re-discovery after a disconnect — the synthetic-id duplicate guard is now gated on the real peer still being present, and the MAC aliases are removed when the last link closes, so a peer that goes out of range and comes back is scanned, re-registered and auto-connected again.
+- [Fix] A keystore read failure no longer emits a keyless handshake — the send is skipped instead, so the receiver keeps the key it already has for us, and the BLE link stays eligible for another handshake. LAN avatar requests are also written off the serial ingress collector.
+- [Fix] BLE disconnect now emits `DeviceLost` for the peer before clearing its aliases — the discovery row is removed instead of surviving while the next scan re-adds the peer under a synthetic `ble_*` id.
+- [Refactor] Forwarding removed — the 730-line dialog, its ViewModel state and the duplicated send/encryption/media-copy path in `ChatRepositoryImpl`/`ChatManagementRepository` were deleted (selection mode keeps copy and delete). The feature duplicated the message pipeline and had no users.
+- [Fix] Opening a chat with an album message could crash — `AlbumMediaGrid` was a `LazyVerticalGrid` nested inside the message `LazyColumn`, which measures items with an infinite height constraint; replaced with a non-lazy 3-column grid.
 - [Feat] V5 wire format with file metadata and improved retry — new payload version carrying file metadata (name, size, mimeType) and retry semantics.
 - [Fix] Delete-for-everyone, search flow, and device-lost race — chat deletion, search result delivery, and transport device-lost timing.
 - [Test] Migration and delete-message tests — Room migration validation and delete-message branching coverage.
 
-
 V1.1.5
+
 - [Fix] ChatRepository send error handling — unpack `runCatching` `Result<Unit>` to mark failed transport sends as `FAILED` and queue retry, plus unit tests for send paths, transport capabilities, and discovery refresh.
 - [Test] LAN/socket tests — failure-window expiry, dead-peer threshold behavior, and socket frame edge cases.
 - [Fix] `ReplyReceiver` inline-reply errors are now always surfaced — both null-app branches (pre-`goAsync` and inside the coroutine on `Dispatchers.Main`) emit a localized error notification instead of returning silently; error posting goes through `postNotificationWrapper` and degrades to a log rather than a crash, and `successNotificationSink` is invoked exactly once (`ReplyReceiverTest` 15 cases, Robolectric SDK 33, plus 3 new edge cases: rate-limit, non-`MeshifyApp` context via `ContextWrapper`, sanitized-to-empty control-char input; `TestReplyApp` sets `MeshifyApp.instance`; `MeshifyApp` opened for test subclassing).
@@ -59,6 +74,7 @@ V1.1.5
 - [Refactor] Renamed `PermissionChecker` to `WifiPermissionChecker` (audit item M5) — the class only ever checked WiFi/network permissions (ACCESS_WIFI_STATE, ACCESS_NETWORK_STATE, NEARBY_WIFI_DEVICES / legacy ACCESS_FINE_LOCATION) for LAN real-device testing and never checked BLUETOOTH_SCAN/CONNECT/ADVERTISE; the generic name implied broader coverage, so the rename makes the scope honest. BT-permission gating for the BLE transport remains the responsibility of `MeshifyApp.missingBluetoothPermissions()` (not a preflight concern). Updated the sole call site in `PreFlightChecker`
 
 #V1.1.4
+
 - [Fix] Real-device testing harness hardened — discoverPeers now launches collectors as child coroutines within the timeout scope, ensuring automatic teardown on timeout and eliminating zombie scanners; switched event flow from StateFlow to SharedFlow to prevent event gaps during transport swaps
 - [Fix] Repaired module-wide Logger signatures in :feature:real-device-testing — corrected tag placement and argument order across ViewModel and ScenarioRunners to match project standards
 - [Fix] TransportManager concurrency hardened — transports registry switched from mutableMapOf to ConcurrentHashMap; per-transport event forwarders (onEach{emit}.launchIn) replace flatMapLatest/registryVersion, eliminating the event gap that dropped events during BLE enable/disable swaps; managerScope is a stable SupervisorJob for the app lifetime
@@ -126,6 +142,7 @@ V1.1.5
 - [Feat] Replace default Android launcher icon with Meshify chat-bubble icon (from icon.svg): white adaptive-icon background + dark-stroke bubble foreground; monochrome layer makes it a dynamic themed icon on Android 13+
 
 V1.1.3
+
 - [Chore] Remove docs/ from git tracking (gitignored, deleted from repository)
 - [Refactor] Delete SettingsComponents.kt (dead code — 0 callers, duplicated Dx* components)
 - [Refactor] Delete SettingsGroup.kt (replaced by Dx*; DeveloperScreen migrated)
@@ -152,6 +169,7 @@ V1.1.3
 - [Chore] Add com.materialkolor:material-kolor 5.0.0 to libs.versions.toml (:core:ui)
 
 V1.1.2
+
 - [Refactor] Update MeshifySettingsGroup/SettingsItem typography tokens: labelLarge→labelMedium, ExtraBold→Bold, surfaceContainerLow→surfaceContainer, bodySmall→bodyMedium
 - [Chore] Bump version to 1.1.2 (versionCode 12)
 - [Refactor] Remove dead composables from core:ui: MeshifyCard, MeshifyListItem, MeshifySectionHeader, MeshifyPill, QrCodeDisplay (all unused)
@@ -183,7 +201,7 @@ V1.1.2
 - [Fix] Search results list now uses its own LazyListState so results start at the top instead of inheriting the message list scroll position
 - [Fix] BackHandler draft-discard confirmation threshold raised from 50 to 1024 characters
 - [Fix] Copy/forward success messages now shown via a dedicated successMessage snackbar instead of being misrouted through sendError (which showed an error-style snackbar with a Retry action)
-- [Docs]: Add real codebase documentation under docs/ (architecture, core:*, feature:*, app) extracted from actual source
+- [Docs]: Add real codebase documentation under docs/ (architecture, core:_, feature:_, app) extracted from actual source
 - [Chore]: Clean up .gitignore — dedupe entries, collapse .idea/* into .idea/, normalize OS/secret ignore rules
 - [Refactor] Remove dead code across core/ui/: AvatarSizes, SeedColorPresets, Elevation.Level4/5, Shapes.CardLarge, StatusOffline, StatusTyping, SwipeState/LocalSwipeState, galleryScale/videoScale/fileScale animations, selectedFullImage state from AlbumMediaGrid
 - [Refactor] Delete MeshifyThemeConfig and all unused parameters from MeshifyTheme()
@@ -203,7 +221,7 @@ V1.1.2
 - [Chore] Dead code (requestClearAllData, copySelectedMessages no-op) removed
 - [Chore] Dead code (ChatAttachmentsViewModel, ChatInputViewModel, ChatMessagesViewModel, associated Uistate, test files, sendImage/sendVideo) removed
 - [Chore] forwardMediaContext now handles album messages with no mediaPath
-- [Feat] Added generic file picker (*/*) to ChatInputBar with AttachFile icon in MediaStagingChatInput
+- [Feat] Added generic file picker (_/_) to ChatInputBar with AttachFile icon in MediaStagingChatInput
 - [Fix] Add missing English string resources to fix 24 ExtraTranslation lint errors in core:ui module
 - [Fix] Messages no longer silently lost on send failure — error shown, input text preserved
 - [Fix] Settings changes (theme, BLE, notifications, etc.) now show error snackbar on DataStore failure

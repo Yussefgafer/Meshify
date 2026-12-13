@@ -3,6 +3,8 @@ package com.p2p.meshify.core.network.ble
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.ISettingsRepository
@@ -31,7 +33,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @OptIn(ExperimentalCoroutinesApi::class)
 class BleTransportImplTest {
-
     private lateinit var context: Context
     private lateinit var settingsRepository: ISettingsRepository
     private var isAdapterEnabled = false
@@ -77,8 +78,7 @@ class BleTransportImplTest {
         unmockkStatic(android.util.Log::class)
     }
 
-    private fun newTransport(): BleTransportImpl =
-        BleTransportImpl(context, settingsRepository, peerId = "test-peer-id-1234")
+    private fun newTransport(): BleTransportImpl = BleTransportImpl(context, settingsRepository, peerId = "test-peer-id-1234")
 
     @Test
     fun transportMetadata_correct() {
@@ -139,54 +139,61 @@ class BleTransportImplTest {
     }
 
     @Test
-    fun startStop_idempotent_withoutAdapter() = runTest {
-        val t = newTransport()
-        // Without enabled adapter, start() will attempt GATT server creation and fail,
-        // but must not throw.
-        t.start()
-        assertFalse(t.runtimeActive.value)
-        // Second start is idempotent when already failed? First may not set isStarted,
-        // so second attempts again — must not throw either.
-        t.start()
-        t.stop()
-        assertFalse(t.runtimeActive.value)
-        // Stop again is no-op
-        t.stop()
-    }
+    fun startStop_idempotent_withoutAdapter() =
+        runTest {
+            val t = newTransport()
+            // Without enabled adapter, start() will attempt GATT server creation and fail,
+            // but must not throw.
+            t.start()
+            assertFalse(t.runtimeActive.value)
+            // Second start is idempotent when already failed? First may not set isStarted,
+            // so second attempts again — must not throw either.
+            t.start()
+            t.stop()
+            assertFalse(t.runtimeActive.value)
+            // Stop again is no-op
+            t.stop()
+        }
 
     @Test
-    fun sendPayload_unknownPeer_returnsFailure() = runTest {
-        val t = newTransport()
-        val payload = Payload(senderId = "self", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
-        val result = t.sendPayload("unknown-peer", payload)
-        assertTrue(result.isFailure)
-    }
+    fun sendPayload_unknownPeer_returnsFailure() =
+        runTest {
+            val t = newTransport()
+            val payload = Payload(senderId = "self", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            val result = t.sendPayload("unknown-peer", payload)
+            assertTrue(result.isFailure)
+        }
 
     @Test
-    fun sendPayload_withoutClient_notInitialized() = runTest {
-        val t = newTransport()
-        val payload = Payload(senderId = "self", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
-        // No start() called, bleGattClient is null
-        val result = t.sendPayload("any-peer", payload)
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull()!!.message!!.contains("not initialized", ignoreCase = true) ||
-                   result.exceptionOrNull()!!.message!!.contains("Unknown peer", ignoreCase = true))
-    }
+    fun sendPayload_withoutClient_notInitialized() =
+        runTest {
+            val t = newTransport()
+            val payload = Payload(senderId = "self", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            // No start() called, bleGattClient is null
+            val result = t.sendPayload("any-peer", payload)
+            assertTrue(result.isFailure)
+            assertTrue(
+                result.exceptionOrNull()!!.message!!.contains("not initialized", ignoreCase = true) ||
+                    result.exceptionOrNull()!!.message!!.contains("Unknown peer", ignoreCase = true),
+            )
+        }
 
     @Test
-    fun startDiscovery_idempotent() = runTest {
-        val t = newTransport()
-        t.startDiscovery()
-        t.startDiscovery()
-        t.stopDiscovery()
-        t.stopDiscovery()
-    }
+    fun startDiscovery_idempotent() =
+        runTest {
+            val t = newTransport()
+            t.startDiscovery()
+            t.startDiscovery()
+            t.stopDiscovery()
+            t.stopDiscovery()
+        }
 
     @Test
-    fun stopDiscovery_withoutStart_doesNotThrow() = runTest {
-        val t = newTransport()
-        t.stopDiscovery()
-    }
+    fun stopDiscovery_withoutStart_doesNotThrow() =
+        runTest {
+            val t = newTransport()
+            t.stopDiscovery()
+        }
 
     @Test
     fun construction_producesUsableInstance() {
@@ -196,34 +203,75 @@ class BleTransportImplTest {
     }
 
     @Test
-    fun handleBluetoothStateChange_stateOff_isNoOp() = runTest {
+    fun freshHandshake_nullKeyBuild_leavesLinkEligibleForRetry() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            every { cipher.getPublicKeyBase64() } throws IllegalStateException("keystore unavailable")
+
+            val t =
+                BleTransportImpl(
+                    context,
+                    settingsRepository,
+                    peerId = "id",
+                    peerPublicKeyStore = mockk<PeerPublicKeyStore>(relaxed = true),
+                    messageCipher = cipher,
+                )
+
+            t.sendHandshakeOnce("peer-id", "AA:BB:CC:DD:EE:FF", isReply = false)
+
+            val field = BleTransportImpl::class.java.getDeclaredField("handshakeSentMacs")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val deduped = field.get(t) as MutableSet<String>
+            assertTrue("No handshake was sent, so the link must stay eligible for retry", deduped.isEmpty())
+        }
+
+    @Test
+    fun syntheticDiscovery_suppressedOnlyWhileRealPeerIsPresent() {
         val t = newTransport()
-        t.handleBluetoothStateChange(BluetoothAdapter.STATE_OFF)
-        assertFalse(t.runtimeActive.value)
+        val realId = "real-mesh-uuid"
+
+        assertTrue(t.shouldSuppressSyntheticDiscovery("ble_0011223344556677", realId, setOf(realId)))
+        // After the last link closes the real id is no longer present: the
+        // next scan must re-register the peer and auto-connect.
+        assertFalse(t.shouldSuppressSyntheticDiscovery("ble_0011223344556677", realId, emptySet()))
+        // Genuine advertised ids are never treated as duplicates.
+        assertFalse(t.shouldSuppressSyntheticDiscovery(realId, realId, setOf(realId)))
     }
 
     @Test
-    fun handleBluetoothStateChange_stateOn_whenNotWanted_isNoOp() = runTest {
-        val t = newTransport()
-        t.handleBluetoothStateChange(BluetoothAdapter.STATE_ON)
-        assertFalse(t.runtimeActive.value)
-    }
+    fun handleBluetoothStateChange_stateOff_isNoOp() =
+        runTest {
+            val t = newTransport()
+            t.handleBluetoothStateChange(BluetoothAdapter.STATE_OFF)
+            assertFalse(t.runtimeActive.value)
+        }
 
     @Test
-    fun handleBluetoothStateChange_stateTurningOff_tearsDown() = runTest {
-        val t = newTransport()
-        t.handleBluetoothStateChange(BluetoothAdapter.STATE_TURNING_OFF)
-        assertFalse(t.runtimeActive.value)
-        assertTrue(t.onlinePeers.value.isEmpty())
-    }
+    fun handleBluetoothStateChange_stateOn_whenNotWanted_isNoOp() =
+        runTest {
+            val t = newTransport()
+            t.handleBluetoothStateChange(BluetoothAdapter.STATE_ON)
+            assertFalse(t.runtimeActive.value)
+        }
 
     @Test
-    fun onlinePeers_reflectsTransportLifecycle() = runTest {
-        val t = newTransport()
-        assertTrue(t.onlinePeers.value.isEmpty())
-        t.start()
-        assertTrue(t.onlinePeers.value.isEmpty())
-        t.stop()
-        assertTrue(t.onlinePeers.value.isEmpty())
-    }
+    fun handleBluetoothStateChange_stateTurningOff_tearsDown() =
+        runTest {
+            val t = newTransport()
+            t.handleBluetoothStateChange(BluetoothAdapter.STATE_TURNING_OFF)
+            assertFalse(t.runtimeActive.value)
+            assertTrue(t.onlinePeers.value.isEmpty())
+        }
+
+    @Test
+    fun onlinePeers_reflectsTransportLifecycle() =
+        runTest {
+            val t = newTransport()
+            assertTrue(t.onlinePeers.value.isEmpty())
+            t.start()
+            assertTrue(t.onlinePeers.value.isEmpty())
+            t.stop()
+            assertTrue(t.onlinePeers.value.isEmpty())
+        }
 }

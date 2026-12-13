@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
+import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 import com.p2p.meshify.testing.MainDispatcherRule
@@ -98,7 +99,6 @@ class ChatViewModelSendPathTest {
         coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.deleteMessage(any(), any()) } returns Result.success(Unit)
-        coEvery { repository.forwardMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.addReaction(any(), any()) } returns Result.success(Unit)
     }
@@ -150,6 +150,34 @@ class ChatViewModelSendPathTest {
 
         coVerify(exactly = 1) { repository.sendMessage(any(), any(), any(), any()) }
         assertFalse(vm.uiState.value.isSending)
+    }
+
+    // ===== key-pending recovery =====
+
+    @Test
+    fun `key-pending send preserves text and retryKeyPendingSend replays it`() = runTest {
+        val vm = newVm()
+        advanceUntilIdle()
+
+        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+            Result.failure(PeerPublicKeyUnavailableException(peerId))
+
+        vm.onInputChanged("secret text")
+        vm.sendMessage()
+        advanceUntilIdle()
+
+        assertEquals("secret text", vm.uiState.value.inputText)
+        assertNotNull(vm.uiState.value.pendingKeyRetry)
+        assertNull(vm.uiState.value.failedMessageId)
+        assertNotNull(vm.uiState.value.sendError)
+
+        coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.success(Unit)
+        vm.retryKeyPendingSend()
+        advanceUntilIdle()
+
+        coVerify(exactly = 2) { repository.sendMessage(peerId, "Alice", "secret text", null) }
+        assertNull(vm.uiState.value.pendingKeyRetry)
+        assertNull(vm.uiState.value.sendError)
     }
 
     // ===== stageAttachment =====

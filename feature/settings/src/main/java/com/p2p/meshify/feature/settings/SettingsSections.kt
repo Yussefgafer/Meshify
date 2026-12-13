@@ -59,6 +59,7 @@ import com.p2p.meshify.core.ui.components.SeedColorPickerGrid
 import com.p2p.meshify.core.ui.designsystem.components.DxInlineOptionGroup
 import com.p2p.meshify.core.ui.designsystem.components.DxInlineSlider
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
+import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
 import com.p2p.meshify.core.ui.designsystem.components.DxSwitchSettingItem
@@ -79,10 +80,10 @@ import java.text.NumberFormat
 private fun InlineSettingRow(
     icon: ImageVector,
     title: String,
-    position: DxSettingsRowPosition,
     modifier: Modifier = Modifier,
     control: @Composable ColumnScope.() -> Unit
 ) {
+    val position = rememberDxSettingsRowPosition()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -168,7 +169,6 @@ fun IdentitySection(
         InlineSettingRow(
             icon = Icons.Filled.Person,
             title = stringResource(R.string.setting_display_name),
-            position = DxSettingsRowPosition.Single
         ) {
             InlineNameField(
                 value = state.displayName,
@@ -195,7 +195,6 @@ fun AppearanceSection(
     InlineSettingRow(
         icon = Icons.Filled.Palette,
         title = stringResource(R.string.settings_theme_mode),
-        position = DxSettingsRowPosition.First
     ) {
         DxInlineOptionGroup(
             options = ThemeMode.entries,
@@ -224,7 +223,6 @@ fun AppearanceSection(
         subtitle = stringResource(R.string.settings_dynamic_colors_desc),
         checked = state.dynamicColorEnabled,
         onCheckedChange = { viewModel.setDynamicColor(it) },
-        position = if (pickerVisible) DxSettingsRowPosition.Middle else DxSettingsRowPosition.Last
     )
 
     // Flattened into the group: a Surface inside the section Surface was a
@@ -289,7 +287,6 @@ fun NetworkSection(
             subtitle = stringResource(R.string.setting_bluetooth_desc),
             checked = state.bleEnabled,
             onCheckedChange = { viewModel.setBleEnabled(it) },
-            position = DxSettingsRowPosition.First
         )
 
         // No dead control: transport mode is meaningless while BLE is off.
@@ -297,7 +294,6 @@ fun NetworkSection(
             InlineSettingRow(
                 icon = Icons.AutoMirrored.Filled.BluetoothSearching,
                 title = stringResource(R.string.setting_bluetooth_status_title),
-                position = DxSettingsRowPosition.Last
             ) {
                 DxInlineOptionGroup(
                     options = TransportMode.entries.toList(),
@@ -341,13 +337,13 @@ fun AppSettingsSection(
         InlineSettingRow(
             icon = Icons.Filled.Language,
             title = stringResource(R.string.setting_language),
-            position = DxSettingsRowPosition.First
         ) {
             DxInlineOptionGroup(
                 options = listOf("en", "ar"),
                 selected = state.appLanguage,
                 labelOf = { lang -> if (lang == "ar") arabicLabel else englishLabel },
                 iconOf = { lang -> if (lang == "ar") Icons.Filled.Translate else Icons.Filled.Language },
+                shortLabelOf = { lang -> if (lang == "ar") "ع" else "EN" },
                 onSelect = onLanguageSelected
             )
         }
@@ -361,7 +357,6 @@ fun AppSettingsSection(
         InlineSettingRow(
             icon = Icons.Filled.TextFields,
             title = fontSizeLabel,
-            position = DxSettingsRowPosition.Middle
         ) {
             val percent = stringResource(
                 R.string.settings_font_size_value,
@@ -386,7 +381,6 @@ fun AppSettingsSection(
                 else stringResource(R.string.settings_status_disabled),
             checked = state.notificationsEnabled,
             onCheckedChange = { viewModel.setNotificationsEnabled(it) },
-            position = DxSettingsRowPosition.Middle
         )
 
         DxSwitchSettingItem(
@@ -395,7 +389,6 @@ fun AppSettingsSection(
             subtitle = stringResource(R.string.setting_haptic_feedback_desc),
             checked = state.hapticFeedbackEnabled,
             onCheckedChange = { viewModel.setHapticFeedback(it) },
-            position = DxSettingsRowPosition.Middle
         )
 
         DxSwitchSettingItem(
@@ -405,7 +398,6 @@ fun AppSettingsSection(
             checked = state.notificationSound,
             enabled = state.notificationsEnabled,
             onCheckedChange = { viewModel.setNotificationSound(it) },
-            position = DxSettingsRowPosition.Middle
         )
 
         DxSwitchSettingItem(
@@ -415,7 +407,6 @@ fun AppSettingsSection(
             checked = state.notificationVibrate,
             enabled = state.notificationsEnabled,
             onCheckedChange = { viewModel.setNotificationVibrate(it) },
-            position = DxSettingsRowPosition.Middle
         )
 
         DxSettingsItem(
@@ -424,7 +415,6 @@ fun AppSettingsSection(
             subtitle = stringResource(R.string.setting_clear_cache_desc),
             onClick = onClearCache,
             showChevron = true,
-            position = DxSettingsRowPosition.Last
         )
     }
 }
@@ -461,7 +451,6 @@ fun AboutSection(
                 }
             },
             showChevron = true,
-            position = DxSettingsRowPosition.First
         )
 
         DxSettingsItem(
@@ -470,7 +459,6 @@ fun AboutSection(
             subtitle = stringResource(R.string.settings_label_github_desc),
             onClick = onOpenGithub,
             showChevron = true,
-            position = DxSettingsRowPosition.Last
         )
     }
 }

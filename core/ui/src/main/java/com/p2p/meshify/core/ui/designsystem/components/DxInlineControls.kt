@@ -11,6 +11,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
@@ -37,6 +38,8 @@ fun <T> DxInlineOptionGroup(
     selected: T,
     labelOf: (T) -> String,
     iconOf: (T) -> ImageVector,
+    /** Short visible text for options whose icon alone is ambiguous (e.g. EN / ع). */
+    shortLabelOf: (T) -> String? = { null },
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -72,11 +75,16 @@ fun <T> DxInlineOptionGroup(
                         contentDescription = labelOf(option)
                     }
             ) {
-                Icon(
-                    imageVector = iconOf(option),
-                    contentDescription = null,
-                    modifier = Modifier.size(AppConfig.SettingsUi.INLINE_ICON_MIN_DP.dp)
-                )
+                val shortLabel = shortLabelOf(option)
+                if (shortLabel != null) {
+                    Text(shortLabel, style = MaterialTheme.typography.labelLargeEmphasized)
+                } else {
+                    Icon(
+                        imageVector = iconOf(option),
+                        contentDescription = null,
+                        modifier = Modifier.size(AppConfig.SettingsUi.INLINE_ICON_MIN_DP.dp)
+                    )
+                }
             }
         }
     }

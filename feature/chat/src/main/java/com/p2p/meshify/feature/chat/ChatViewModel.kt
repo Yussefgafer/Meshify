@@ -13,16 +13,14 @@ import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
-import com.p2p.meshify.domain.repository.IChatRepository
-import com.p2p.meshify.core.ui.components.ForwardDialogState
+import com.p2p.meshify.core.ui.model.StagedAttachment
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.AppConstants
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.TransportType
+import com.p2p.meshify.domain.repository.IChatRepository
 import com.p2p.meshify.domain.security.model.SecurityEvent
-import com.p2p.meshify.core.ui.model.MessageUiModel
-import com.p2p.meshify.core.ui.model.StagedAttachment
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -30,17 +28,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.time.Duration.Companion.milliseconds
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Debounce interval for search input to avoid excessive DB queries */
 private const val SEARCH_DEBOUNCE_MS = 300L
@@ -52,7 +50,9 @@ private const val MESSAGE_PAGE_SIZE = 100
  * One-shot event emitted after older history is prepended, carrying the number
  * of inserted items so the screen can restore scroll position without a jump.
  */
-data class HistoryPrepended(val count: Int)
+data class HistoryPrepended(
+    val count: Int,
+)
 
 /** Maximum number of transport type entries to keep in state map */
 private const val TRANSPORT_HISTORY_MAX_SIZE = 100
@@ -85,964 +85,977 @@ data class ChatUiState(
     val messagesError: String? = null,
     /** Set when the peer's handshake signaled no encryption support; the send
      *  is blocked until the user explicitly confirms "send unencrypted". */
-    val pendingUnencryptedSend: PendingUnencryptedSend? = null
+    val pendingUnencryptedSend: PendingUnencryptedSend? = null,
+    /** A send rolled back because the peer key had not arrived. Its text and
+     *  reply target are kept so the Snackbar's Retry actually re-sends it. */
+    val pendingKeyRetry: PendingKeyRetry? = null,
 )
 
 /** Holds the text of a send that was blocked waiting for unencrypted consent. */
 data class PendingUnencryptedSend(
     val text: String,
-    val replyToId: String?
+    val replyToId: String?,
+)
+
+/** Holds a send whose encryption was rolled back while waiting for a peer key. */
+data class PendingKeyRetry(
+    val text: String,
+    val replyTo: MessageEntity?,
 )
 
 @OptIn(FlowPreview::class)
 @HiltViewModel
-class ChatViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
-    private val savedStateHandle: SavedStateHandle,
-    private val repository: IChatRepository
-) : ViewModel() {
+class ChatViewModel
+    @Inject
+    constructor(
+        @ApplicationContext private val context: Context,
+        private val savedStateHandle: SavedStateHandle,
+        private val repository: IChatRepository,
+    ) : ViewModel() {
+        // Peer ID and name from navigation arguments via SavedStateHandle
+        val peerId: String = savedStateHandle.get<String>("peerId") ?: ""
+        val peerName: String = savedStateHandle.get<String>("peerName") ?: context.getString(R.string.default_peer_name)
 
-    // Peer ID and name from navigation arguments via SavedStateHandle
-    val peerId: String = savedStateHandle.get<String>("peerId") ?: ""
-    val peerName: String = savedStateHandle.get<String>("peerName") ?: context.getString(R.string.default_peer_name)
+        // Draft seeded by a failed-reply notification retry (one-shot, via MainActivity)
+        private val initialDraft: String? = savedStateHandle.get<String>("draftText")
 
-    // Draft seeded by a failed-reply notification retry (one-shot, via MainActivity)
-    private val initialDraft: String? = savedStateHandle.get<String>("draftText")
+        // Resolves current transport type from app-level state for outgoing messages
+        private var _transportTypeProvider: (() -> TransportType)? = null
 
-    // Resolves current transport type from app-level state for outgoing messages
-    private var _transportTypeProvider: (() -> TransportType)? = null
-
-    fun setTransportTypeProvider(provider: () -> TransportType) {
-        _transportTypeProvider = provider
-    }
-
-    // Helper to access repository methods that are only available on ChatRepositoryImpl
-    // (query methods are not part of IChatRepository interface to avoid data-type coupling in domain layer)
-    private val chatRepo: ChatRepositoryImpl get() = repository as ChatRepositoryImpl
-
-    private val _uiState = MutableStateFlow(ChatUiState())
-    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
-
-    private val stageMutex = Mutex()
-    
-    // Forward dialog state
-    private val _forwardDialogState = MutableStateFlow(ForwardDialogState())
-    val forwardDialogState: StateFlow<ForwardDialogState> = _forwardDialogState.asStateFlow()
-    
-    // Multi-select mode
-    private val _selectedMessages = MutableStateFlow<Set<String>>(emptySet())
-    val selectedMessages: StateFlow<Set<String>> = _selectedMessages.asStateFlow()
-
-    val isInSelectionMode: Boolean
-        get() = _selectedMessages.value.isNotEmpty()
-
-    // Upload progress tracking - maps messageId to progress percentage (0-100)
-    // Throttled to 10 updates/second to avoid unnecessary recompositions
-    private val _uploadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val uploadProgress: StateFlow<Map<String, Int>> = _uploadProgress
-        .sample(100.milliseconds)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
-
-    // ==================== Search State ====================
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
-
-    private val _searchResults = MutableStateFlow<List<MessageEntity>>(emptyList())
-    val searchResults: StateFlow<List<MessageEntity>> = _searchResults.asStateFlow()
-
-    private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
-
-    private var searchCollectionJob: kotlinx.coroutines.Job? = null
-
-    // Tracks active upload jobs so cancelUpload() can cancel them
-    // ConcurrentHashMap for thread safety — invokeOnCompletion may run on a different dispatcher
-    private val uploadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-
-    private var messageObservationJob: Job? = null
-
-    // Older-than-window pages, prepended on demand by [loadOlderMessages].
-    // Declared BEFORE init {}: the window collector below starts eagerly on
-    // Dispatchers.Main.immediate and reads olderPages during construction.
-    // Declaring it after init leaves its backing field null at that point and
-    // combine() crashes with NPE on null Flow.collect.
-    private val olderPages = MutableStateFlow<List<MessageEntity>>(emptyList())
-    private var isLoadingOlder = false
-    private var hasNoMoreHistory = false
-
-    // One-shot events for the screen to restore scroll position after a history prepend
-    private val _historyPrepends = MutableSharedFlow<HistoryPrepended>(extraBufferCapacity = 8)
-    val historyPrepends: SharedFlow<HistoryPrepended> = _historyPrepends.asSharedFlow()
-
-    init {
-        initialDraft?.takeIf { it.isNotBlank() }?.let { draft ->
-            _uiState.update { it.copy(inputText = draft, draftText = draft) }
+        fun setTransportTypeProvider(provider: () -> TransportType) {
+            _transportTypeProvider = provider
         }
-        if (peerId.isBlank()) {
-            _uiState.update { it.copy(isLoading = false, sendError = context.getString(R.string.error_unknown)) }
-        } else {
-            // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
-            // older pages are prepended on demand via loadOlderMessages().
-            observeMessageWindow()
 
-            // Batched album attachments: one IN query per change of the visible groupIds
-            // instead of one query per album bubble. Entries for groups still visible persist.
-            viewModelScope.launch {
-                _uiState
-                    .map { state -> state.messages.mapNotNull { it.groupId }.filter { it.isNotBlank() }.distinct() }
-                    .distinctUntilChanged()
-                    .collectLatest { groupIds ->
-                        if (groupIds.isEmpty()) return@collectLatest
-                        val fetched = withContext(Dispatchers.IO) {
-                            chatRepo.getAttachmentsForGroups(groupIds)
-                        }.groupBy { it.messageId.orEmpty() }
-                        _uiState.update { state ->
-                            val visible = groupIds.toSet()
-                            val merged = (state.attachmentsByGroupId + fetched).filterKeys { it in visible }
-                            state.copy(attachmentsByGroupId = merged)
+        // Helper to access repository methods that are only available on ChatRepositoryImpl
+        // (query methods are not part of IChatRepository interface to avoid data-type coupling in domain layer)
+        private val chatRepo: ChatRepositoryImpl get() = repository as ChatRepositoryImpl
+
+        private val _uiState = MutableStateFlow(ChatUiState())
+        val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+        private val stageMutex = Mutex()
+
+        // Multi-select mode
+        private val _selectedMessages = MutableStateFlow<Set<String>>(emptySet())
+        val selectedMessages: StateFlow<Set<String>> = _selectedMessages.asStateFlow()
+
+        val isInSelectionMode: Boolean
+            get() = _selectedMessages.value.isNotEmpty()
+
+        // Upload progress tracking - maps messageId to progress percentage (0-100)
+        // Throttled to 10 updates/second to avoid unnecessary recompositions
+        private val _uploadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+        val uploadProgress: StateFlow<Map<String, Int>> =
+            _uploadProgress
+                .sample(100.milliseconds)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+        // ==================== Search State ====================
+        private val _searchQuery = MutableStateFlow("")
+        val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+        private val _searchResults = MutableStateFlow<List<MessageEntity>>(emptyList())
+        val searchResults: StateFlow<List<MessageEntity>> = _searchResults.asStateFlow()
+
+        private val _isSearching = MutableStateFlow(false)
+        val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+        private var searchCollectionJob: kotlinx.coroutines.Job? = null
+
+        // Tracks active upload jobs so cancelUpload() can cancel them
+        // ConcurrentHashMap for thread safety — invokeOnCompletion may run on a different dispatcher
+        private val uploadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+        private var messageObservationJob: Job? = null
+
+        // Older-than-window pages, prepended on demand by [loadOlderMessages].
+        // Declared BEFORE init {}: the window collector below starts eagerly on
+        // Dispatchers.Main.immediate and reads olderPages during construction.
+        // Declaring it after init leaves its backing field null at that point and
+        // combine() crashes with NPE on null Flow.collect.
+        private val olderPages = MutableStateFlow<List<MessageEntity>>(emptyList())
+        private var isLoadingOlder = false
+        private var hasNoMoreHistory = false
+
+        // One-shot events for the screen to restore scroll position after a history prepend
+        private val _historyPrepends = MutableSharedFlow<HistoryPrepended>(extraBufferCapacity = 8)
+        val historyPrepends: SharedFlow<HistoryPrepended> = _historyPrepends.asSharedFlow()
+
+        init {
+            initialDraft?.takeIf { it.isNotBlank() }?.let { draft ->
+                _uiState.update { it.copy(inputText = draft, draftText = draft) }
+            }
+            if (peerId.isBlank()) {
+                _uiState.update { it.copy(isLoading = false, sendError = context.getString(R.string.error_unknown)) }
+            } else {
+                // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
+                // older pages are prepended on demand via loadOlderMessages().
+                observeMessageWindow()
+
+                // Batched album attachments: one IN query per change of the visible groupIds
+                // instead of one query per album bubble. Entries for groups still visible persist.
+                viewModelScope.launch {
+                    _uiState
+                        .map { state ->
+                            state.messages
+                                .mapNotNull { it.groupId }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                        }.distinctUntilChanged()
+                        .collectLatest { groupIds ->
+                            if (groupIds.isEmpty()) return@collectLatest
+                            val fetched =
+                                withContext(Dispatchers.IO) {
+                                    chatRepo.getAttachmentsForGroups(groupIds)
+                                }.groupBy { it.messageId.orEmpty() }
+                            _uiState.update { state ->
+                                val visible = groupIds.toSet()
+                                val merged = (state.attachmentsByGroupId + fetched).filterKeys { it in visible }
+                                state.copy(attachmentsByGroupId = merged)
+                            }
                         }
-                    }
-            }
-
-            // Reply previews that fall outside the loaded window: resolve by id once.
-            // Targets that truly do not exist stay absent — the bubble handles null.
-            viewModelScope.launch {
-                _uiState
-                    .map { state ->
-                        val inWindow = state.messages.mapTo(mutableSetOf()) { it.id }
-                        state.messages.mapNotNull { it.replyToId }.filter { it !in inWindow }.distinct()
-                    }
-                    .distinctUntilChanged()
-                    .collectLatest { missingIds ->
-                        if (missingIds.isEmpty()) return@collectLatest
-                        val resolved = withContext(Dispatchers.IO) {
-                            chatRepo.getMessagesByIds(missingIds)
-                        }.associateBy { it.id }
-                        _uiState.update { it.copy(replyById = it.replyById + resolved) }
-                    }
-            }
-
-            // Collect online status
-            viewModelScope.launch {
-                repository.onlinePeers.collect { online ->
-                    _uiState.update { it.copy(isOnline = online.contains(peerId)) }
                 }
-            }
 
-            // Collect security events from repository
-            // SharedFlow is hot and never terminates — errors are handled in repository before emit
-            viewModelScope.launch {
-                repository.securityEvents.collect { event ->
-                    if (event.type == SecurityEvent.EventType.MESSAGE_SEND_FAILED) {
-                        _uiState.update {
-                            it.copy(
-                                sendError = context.getString(R.string.error_message_send_failed, event.reason),
-                                failedMessageId = event.messageId.ifBlank { null }
-                            )
+                // Reply previews that fall outside the loaded window: resolve by id once.
+                // Targets that truly do not exist stay absent — the bubble handles null.
+                viewModelScope.launch {
+                    _uiState
+                        .map { state ->
+                            val inWindow = state.messages.mapTo(mutableSetOf()) { it.id }
+                            state.messages
+                                .mapNotNull { it.replyToId }
+                                .filter { it !in inWindow }
+                                .distinct()
+                        }.distinctUntilChanged()
+                        .collectLatest { missingIds ->
+                            if (missingIds.isEmpty()) return@collectLatest
+                            val resolved =
+                                withContext(Dispatchers.IO) {
+                                    chatRepo.getMessagesByIds(missingIds)
+                                }.associateBy { it.id }
+                            _uiState.update { it.copy(replyById = it.replyById + resolved) }
                         }
-                        Logger.e("ChatViewModel -> Message send failed: ${event.messageId}")
+                }
+
+                // Collect online status
+                viewModelScope.launch {
+                    repository.onlinePeers.collect { online ->
+                        _uiState.update { it.copy(isOnline = online.contains(peerId)) }
                     }
                 }
+
+                // Collect security events from repository
+                // SharedFlow is hot and never terminates — errors are handled in repository before emit
+                viewModelScope.launch {
+                    repository.securityEvents.collect { event ->
+                        if (event.type == SecurityEvent.EventType.MESSAGE_SEND_FAILED) {
+                            _uiState.update {
+                                it.copy(
+                                    sendError = context.getString(R.string.error_message_send_failed, event.reason),
+                                    failedMessageId = event.messageId.ifBlank { null },
+                                )
+                            }
+                            Logger.e("ChatViewModel -> Message send failed: ${event.messageId}")
+                        }
+                    }
+                }
             }
         }
-    }
 
-    /**
-     * Observes the live message window and re-subscribes on failure.
-     *
-     * A collect that throws (or completes) used to end the only subscriber,
-     * leaving the chat empty for the rest of this ViewModel's lifetime. The
-     * loop below keeps it alive with capped exponential backoff, exposes a
-     * retryable error, and treats badge clearing as best-effort so a DB write
-     * failure there cannot kill the window observer.
-     */
-    private fun observeMessageWindow() {
-        messageObservationJob?.cancel()
-        messageObservationJob = viewModelScope.launch {
-            var backoffStep = 0
-            while (isActive) {
-                try {
-                    combine(
-                        olderPages,
-                        chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
-                    ) { older, latest ->
-                        (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
-                    }.collect { messages ->
-                        backoffStep = 0
-                        Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
-                        _uiState.update {
-                            it.copy(isLoading = false, messages = messages, messagesError = null)
-                        }
-                        // This screen is actively observing the table, so keep the
-                        // badge cleared live. Failure here is non-fatal: never let
-                        // it tear down the message observer.
+        /**
+         * Observes the live message window and re-subscribes on failure.
+         *
+         * A collect that throws (or completes) used to end the only subscriber,
+         * leaving the chat empty for the rest of this ViewModel's lifetime. The
+         * loop below keeps it alive with capped exponential backoff, exposes a
+         * retryable error, and treats badge clearing as best-effort so a DB write
+         * failure there cannot kill the window observer.
+         */
+        private fun observeMessageWindow() {
+            messageObservationJob?.cancel()
+            messageObservationJob =
+                viewModelScope.launch {
+                    var backoffStep = 0
+                    while (isActive) {
                         try {
-                            chatRepo.markChatAsRead(peerId)
+                            combine(
+                                olderPages,
+                                chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE),
+                            ) { older, latest ->
+                                (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
+                            }.collect { messages ->
+                                backoffStep = 0
+                                Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
+                                _uiState.update {
+                                    it.copy(isLoading = false, messages = messages, messagesError = null)
+                                }
+                                // This screen is actively observing the table, so keep the
+                                // badge cleared live. Failure here is non-fatal: never let
+                                // it tear down the message observer.
+                                try {
+                                    chatRepo.markChatAsRead(peerId)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Logger.w("ChatViewModel -> Could not mark chat as read for $peerId: ${e.message}")
+                                }
+                            }
+                            // Room flows never complete normally; resubscribe anyway rather
+                            // than leaving a permanently empty window.
+                            Logger.w("ChatViewModel -> Message window observer completed for $peerId; resubscribing")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Logger.w("ChatViewModel -> Could not mark chat as read for $peerId: ${e.message}")
+                            Logger.e("ChatViewModel -> Failed to observe messages for peer $peerId (attempt ${backoffStep + 1})", e)
+                        }
+
+                        _uiState.update {
+                            it.copy(isLoading = false, messagesError = context.getString(R.string.chat_messages_load_error_desc))
+                        }
+                        val backoff =
+                            minOf(
+                                OBSERVATION_RETRY_BASE_MS shl minOf(backoffStep, OBSERVATION_MAX_BACKOFF_SHIFT),
+                                OBSERVATION_RETRY_MAX_MS,
+                            )
+                        backoffStep = minOf(backoffStep + 1, OBSERVATION_MAX_BACKOFF_SHIFT)
+                        delay(backoff)
+                        _uiState.update { it.copy(isLoading = true) }
+                    }
+                }
+        }
+
+        /** Explicit retry from the error state — clears the error and shows the
+         *  loading indicator before cancelling any pending backoff. */
+        fun retryMessageObservation() {
+            _uiState.update { it.copy(messagesError = null, isLoading = true) }
+            observeMessageWindow()
+        }
+
+        fun onInputChanged(text: String) {
+            _uiState.update { it.copy(inputText = text, draftText = text) }
+        }
+
+        /**
+         * P2-11: Restore draft text from ViewModel state.
+         * Called when the Composable is first created to sync with saved state.
+         */
+        fun restoreDraftText(text: String) {
+            _uiState.update { it.copy(draftText = text) }
+        }
+
+        fun setReplyTo(message: MessageEntity?) {
+            _uiState.update { it.copy(replyTo = message) }
+        }
+
+        fun sendMessage() {
+            val state = _uiState.value
+            val hasText = state.inputText.isNotBlank()
+            val hasAttachments = state.stagedAttachments.isNotEmpty()
+
+            if (!hasText && !hasAttachments) return
+            if (state.isSending) return // Concurrent-send guard only — no wall-clock debounce so a deliberate Retry tap is never swallowed
+            if (state.pendingUnencryptedSend != null) return // Consent dialog up: the user must confirm/dismiss before another send can fire
+            _uiState.update {
+                it.copy(
+                    isSending = true, // Set synchronously BEFORE launch so two rapid taps cannot both pass the guard
+                    sendError = null,
+                    pendingKeyRetry = null,
+                )
+            }
+
+            viewModelScope.launch {
+                try {
+                    // Capture transport type before sending — race-free, no delay needed
+                    val transportType = _transportTypeProvider?.invoke() ?: TransportType.LAN
+
+                    if (hasAttachments) {
+                        // Send grouped message with attachments
+                        val attachments = state.stagedAttachments.map { it.bytes to it.type }
+                        val result = repository.sendGroupedMessage(peerId, peerName, state.inputText, attachments, state.replyTo?.id)
+                        if (result.isFailure) {
+                            val errorMessage =
+                                context
+                                    .getString(
+                                        R.string.error_message_send_failed,
+                                        result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                                    )
+                            // Albums have no single replayable payload — no Retry id offered
+                            _uiState.update {
+                                it.copy(isSending = false, sendError = errorMessage, inputText = state.inputText, failedMessageId = null)
+                            }
+                            return@launch
+                        }
+                        _uiState.update { it.copy(inputText = "", draftText = "", replyTo = null, stagedAttachments = emptyList()) }
+                    } else {
+                        // Send text message
+                        val result = repository.sendMessage(peerId, peerName, state.inputText, state.replyTo?.id)
+                        if (result.isFailure) {
+                            // Peer's handshake signaled no encryption support: the crypto
+                            // contract forbids auto-sending. Ask for explicit consent.
+                            if (result.exceptionOrNull() is PeerUnsupportedEncryptionException) {
+                                _uiState.update {
+                                    it.copy(
+                                        isSending = false,
+                                        sendError = null,
+                                        failedMessageId = null,
+                                        pendingUnencryptedSend =
+                                            PendingUnencryptedSend(
+                                                text = state.inputText,
+                                                replyToId = state.replyTo?.id,
+                                            ),
+                                    )
+                                }
+                                return@launch
+                            }
+                            if (result.exceptionOrNull() is PeerPublicKeyUnavailableException) {
+                                _uiState.update {
+                                    it.copy(
+                                        isSending = false,
+                                        sendError = context.getString(R.string.error_encryption_key_pending),
+                                        failedMessageId = null, // Placeholder row was rolled back — no stale failed-id to highlight
+                                        inputText = state.inputText,
+                                        draftText = state.inputText,
+                                        replyTo = state.replyTo,
+                                        pendingKeyRetry = PendingKeyRetry(state.inputText, state.replyTo),
+                                    )
+                                }
+                                return@launch
+                            }
+                            val errorMessage =
+                                context
+                                    .getString(
+                                        R.string.error_message_send_failed,
+                                        result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                                    )
+                            val failedId = resolveFailedMessageId()
+                            _uiState.update {
+                                it
+                                    .copy(
+                                        isSending = false,
+                                        sendError = errorMessage,
+                                        inputText = state.inputText,
+                                        failedMessageId = failedId,
+                                    )
+                            }
+                            return@launch
+                        }
+                        _uiState.update { it.copy(inputText = "", draftText = "", replyTo = null) }
+                    }
+
+                    // Record transport type for the newly sent message.
+                    // The repository insert is synchronous (suspend), so the message is already in the DB.
+                    val currentMessages = chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE).first()
+                    val lastSentMessage = currentMessages.firstOrNull { it.isFromMe } // window is DESC — newest first
+                    if (lastSentMessage != null) {
+                        _uiState.update { currentState ->
+                            val updated = currentState.transportUsed + (lastSentMessage.id to transportType)
+                            // Cap map size to prevent unbounded growth
+                            val capped =
+                                if (updated.size > TRANSPORT_HISTORY_MAX_SIZE) {
+                                    // Keep only the most recent entries by dropping oldest
+                                    updated.toList().takeLast(TRANSPORT_HISTORY_MAX_SIZE).toMap()
+                                } else {
+                                    updated
+                                }
+                            currentState.copy(transportUsed = capped)
                         }
                     }
-                    // Room flows never complete normally; resubscribe anyway rather
-                    // than leaving a permanently empty window.
-                    Logger.w("ChatViewModel -> Message window observer completed for $peerId; resubscribing")
+                } catch (e: Exception) {
+                    Logger.e("ChatViewModel -> Failed to send message", e)
+                    // P0-02: Show error message and restore text on failure
+                    val errorMessage =
+                        when {
+                            e.message?.contains("offline", ignoreCase = true) == true -> {
+                                context.getString(R.string.error_peer_offline_message_saved)
+                            }
+
+                            e.message?.contains("network", ignoreCase = true) == true ||
+                                e.message?.contains("connection", ignoreCase = true) == true -> {
+                                context.getString(R.string.error_network_retry)
+                            }
+
+                            else -> {
+                                context
+                                    .getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
+                            }
+                        }
+                    val failedId = if (hasAttachments) null else resolveFailedMessageId()
+                    _uiState.update {
+                        it.copy(
+                            isSending = false,
+                            sendError = errorMessage,
+                            inputText = state.inputText, // Restore text on failure
+                            failedMessageId = failedId,
+                        )
+                    }
+                } finally {
+                    // Re-enable button on success (text is cleared, so button will be disabled anyway)
+                    _uiState.update { it.copy(isSending = false) }
+                }
+            }
+        }
+
+        /**
+         * P0-08: Replays the ORIGINAL payload of the failed message identified by
+         * [messageId], read back from the repository — never whatever currently
+         * sits in the input box. Input text and staged attachments are untouched.
+         */
+        fun retryFailedMessage(messageId: String) {
+            if (_uiState.value.isSending) return // Same concurrent-send guard as sendMessage()
+
+            viewModelScope.launch {
+                _uiState.update { it.copy(isSending = true, sendError = null, failedMessageId = messageId) }
+                try {
+                    val result = chatRepo.retryFailedMessage(messageId, peerName)
+                    if (result.isFailure) {
+                        val errorMessage =
+                            context.getString(
+                                R.string.error_message_send_failed,
+                                result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                            )
+                        _uiState.update {
+                            it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
+                        }
+                    } else {
+                        _uiState.update { it.copy(isSending = false, failedMessageId = null) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Logger.e("ChatViewModel -> Failed to observe messages for peer $peerId (attempt ${backoffStep + 1})", e)
-                }
-
-                _uiState.update {
-                    it.copy(isLoading = false, messagesError = context.getString(R.string.chat_messages_load_error_desc))
-                }
-                val backoff = minOf(
-                    OBSERVATION_RETRY_BASE_MS shl minOf(backoffStep, OBSERVATION_MAX_BACKOFF_SHIFT),
-                    OBSERVATION_RETRY_MAX_MS
-                )
-                backoffStep = minOf(backoffStep + 1, OBSERVATION_MAX_BACKOFF_SHIFT)
-                delay(backoff)
-                _uiState.update { it.copy(isLoading = true) }
-            }
-        }
-    }
-
-    /** Explicit retry from the error state — clears the error and shows the
-     *  loading indicator before cancelling any pending backoff. */
-    fun retryMessageObservation() {
-        _uiState.update { it.copy(messagesError = null, isLoading = true) }
-        observeMessageWindow()
-    }
-
-    fun onInputChanged(text: String) {
-        _uiState.update { it.copy(inputText = text, draftText = text) }
-    }
-
-    /**
-     * P2-11: Restore draft text from ViewModel state.
-     * Called when the Composable is first created to sync with saved state.
-     */
-    fun restoreDraftText(text: String) {
-        _uiState.update { it.copy(draftText = text) }
-    }
-
-    fun setReplyTo(message: MessageEntity?) {
-        _uiState.update { it.copy(replyTo = message) }
-    }
-
-    fun sendMessage() {
-        val state = _uiState.value
-        val hasText = state.inputText.isNotBlank()
-        val hasAttachments = state.stagedAttachments.isNotEmpty()
-
-        if (!hasText && !hasAttachments) return
-        if (state.isSending) return // Concurrent-send guard only — no wall-clock debounce so a deliberate Retry tap is never swallowed
-        if (state.pendingUnencryptedSend != null) return // Consent dialog up: the user must confirm/dismiss before another send can fire
-        _uiState.update { it.copy(isSending = true) } // Set synchronously BEFORE launch so two rapid taps cannot both pass the guard
-
-        viewModelScope.launch {
-
-            try {
-                // Capture transport type before sending — race-free, no delay needed
-                val transportType = _transportTypeProvider?.invoke() ?: TransportType.LAN
-
-                if (hasAttachments) {
-                    // Send grouped message with attachments
-                    val attachments = state.stagedAttachments.map { it.bytes to it.type }
-                    val result = repository.sendGroupedMessage(peerId, peerName, state.inputText, attachments, state.replyTo?.id)
-                    if (result.isFailure) {
-                        val errorMessage = context.getString(R.string.error_message_send_failed, result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown))
-                        // Albums have no single replayable payload — no Retry id offered
-                        _uiState.update { it.copy(isSending = false, sendError = errorMessage, inputText = state.inputText, failedMessageId = null) }
-                        return@launch
-                    }
-                    _uiState.update { it.copy(inputText = "", draftText = "", replyTo = null, stagedAttachments = emptyList()) }
-                } else {
-                    // Send text message
-                    val result = repository.sendMessage(peerId, peerName, state.inputText, state.replyTo?.id)
-                    if (result.isFailure) {
-                        // Peer's handshake signaled no encryption support: the crypto
-                        // contract forbids auto-sending. Ask for explicit consent.
-                        if (result.exceptionOrNull() is PeerUnsupportedEncryptionException) {
-                            _uiState.update {
-                                it.copy(
-                                    isSending = false,
-                                    sendError = null,
-                                    failedMessageId = null,
-                                    pendingUnencryptedSend = PendingUnencryptedSend(
-                                        text = state.inputText,
-                                        replyToId = state.replyTo?.id
-                                    )
-                                )
-                            }
-                            return@launch
-                        }
-                        if (result.exceptionOrNull() is PeerPublicKeyUnavailableException) {
-                            _uiState.update {
-                                it.copy(
-                                    isSending = false,
-                                    sendError = context.getString(R.string.error_encryption_key_pending),
-                                    failedMessageId = null // Placeholder row was rolled back — no stale failed-id to highlight
-                                )
-                            }
-                            return@launch
-                        }
-                        val errorMessage = context.getString(R.string.error_message_send_failed, result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown))
-                        val failedId = resolveFailedMessageId()
-                        _uiState.update { it.copy(isSending = false, sendError = errorMessage, inputText = state.inputText, failedMessageId = failedId) }
-                        return@launch
-                    }
-                    _uiState.update { it.copy(inputText = "", draftText = "", replyTo = null) }
-                }
-
-                // Record transport type for the newly sent message.
-                // The repository insert is synchronous (suspend), so the message is already in the DB.
-                val currentMessages = chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE).first()
-                val lastSentMessage = currentMessages.firstOrNull { it.isFromMe } // window is DESC — newest first
-                if (lastSentMessage != null) {
-                    _uiState.update { currentState ->
-                        val updated = currentState.transportUsed + (lastSentMessage.id to transportType)
-                        // Cap map size to prevent unbounded growth
-                        val capped = if (updated.size > TRANSPORT_HISTORY_MAX_SIZE) {
-                            // Keep only the most recent entries by dropping oldest
-                            updated.toList().takeLast(TRANSPORT_HISTORY_MAX_SIZE).toMap()
-                        } else updated
-                        currentState.copy(transportUsed = capped)
-                    }
-                }
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel -> Failed to send message", e)
-                // P0-02: Show error message and restore text on failure
-                val errorMessage = when {
-                    e.message?.contains("offline", ignoreCase = true) == true ->
-                        context.getString(R.string.error_peer_offline_message_saved)
-                    e.message?.contains("network", ignoreCase = true) == true ||
-                    e.message?.contains("connection", ignoreCase = true) == true ->
-                        context.getString(R.string.error_network_retry)
-                    else -> context.getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
-                }
-                val failedId = if (hasAttachments) null else resolveFailedMessageId()
-                _uiState.update {
-                    it.copy(
-                        isSending = false,
-                        sendError = errorMessage,
-                        inputText = state.inputText, // Restore text on failure
-                        failedMessageId = failedId
-                    )
-                }
-            } finally {
-                // Re-enable button on success (text is cleared, so button will be disabled anyway)
-                _uiState.update { it.copy(isSending = false) }
-            }
-        }
-    }
-
-    /**
-     * P0-08: Replays the ORIGINAL payload of the failed message identified by
-     * [messageId], read back from the repository — never whatever currently
-     * sits in the input box. Input text and staged attachments are untouched.
-     */
-    fun retryFailedMessage(messageId: String) {
-        if (_uiState.value.isSending) return // Same concurrent-send guard as sendMessage()
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSending = true, sendError = null, failedMessageId = messageId) }
-            try {
-                val result = chatRepo.retryFailedMessage(messageId, peerName)
-                if (result.isFailure) {
-                    val errorMessage = context.getString(
-                        R.string.error_message_send_failed,
-                        result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown)
-                    )
+                    Logger.e("ChatViewModel -> Retry failed for message $messageId", e)
+                    val errorMessage =
+                        context.getString(
+                            R.string.error_message_send_failed,
+                            e.message ?: context.getString(R.string.error_unknown),
+                        )
                     _uiState.update {
                         it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
                     }
-                } else {
-                    _uiState.update { it.copy(isSending = false, failedMessageId = null) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel -> Retry failed for message $messageId", e)
-                val errorMessage = context.getString(
-                    R.string.error_message_send_failed,
-                    e.message ?: context.getString(R.string.error_unknown)
-                )
-                _uiState.update {
-                    it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
                 }
             }
         }
-    }
 
-    /**
-     * P0-08: Id of the most recent outgoing message persisted as FAILED —
-     * captured whenever a send failure is surfaced so Retry can replay
-     * exactly that message.
-     */
-    private suspend fun resolveFailedMessageId(): String? =
-        chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE).first()
-            .firstOrNull { it.isFromMe && it.status == MessageStatus.FAILED } // window is DESC — newest first
-            ?.id
+        /**
+         * P0-08: Id of the most recent outgoing message persisted as FAILED —
+         * captured whenever a send failure is surfaced so Retry can replay
+         * exactly that message.
+         */
+        private suspend fun resolveFailedMessageId(): String? =
+            chatRepo
+                .observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
+                .first()
+                .firstOrNull { it.isFromMe && it.status == MessageStatus.FAILED } // window is DESC — newest first
+                ?.id
 
-    /**
-     * User explicitly confirmed "Send unencrypted" after the peer's handshake
-     * signaled no encryption support. Replays the blocked text through
-     * [IChatRepository.sendMessageUnencrypted]; the message row that the
-     * blocked attempt dropped is re-created by the repository.
-     */
-    fun confirmSendUnencrypted() {
-        val pending = _uiState.value.pendingUnencryptedSend ?: return
-        if (_uiState.value.isSending) return
+        /**
+         * User explicitly confirmed "Send unencrypted" after the peer's handshake
+         * signaled no encryption support. Replays the blocked text through
+         * [IChatRepository.sendMessageUnencrypted]; the message row that the
+         * blocked attempt dropped is re-created by the repository.
+         */
+        fun confirmSendUnencrypted() {
+            val pending = _uiState.value.pendingUnencryptedSend ?: return
+            if (_uiState.value.isSending) return
 
-        // Clear the prompt immediately so the dialog closes; a repeat failure
-        // (rare) would re-prompt via the same exception path.
-        _uiState.update { it.copy(pendingUnencryptedSend = null, isSending = true) }
+            // Clear the prompt immediately so the dialog closes; a repeat failure
+            // (rare) would re-prompt via the same exception path.
+            _uiState.update { it.copy(pendingUnencryptedSend = null, isSending = true) }
 
-        viewModelScope.launch {
-            try {
-                val result = repository.sendMessageUnencrypted(peerId, peerName, pending.text, pending.replyToId)
-                if (result.isFailure) {
-                    val errorMessage = context.getString(R.string.error_message_send_failed, result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown))
-                    _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
-                } else {
-                    _uiState.update { it.copy(isSending = false, inputText = "", draftText = "", replyTo = null) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel -> Unencrypted send failed", e)
-                val errorMessage = when {
-                    e.message?.contains("offline", ignoreCase = true) == true ->
-                        context.getString(R.string.error_peer_offline_message_saved)
-                    else -> context.getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
-                }
-                _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
-            }
-        }
-    }
-
-    /** User declined the unencrypted send — drop the blocked draft prompt. */
-    fun dismissUnencryptedPrompt() {
-        _uiState.update { it.copy(pendingUnencryptedSend = null) }
-    }
-
-    fun stageAttachment(uri: Uri, type: MessageType) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStagingAttachment = true) }
-            val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(uri) }
-            _uiState.update { it.copy(isStagingAttachment = false) }
-            if (bytes == null) {
-                Logger.e("ChatViewModel -> Failed to read attachment: $uri")
-                return@launch
-            }
-            stageMutex.withLock {
-                val current = _uiState.value.stagedAttachments
-                if (current.size >= 10) return@launch // Limit to 10 attachments
-
-                val newAttachment = StagedAttachment(uri, bytes, type)
-                val updated = current + newAttachment
-                _uiState.update { it.copy(stagedAttachments = updated) }
-            }
-        }
-    }
-
-    /** Reads bytes from a content URI safely via streaming copy that aborts over the size limit. */
-    private fun readAttachmentBytes(uri: Uri): ByteArray? {
-        return try {
-            val maxBytes = AppConstants.MAX_FILE_SIZE_BYTES
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val buffer = ByteArray(8 * 1024)
-                var total = 0L
-                val out = java.io.ByteArrayOutputStream()
-                var read: Int
-                while (stream.read(buffer).also { read = it } != -1) {
-                    total += read
-                    if (total > maxBytes) {
-                        Logger.e("ChatViewModel -> File too large: > $maxBytes bytes")
-                        return null
+            viewModelScope.launch {
+                try {
+                    val result = repository.sendMessageUnencrypted(peerId, peerName, pending.text, pending.replyToId)
+                    if (result.isFailure) {
+                        val errorMessage =
+                            context
+                                .getString(
+                                    R.string.error_message_send_failed,
+                                    result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                                )
+                        _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
+                    } else {
+                        _uiState.update { it.copy(isSending = false, inputText = "", draftText = "", replyTo = null) }
                     }
-                    out.write(buffer, 0, read)
-                }
-                out.toByteArray()
-            }
-        } catch (e: SecurityException) {
-            Logger.e("ChatViewModel -> SecurityException reading URI: $uri", e)
-            null
-        } catch (e: java.io.FileNotFoundException) {
-            Logger.e("ChatViewModel -> File not found: $uri", e)
-            null
-        } catch (e: Exception) {
-            Logger.e("ChatViewModel -> Failed to read URI: $uri", e)
-            null
-        }
-    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e("ChatViewModel -> Unencrypted send failed", e)
+                    val errorMessage =
+                        when {
+                            e.message?.contains("offline", ignoreCase = true) == true -> {
+                                context.getString(R.string.error_peer_offline_message_saved)
+                            }
 
-    fun removeStagedAttachment(uri: Uri) {
-        viewModelScope.launch {
-            stageMutex.withLock {
-                val updated = _uiState.value.stagedAttachments.filter { it.uri != uri }
-                _uiState.update { it.copy(stagedAttachments = updated) }
-            }
-        }
-    }
-
-    fun clearStagedAttachments() {
-        viewModelScope.launch {
-            stageMutex.withLock {
-                _uiState.update { it.copy(stagedAttachments = emptyList()) }
-            }
-        }
-    }
-
-    /**
-     * Sends a file with progress tracking.
-     * Used for large files where upload progress should be shown to the user.
-     *
-     * @param messageId Unique ID for this message (generated before calling)
-     * @param file The file to upload
-     * @param fileType The type of file (IMAGE, VIDEO, FILE, etc.)
-     * @param caption Optional caption for the file
-     */
-    fun sendFileWithProgress(messageId: String, file: File, fileType: MessageType, caption: String = "") {
-        val job = viewModelScope.launch {
-            try {
-                // Initialize progress to 0
-                _uploadProgress.update { current ->
-                    current + (messageId to 0)
-                }
-
-                // Send file via repository with progress callback
-                val result = repository.sendFileWithProgress(
-                    messageId = messageId,
-                    peerId = peerId,
-                    peerName = peerName,
-                    file = file,
-                    fileType = fileType,
-                    caption = caption,
-                    replyToId = _uiState.value.replyTo?.id,
-                    progressCallback = { progress ->
-                        // Update progress in UI state
-                        _uploadProgress.update { current ->
-                            current + (messageId to progress)
+                            else -> {
+                                context
+                                    .getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
+                            }
                         }
-                    }
-                )
+                    _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
+                }
+            }
+        }
 
-                result.onSuccess {
-                    // Remove from progress map on success
-                    _uploadProgress.update { current ->
-                        current - messageId
-                    }
-                }.onFailure { error ->
-                    // Remove from progress map on failure
-                    _uploadProgress.update { current ->
-                        current - messageId
-                    }
-                    // Show error to user
-                    _uiState.update {
-                        it.copy(uploadError = context.getString(R.string.error_file_send_failed, error.message ?: context.getString(R.string.error_unknown)))
-                    }
+        /** User declined the unencrypted send — drop the blocked draft prompt. */
+        fun dismissUnencryptedPrompt() {
+            _uiState.update { it.copy(pendingUnencryptedSend = null) }
+        }
+
+        fun stageAttachment(
+            uri: Uri,
+            type: MessageType,
+        ) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(isStagingAttachment = true) }
+                val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(uri) }
+                _uiState.update { it.copy(isStagingAttachment = false) }
+                if (bytes == null) {
+                    Logger.e("ChatViewModel -> Failed to read attachment: $uri")
+                    return@launch
                 }
-            } catch (e: CancellationException) {
-                // Intentional cancellation via cancelUpload() — no error shown
-                Logger.d("ChatViewModel -> File upload cancelled for messageId: $messageId")
-                _uploadProgress.update { current ->
-                    current - messageId
+                stageMutex.withLock {
+                    val current = _uiState.value.stagedAttachments
+                    if (current.size >= 10) return@launch // Limit to 10 attachments
+
+                    val newAttachment = StagedAttachment(uri, bytes, type)
+                    val updated = current + newAttachment
+                    _uiState.update { it.copy(stagedAttachments = updated) }
                 }
+            }
+        }
+
+        /** Reads bytes from a content URI safely via streaming copy that aborts over the size limit. */
+        private fun readAttachmentBytes(uri: Uri): ByteArray? {
+            return try {
+                val maxBytes = AppConstants.MAX_FILE_SIZE_BYTES
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(8 * 1024)
+                    var total = 0L
+                    val out = java.io.ByteArrayOutputStream()
+                    var read: Int
+                    while (stream.read(buffer).also { read = it } != -1) {
+                        total += read
+                        if (total > maxBytes) {
+                            Logger.e("ChatViewModel -> File too large: > $maxBytes bytes")
+                            return null
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
+            } catch (e: SecurityException) {
+                Logger.e("ChatViewModel -> SecurityException reading URI: $uri", e)
+                null
+            } catch (e: java.io.FileNotFoundException) {
+                Logger.e("ChatViewModel -> File not found: $uri", e)
+                null
             } catch (e: Exception) {
-                Logger.e("ChatViewModel -> File upload exception", e)
-                _uploadProgress.update { current ->
-                    current - messageId
+                Logger.e("ChatViewModel -> Failed to read URI: $uri", e)
+                null
+            }
+        }
+
+        fun removeStagedAttachment(uri: Uri) {
+            viewModelScope.launch {
+                stageMutex.withLock {
+                    val updated = _uiState.value.stagedAttachments.filter { it.uri != uri }
+                    _uiState.update { it.copy(stagedAttachments = updated) }
                 }
-                // Show error to user
-                _uiState.update {
-                    it.copy(uploadError = context.getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown)))
+            }
+        }
+
+        fun clearStagedAttachments() {
+            viewModelScope.launch {
+                stageMutex.withLock {
+                    _uiState.update { it.copy(stagedAttachments = emptyList()) }
                 }
             }
         }
-        uploadJobs[messageId] = job
-        job.invokeOnCompletion { uploadJobs.remove(messageId) }
-    }
 
-    /**
-     * Cancels an ongoing file upload.
-     * Removes the progress indicator from the UI.
-     */
-    fun cancelUpload(messageId: String) {
-        uploadJobs[messageId]?.cancel()
-        _uploadProgress.update { current ->
-            current - messageId
-        }
-        Logger.d("ChatViewModel -> Upload cancelled for messageId: $messageId")
-    }
-
-    fun deleteMessage(messageId: String, deleteType: DeleteType) {
-        viewModelScope.launch {
-            val result = repository.deleteMessage(messageId, deleteType)
-            if (result.isFailure) {
-                _uiState.update { it.copy(sendError = context.getString(R.string.error_message_send_failed, result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown)), failedMessageId = null) }
-            }
-            // Clean up transport history for deleted messages
-            _uiState.update { it.copy(transportUsed = it.transportUsed - messageId) }
-        }
-    }
-
-    fun addReaction(messageId: String, reaction: String?) {
-        viewModelScope.launch {
-            val result = repository.addReaction(messageId, reaction)
-            if (result.isFailure) {
-                _uiState.update { it.copy(sendError = context.getString(R.string.error_message_send_failed, result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown)), failedMessageId = null) }
-            }
-        }
-    }
-
-    /**
-     * Loads one page of messages older than the oldest currently loaded message.
-     * Guards concurrent loads; emits [HistoryPrepended] so the UI can hold scroll position.
-     */
-    fun loadOlderMessages() {
-        if (isLoadingOlder || hasNoMoreHistory) return
-        val oldestTimestamp = _uiState.value.messages.firstOrNull()?.timestamp ?: return
-        isLoadingOlder = true
-        viewModelScope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    chatRepo.getMessagesBefore(peerId, oldestTimestamp, MESSAGE_PAGE_SIZE)
-                }.reversed() // DAO returns DESC — display order is ascending
-                if (page.isEmpty()) {
-                    hasNoMoreHistory = true
-                    _uiState.update { it.copy(hasNoMoreHistory = true) }
-                } else {
-                    olderPages.value = page + olderPages.value
-                    _historyPrepends.emit(HistoryPrepended(page.size))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.e("ChatViewModel -> Failed to load older messages", e)
-            } finally {
-                isLoadingOlder = false
-            }
-        }
-    }
-    
-    // ==================== Forward Message Functions ====================
-    
-    /**
-     * Opens forward dialog for a single message.
-     */
-    fun openForwardDialog(messageId: String) {
-        viewModelScope.launch {
-            val message = uiState.value.messages.find { it.id == messageId }
-                ?: return@launch
-            
-            _forwardDialogState.value = ForwardDialogState(
-                messages = listOf(message.toUiModel()),
-                selectedPeerIds = emptySet(),
-                searchQuery = "",
-                isForwarding = false,
-                forwardProgress = 0
-            )
-        }
-    }
-    
-    /**
-     * Opens forward dialog for multiple selected messages.
-     */
-    fun openForwardDialogForSelected() {
-        viewModelScope.launch {
-            val selectedIds = _selectedMessages.value
-            if (selectedIds.isEmpty()) return@launch
-            
-            val selectedMessages = uiState.value.messages.filter { it.id in selectedIds }
-            
-            _forwardDialogState.value = ForwardDialogState(
-                messages = selectedMessages.map { it.toUiModel() },
-                selectedPeerIds = emptySet(),
-                searchQuery = "",
-                isForwarding = false,
-                forwardProgress = 0
-            )
-        }
-    }
-    
-    /**
-     * Toggle selection for a peer in forward dialog.
-     */
-    fun togglePeerSelection(peerId: String) {
-        viewModelScope.launch {
-            val currentState = _forwardDialogState.value
-            val newSelectedIds = if (peerId in currentState.selectedPeerIds) {
-                currentState.selectedPeerIds - peerId
-            } else {
-                currentState.selectedPeerIds + peerId
-            }
-            
-            _forwardDialogState.value = currentState.copy(
-                selectedPeerIds = newSelectedIds
-            )
-        }
-    }
-    
-    /**
-     * Update search query in forward dialog.
-     */
-    fun updateForwardSearchQuery(query: String) {
-        _forwardDialogState.value = _forwardDialogState.value.copy(
-            searchQuery = query
-        )
-    }
-    
-    /**
-     * Forward selected messages to chosen peers.
-     */
-    fun forwardMessages(targetPeerIds: List<String>) {
-        viewModelScope.launch {
-            val currentState = _forwardDialogState.value
-            if (currentState.selectedPeerIds.isEmpty() || currentState.messages.isEmpty()) return@launch
-            
-            // Update state to forwarding
-            _forwardDialogState.value = currentState.copy(
-                isForwarding = true,
-                forwardProgress = 0
-            )
-            
-            val messagesToForward = currentState.messages
-            val peerIds = currentState.selectedPeerIds.toList()
-            var successCount = 0
-            var failedCount = 0
-            val failedPeerIds = mutableSetOf<String>()
-            
-            // Forward each message to each peer
-            messagesToForward.forEach { message ->
-                peerIds.forEach { peerId ->
+        /**
+         * Sends a file with progress tracking.
+         * Used for large files where upload progress should be shown to the user.
+         *
+         * @param messageId Unique ID for this message (generated before calling)
+         * @param file The file to upload
+         * @param fileType The type of file (IMAGE, VIDEO, FILE, etc.)
+         * @param caption Optional caption for the file
+         */
+        fun sendFileWithProgress(
+            messageId: String,
+            file: File,
+            fileType: MessageType,
+            caption: String = "",
+        ) {
+            val job =
+                viewModelScope.launch {
                     try {
-                        val result = repository.forwardMessage(message.id, listOf(peerId))
-                        if (result.isSuccess) {
-                            successCount++
-                        } else {
-                            failedCount++
-                            failedPeerIds.add(peerId)
-                            Logger.e("ChatViewModel -> Failed to forward message ${message.id} to $peerId: ${result.exceptionOrNull()?.message}")
+                        // Initialize progress to 0
+                        _uploadProgress.update { current ->
+                            current + (messageId to 0)
+                        }
+
+                        // Send file via repository with progress callback
+                        val result =
+                            repository.sendFileWithProgress(
+                                messageId = messageId,
+                                peerId = peerId,
+                                peerName = peerName,
+                                file = file,
+                                fileType = fileType,
+                                caption = caption,
+                                replyToId = _uiState.value.replyTo?.id,
+                                progressCallback = { progress ->
+                                    // Update progress in UI state
+                                    _uploadProgress.update { current ->
+                                        current + (messageId to progress)
+                                    }
+                                },
+                            )
+
+                        result
+                            .onSuccess {
+                                // Remove from progress map on success
+                                _uploadProgress.update { current ->
+                                    current - messageId
+                                }
+                            }.onFailure { error ->
+                                // Remove from progress map on failure
+                                _uploadProgress.update { current ->
+                                    current - messageId
+                                }
+                                // Show error to user
+                                _uiState.update {
+                                    it
+                                        .copy(
+                                            uploadError =
+                                                context
+                                                    .getString(
+                                                        R.string.error_file_send_failed,
+                                                        error.message ?: context.getString(R.string.error_unknown),
+                                                    ),
+                                        )
+                                }
+                            }
+                    } catch (e: CancellationException) {
+                        // Intentional cancellation via cancelUpload() — no error shown
+                        Logger.d("ChatViewModel -> File upload cancelled for messageId: $messageId")
+                        _uploadProgress.update { current ->
+                            current - messageId
                         }
                     } catch (e: Exception) {
-                        failedCount++
-                        failedPeerIds.add(peerId)
-                        Logger.e("ChatViewModel -> Exception forwarding message ${message.id} to $peerId", e)
+                        Logger.e("ChatViewModel -> File upload exception", e)
+                        _uploadProgress.update { current ->
+                            current - messageId
+                        }
+                        // Show error to user
+                        _uiState.update {
+                            it
+                                .copy(
+                                    uploadError =
+                                        context
+                                            .getString(
+                                                R.string.error_message_send_failed,
+                                                e.message ?: context.getString(R.string.error_unknown),
+                                            ),
+                                )
+                        }
                     }
-                    
-                    // Update progress
-                    _forwardDialogState.value = _forwardDialogState.value.copy(
-                        forwardProgress = successCount + failedCount
-                    )
                 }
-            }
-            
-            // Show result
-            if (failedCount > 0) {
-                _uiState.update {
-                    it.copy(
-                        sendError = context.getString(R.string.error_forward_partial, failedPeerIds.size, peerIds.size),
-                        failedMessageId = null
-                    )
-                }
-                Logger.w("ChatViewModel -> Forwarded $successCount messages, $failedCount attempts failed across ${failedPeerIds.size} peer(s)")
-            } else {
-                _uiState.update {
-                    it.copy(
-                        successMessage = context.getString(R.string.forward_success, successCount, peerIds.size)
-                    )
-                }
-                Logger.d("ChatViewModel -> Successfully forwarded $successCount messages to ${peerIds.size} peers")
-            }
-            
-            // Reset state after delay
-            withContext(Dispatchers.Main) {
-                kotlinx.coroutines.delay(1000)
-                _forwardDialogState.value = ForwardDialogState()
-                clearSelection() // Clear multi-select mode
-            }
+            uploadJobs[messageId] = job
+            job.invokeOnCompletion { uploadJobs.remove(messageId) }
         }
-    }
-    
-    /**
-     * Dismiss forward dialog.
-     */
-    fun dismissForwardDialog() {
-        _forwardDialogState.value = ForwardDialogState()
-    }
-    
-    // ==================== Multi-Select Mode Functions ====================
-    
-    /**
-     * Toggle message selection for multi-select mode.
-     */
-    fun toggleMessageSelection(messageId: String) {
-        viewModelScope.launch {
-            val current = _selectedMessages.value
-            _selectedMessages.value = if (messageId in current) {
+
+        /**
+         * Cancels an ongoing file upload.
+         * Removes the progress indicator from the UI.
+         */
+        fun cancelUpload(messageId: String) {
+            uploadJobs[messageId]?.cancel()
+            _uploadProgress.update { current ->
                 current - messageId
-            } else {
-                current + messageId
             }
+            Logger.d("ChatViewModel -> Upload cancelled for messageId: $messageId")
         }
-    }
-    
-    /**
-     * Clear all selected messages.
-     */
-    fun clearSelection() {
-        _selectedMessages.value = emptySet()
-    }
-    
-    /**
-     * Delete all selected messages.
-     */
-    fun deleteSelectedMessages(deleteType: DeleteType) {
-        viewModelScope.launch {
-            val selectedIds = _selectedMessages.value.toList()
-            var failedCount = 0
-            selectedIds.forEach { messageId ->
+
+        fun deleteMessage(
+            messageId: String,
+            deleteType: DeleteType,
+        ) {
+            viewModelScope.launch {
                 val result = repository.deleteMessage(messageId, deleteType)
-                if (result.isFailure) failedCount++
-            }
-            if (failedCount > 0) {
-                _uiState.update { it.copy(sendError = context.getString(R.string.error_message_send_failed, "Failed to delete $failedCount messages"), failedMessageId = null) }
-            }
-            // Clean up transport history for all deleted messages
-            val idsToRemove = selectedIds.toSet()
-            _uiState.update { it.copy(transportUsed = it.transportUsed.filterKeys { it !in idsToRemove }) }
-            clearSelection()
-        }
-    }
-    
-    /**
-     * Copy all selected messages to clipboard with ClipboardManager.
-     */
-    fun copySelectedMessagesToClipboard(clipboard: ClipboardManager) {
-        viewModelScope.launch {
-            val selectedIds = _selectedMessages.value
-            if (selectedIds.isEmpty()) return@launch
-
-            val messages = uiState.value.messages.filter { it.id in selectedIds && it.text != null }
-            val textToCopy = messages.joinToString("\n\n") { it.text ?: "" }
-
-            if (textToCopy.isNotBlank()) {
-                clipboard.setText(androidx.compose.ui.text.AnnotatedString(textToCopy))
-                Logger.d("ChatViewModel -> Copied ${messages.size} messages to clipboard")
-                _uiState.update {
-                    it.copy(successMessage = context.getString(R.string.chat_messages_copied, messages.size))
-                }
-            }
-
-            clearSelection()
-        }
-    }
-
-    /**
-     * Copy a single message to the clipboard and show a success snackbar.
-     */
-    fun copyMessageToClipboard(clipboard: ClipboardManager, messageId: String) {
-        viewModelScope.launch {
-            val message = uiState.value.messages.find { it.id == messageId } ?: return@launch
-            val text = message.text ?: return@launch
-            clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
-            _uiState.update { it.copy(successMessage = context.getString(R.string.chat_messages_copied, 1)) }
-        }
-    }
-
-    /**
-     * P0-02: Clear the send error message.
-     */
-    fun clearError() {
-        _uiState.update { it.copy(sendError = null) }
-    }
-
-    /**
-     * Clear the upload error message after it has been shown.
-     */
-    fun clearUploadError() {
-        _uiState.update { it.copy(uploadError = null) }
-    }
-
-    /**
-     * Clear the success message after it has been shown.
-     */
-    fun clearSuccessMessage() {
-        _uiState.update { it.copy(successMessage = null) }
-    }
-
-    // ==================== Search Functions ====================
-
-    /**
-     * Start search mode in the chat. Collects search results from the database.
-     */
-    fun startSearch() {
-        _isSearching.value = true
-        _searchQuery.value = ""
-        _searchResults.value = emptyList()
-
-        // Cancel any previous search job
-        searchCollectionJob?.cancel()
-
-        searchCollectionJob = viewModelScope.launch {
-            _searchQuery
-                .debounce(SEARCH_DEBOUNCE_MS.milliseconds)
-                .flatMapLatest { query ->
-                    if (query.isBlank()) {
-                        kotlinx.coroutines.flow.flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
-                    } else {
-                        chatRepo.searchMessagesInChat(peerId, query.trim())
-                            .catch { e ->
-                                Logger.e("ChatViewModel -> Search failed", e)
-                                kotlinx.coroutines.flow.flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
-                            }
+                if (result.isFailure) {
+                    _uiState.update {
+                        it
+                            .copy(
+                                sendError =
+                                    context
+                                        .getString(
+                                            R.string.error_message_send_failed,
+                                            result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                                        ),
+                                failedMessageId = null,
+                            )
                     }
                 }
-                .collect { results ->
-                    _searchResults.value = results
+                // Clean up transport history for deleted messages
+                _uiState.update { it.copy(transportUsed = it.transportUsed - messageId) }
+            }
+        }
+
+        fun addReaction(
+            messageId: String,
+            reaction: String?,
+        ) {
+            viewModelScope.launch {
+                val result = repository.addReaction(messageId, reaction)
+                if (result.isFailure) {
+                    _uiState.update {
+                        it
+                            .copy(
+                                sendError =
+                                    context
+                                        .getString(
+                                            R.string.error_message_send_failed,
+                                            result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
+                                        ),
+                                failedMessageId = null,
+                            )
+                    }
+                }
+            }
+        }
+
+        /**
+         * Loads one page of messages older than the oldest currently loaded message.
+         * Guards concurrent loads; emits [HistoryPrepended] so the UI can hold scroll position.
+         */
+        fun loadOlderMessages() {
+            if (isLoadingOlder || hasNoMoreHistory) return
+            val oldestTimestamp =
+                _uiState.value.messages
+                    .firstOrNull()
+                    ?.timestamp ?: return
+            isLoadingOlder = true
+            viewModelScope.launch {
+                try {
+                    val page =
+                        withContext(Dispatchers.IO) {
+                            chatRepo.getMessagesBefore(peerId, oldestTimestamp, MESSAGE_PAGE_SIZE)
+                        }.reversed() // DAO returns DESC — display order is ascending
+                    if (page.isEmpty()) {
+                        hasNoMoreHistory = true
+                        _uiState.update { it.copy(hasNoMoreHistory = true) }
+                    } else {
+                        olderPages.value = page + olderPages.value
+                        _historyPrepends.emit(HistoryPrepended(page.size))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e("ChatViewModel -> Failed to load older messages", e)
+                } finally {
+                    isLoadingOlder = false
+                }
+            }
+        }
+
+        // ==================== Multi-Select Mode Functions ====================
+
+        /**
+         * Toggle message selection for multi-select mode.
+         */
+        fun toggleMessageSelection(messageId: String) {
+            viewModelScope.launch {
+                val current = _selectedMessages.value
+                _selectedMessages.value =
+                    if (messageId in current) {
+                        current - messageId
+                    } else {
+                        current + messageId
+                    }
+            }
+        }
+
+        /**
+         * Clear all selected messages.
+         */
+        fun clearSelection() {
+            _selectedMessages.value = emptySet()
+        }
+
+        /**
+         * Delete all selected messages.
+         */
+        fun deleteSelectedMessages(deleteType: DeleteType) {
+            viewModelScope.launch {
+                val selectedIds = _selectedMessages.value.toList()
+                var failedCount = 0
+                selectedIds.forEach { messageId ->
+                    val result = repository.deleteMessage(messageId, deleteType)
+                    if (result.isFailure) failedCount++
+                }
+                if (failedCount > 0) {
+                    _uiState.update {
+                        it
+                            .copy(
+                                sendError = context.getString(R.string.error_message_send_failed, "Failed to delete $failedCount messages"),
+                                failedMessageId = null,
+                            )
+                    }
+                }
+                // Clean up transport history for all deleted messages
+                val idsToRemove = selectedIds.toSet()
+                _uiState.update { it.copy(transportUsed = it.transportUsed.filterKeys { it !in idsToRemove }) }
+                clearSelection()
+            }
+        }
+
+        /**
+         * Copy all selected messages to clipboard with ClipboardManager.
+         */
+        fun copySelectedMessagesToClipboard(clipboard: ClipboardManager) {
+            viewModelScope.launch {
+                val selectedIds = _selectedMessages.value
+                if (selectedIds.isEmpty()) return@launch
+
+                val messages = uiState.value.messages.filter { it.id in selectedIds && it.text != null }
+                val textToCopy = messages.joinToString("\n\n") { it.text ?: "" }
+
+                if (textToCopy.isNotBlank()) {
+                    clipboard.setText(
+                        androidx.compose.ui.text
+                            .AnnotatedString(textToCopy),
+                    )
+                    Logger.d("ChatViewModel -> Copied ${messages.size} messages to clipboard")
+                    _uiState.update {
+                        it.copy(successMessage = context.getString(R.string.chat_messages_copied, messages.size))
+                    }
+                }
+
+                clearSelection()
+            }
+        }
+
+        /**
+         * Copy a single message to the clipboard and show a success snackbar.
+         */
+        fun copyMessageToClipboard(
+            clipboard: ClipboardManager,
+            messageId: String,
+        ) {
+            viewModelScope.launch {
+                val message = uiState.value.messages.find { it.id == messageId } ?: return@launch
+                val text = message.text ?: return@launch
+                clipboard.setText(
+                    androidx.compose.ui.text
+                        .AnnotatedString(text),
+                )
+                _uiState.update { it.copy(successMessage = context.getString(R.string.chat_messages_copied, 1)) }
+            }
+        }
+
+        /**
+         * Replays a send that was rolled back while the peer key was pending.
+         * The placeholder message row was deleted, so there is no id to retry —
+         * restore the original text/reply target and run the normal send path.
+         */
+        fun retryKeyPendingSend() {
+            val pending = _uiState.value.pendingKeyRetry ?: return
+            _uiState.update {
+                it.copy(
+                    pendingKeyRetry = null,
+                    sendError = null,
+                    inputText = pending.text,
+                    draftText = pending.text,
+                    replyTo = pending.replyTo,
+                )
+            }
+            sendMessage()
+        }
+
+        /**
+         * P0-02: Clear the send error message.
+         */
+        fun clearError() {
+            _uiState.update { it.copy(sendError = null, pendingKeyRetry = null) }
+        }
+
+        /**
+         * Clear the upload error message after it has been shown.
+         */
+        fun clearUploadError() {
+            _uiState.update { it.copy(uploadError = null) }
+        }
+
+        /**
+         * Clear the success message after it has been shown.
+         */
+        fun clearSuccessMessage() {
+            _uiState.update { it.copy(successMessage = null) }
+        }
+
+        // ==================== Search Functions ====================
+
+        /**
+         * Start search mode in the chat. Collects search results from the database.
+         */
+        fun startSearch() {
+            _isSearching.value = true
+            _searchQuery.value = ""
+            _searchResults.value = emptyList()
+
+            // Cancel any previous search job
+            searchCollectionJob?.cancel()
+
+            searchCollectionJob =
+                viewModelScope.launch {
+                    _searchQuery
+                        .debounce(SEARCH_DEBOUNCE_MS.milliseconds)
+                        .flatMapLatest { query ->
+                            if (query.isBlank()) {
+                                kotlinx.coroutines.flow.flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
+                            } else {
+                                chatRepo
+                                    .searchMessagesInChat(peerId, query.trim())
+                                    .catch { e ->
+                                        Logger.e("ChatViewModel -> Search failed", e)
+                                        kotlinx.coroutines.flow
+                                            .flowOf<List<com.p2p.meshify.core.data.local.entity.MessageEntity>>(emptyList())
+                                    }
+                            }
+                        }.collect { results ->
+                            _searchResults.value = results
+                        }
                 }
         }
+
+        /**
+         * Stop search mode and clear all search state.
+         */
+        fun stopSearch() {
+            searchCollectionJob?.cancel()
+            searchCollectionJob = null
+            _searchQuery.value = ""
+            _searchResults.value = emptyList()
+            _isSearching.value = false
+        }
+
+        /**
+         * Update the search query. Triggers debounced search.
+         */
+        fun updateSearchQuery(query: String) {
+            _searchQuery.value = query
+        }
+
+        // ==================== Transport Type Utilities ====================
+
+        /**
+         * Get the transport type label resource for a given transport type.
+         */
+        fun getTransportTypeLabel(transportType: TransportType): String =
+            when (transportType) {
+                TransportType.BLE -> context.getString(R.string.chat_transport_ble_desc)
+                TransportType.BOTH -> context.getString(R.string.chat_transport_multipath_desc)
+                TransportType.LAN -> "" // LAN is default — no badge needed
+            }
     }
-
-    /**
-     * Stop search mode and clear all search state.
-     */
-    fun stopSearch() {
-        searchCollectionJob?.cancel()
-        searchCollectionJob = null
-        _searchQuery.value = ""
-        _searchResults.value = emptyList()
-        _isSearching.value = false
-    }
-
-    /**
-     * Update the search query. Triggers debounced search.
-     */
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
-
-    // ==================== Transport Type Utilities ====================
-
-    /**
-     * Get the transport type label resource for a given transport type.
-     */
-    fun getTransportTypeLabel(transportType: TransportType): String = when (transportType) {
-        TransportType.BLE -> context.getString(R.string.chat_transport_ble_desc)
-        TransportType.BOTH -> context.getString(R.string.chat_transport_multipath_desc)
-        TransportType.LAN -> "" // LAN is default — no badge needed
-    }
-}
-
-/**
- * Maps a [MessageEntity] to a [MessageUiModel] for use in UI components
- * that should not depend on data-layer entities directly.
- */
-private fun MessageEntity.toUiModel() = MessageUiModel(
-    id = id,
-    text = text,
-    type = type,
-    timestamp = timestamp
-)

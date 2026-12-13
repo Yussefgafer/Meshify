@@ -1,7 +1,6 @@
 package com.p2p.meshify.core.data.repository
 
 import android.content.Context
-import com.p2p.meshify.core.common.util.StringResourceProvider
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
@@ -75,7 +74,6 @@ import org.junit.Test
 class ChatRepositoryImplTest {
 
     private lateinit var context: Context
-    private lateinit var stringProvider: StringResourceProvider
     private lateinit var database: MeshifyDatabase
     private lateinit var chatDao: ChatDao
     private lateinit var messageDao: MessageDao
@@ -106,7 +104,6 @@ class ChatRepositoryImplTest {
         every { appContext.applicationContext } returns appContext
         context = appContext
 
-        stringProvider = mockk(relaxed = true)
         database = mockk(relaxed = true)
         chatDao = mockk(relaxed = true)
         messageDao = mockk(relaxed = true)
@@ -150,7 +147,6 @@ class ChatRepositoryImplTest {
 
     private fun newRepo(messageCipher: MessageCipher? = null): ChatRepositoryImpl = ChatRepositoryImpl(
         context = context,
-        stringProvider = stringProvider,
         database = database,
         chatDao = chatDao,
         messageDao = messageDao,

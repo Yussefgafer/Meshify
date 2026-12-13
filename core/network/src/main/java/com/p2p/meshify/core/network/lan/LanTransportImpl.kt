@@ -11,30 +11,28 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
-import com.p2p.meshify.core.util.Logger
-import com.p2p.meshify.core.util.FileUtils
-import com.p2p.meshify.domain.model.Payload
-import com.p2p.meshify.domain.model.Handshake
-import com.p2p.meshify.domain.repository.ISettingsRepository
+import com.p2p.meshify.core.network.HandshakeProtocol
 import com.p2p.meshify.core.network.base.IMeshTransport
-import com.p2p.meshify.core.common.security.SimplePeerIdProvider
-import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.core.network.base.TransportCapability
+import com.p2p.meshify.core.network.base.TransportEvent
+import com.p2p.meshify.core.util.FileUtils
+import com.p2p.meshify.core.util.Logger
+import com.p2p.meshify.domain.model.Handshake
+import com.p2p.meshify.domain.model.Payload
+import com.p2p.meshify.domain.repository.ISettingsRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.ConnectException
 import java.net.SocketTimeoutException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.Collections.newSetFromMap
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Professional LAN Transport with Reactive Visibility and Peer Tracking.
@@ -54,18 +52,18 @@ class LanTransportImpl(
     private val peerIdProvider: SimplePeerIdProvider,
     private val messageCipher: MessageCipher? = null,
     private val peerPublicKeyStore: PeerPublicKeyStore? = null,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : IMeshTransport {
-
     // Transport metadata
     override val transportName: String = "lan"
     override val isAvailable: Boolean = true // LAN is always available on Android devices
-    override val capabilities: Set<TransportCapability> = setOf(
-        TransportCapability.FILE_TRANSFER,
-        TransportCapability.HIGH_BANDWIDTH,
-        TransportCapability.OFFLINE,
-        TransportCapability.LOW_LATENCY
-    )
+    override val capabilities: Set<TransportCapability> =
+        setOf(
+            TransportCapability.FILE_TRANSFER,
+            TransportCapability.HIGH_BANDWIDTH,
+            TransportCapability.OFFLINE,
+            TransportCapability.LOW_LATENCY,
+        )
 
     private val _events = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 128)
     override val events = _events.asSharedFlow()
@@ -127,6 +125,7 @@ class LanTransportImpl(
         private const val CLEANUP_FAILED_COUNTS_INTERVAL_MS = 5 * 60 * 1000L // 5 minutes
         private const val NSD_RETRY_DELAY_MS = 2000L // 2s initial retry
         private const val NSD_MAX_RETRIES = 3
+
         // Static default when WiFi RSSI is unavailable: SignalStrength.MEDIUM
         private const val DEFAULT_RSSI_DBM = -60
     }
@@ -165,53 +164,62 @@ class LanTransportImpl(
         scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
         // Start cleanup job for expired failure entries (prevents memory leak)
-        cleanupFailedCountsJob = scope.launch {
-            while (isActive) {
-                delay(CLEANUP_FAILED_COUNTS_INTERVAL_MS)
-                cleanupFailedCounts()
+        cleanupFailedCountsJob =
+            scope.launch {
+                while (isActive) {
+                    delay(CLEANUP_FAILED_COUNTS_INTERVAL_MS)
+                    cleanupFailedCounts()
+                }
             }
-        }
 
         // REACTIVE VISIBILITY: Register/Unregister service based on settings
         visibilityJob?.cancel()
-        visibilityJob = scope.launch {
-            combine(
-                settingsRepository.isNetworkVisible,
-                settingsRepository.displayName
-            ) { visible, name -> visible to name }
-                .collect { (visible, name) ->
-                    if (visible) {
-                        registerService(myId, name)
-                    } else {
-                        unregisterService()
+        visibilityJob =
+            scope.launch {
+                combine(
+                    settingsRepository.isNetworkVisible,
+                    settingsRepository.displayName,
+                ) { visible, name -> visible to name }
+                    .collect { (visible, name) ->
+                        if (visible) {
+                            registerService(myId, name)
+                        } else {
+                            unregisterService()
+                        }
                     }
-                }
-        }
+            }
 
         payloadCollectorJob?.cancel()
-        payloadCollectorJob = scope.launch {
-            socketManager.incomingPayloads.collect { (address, payload) ->
-                val senderId = payload.senderId
-                // Control frames (keep-alive PING/PONG, typing) must never
-                // enter peerMap — otherwise the sender would show up as an
-                // online peer. SYSTEM_CONTROL replies route via the real
-                // device id carried in the frame itself.
-                if (payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
-                    peerMapMutex.withLock {
-                        peerMap[senderId] = address
+        payloadCollectorJob =
+            scope.launch {
+                socketManager.incomingPayloads.collect { (address, payload) ->
+                    val senderId = payload.senderId
+                    // Control frames (keep-alive PING/PONG, typing) must never
+                    // enter peerMap — otherwise the sender would show up as an
+                    // online peer. SYSTEM_CONTROL replies route via the real
+                    // device id carried in the frame itself.
+                    if (payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
+                        peerMapMutex.withLock {
+                            peerMap[senderId] = address
+                        }
+                        updateOnlinePeers()
                     }
-                    updateOnlinePeers()
-                }
 
-                when (payload.type) {
-                    Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data))
-                    Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, payload)
-                    Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(senderId, String(payload.data))
-                    Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(senderId, payload)
-                    else -> _events.emit(TransportEvent.PayloadReceived(senderId, payload))
+                    try {
+                        when (payload.type) {
+                            Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data))
+                            Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, payload)
+                            Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(senderId, String(payload.data))
+                            Payload.PayloadType.AVATAR_RESPONSE -> handleAvatarResponse(senderId, payload)
+                            else -> _events.emit(TransportEvent.PayloadReceived(senderId, payload))
+                        }
+                    } catch (e: Exception) {
+                        // One malformed/incoming payload must not kill the single
+                        // ingress collector and stall every other peer.
+                        Logger.e("LanTransport -> Failed to handle ${payload.type} from $senderId", e, tag = "LanTransport")
+                    }
                 }
             }
-        }
 
         scope.launch { socketManager.startListening() }
 
@@ -235,128 +243,185 @@ class LanTransportImpl(
     /**
      * Test-visible hook for driving failure-window expiry with virtual time.
      */
-    internal fun currentFailureCountForTest(peerId: String): Int =
-        failureTracker.failureCount(peerId, nowMs = clock())
+    internal fun currentFailureCountForTest(peerId: String): Int = failureTracker.failureCount(peerId, nowMs = clock())
 
-    private fun handleSystemCommand(senderId: String, command: String) {
+    private fun handleSystemCommand(
+        senderId: String,
+        command: String,
+    ) {
         when (command) {
-            "TYPING_ON" -> _typingPeers.update { it + senderId }
-            "TYPING_OFF" -> _typingPeers.update { it - senderId }
+            "TYPING_ON" -> {
+                _typingPeers.update { it + senderId }
+            }
+
+            "TYPING_OFF" -> {
+                _typingPeers.update { it - senderId }
+            }
+
             "PING" -> {
                 // Respond with PONG so the remote KeepAliveManager knows the
                 // connection is still alive
                 scope.launch {
-                    sendPayload(senderId, Payload(
-                        senderId = settingsRepository.getDeviceId(),
-                        type = Payload.PayloadType.SYSTEM_CONTROL,
-                        data = "PONG".toByteArray()
-                    ))
+                    sendPayload(
+                        senderId,
+                        Payload(
+                            senderId = settingsRepository.getDeviceId(),
+                            type = Payload.PayloadType.SYSTEM_CONTROL,
+                            data = "PONG".toByteArray(),
+                        ),
+                    )
                 }
             }
         }
     }
 
-    private suspend fun handleHandshake(senderId: String, address: String, payload: Payload) {
-        val rawData = String(payload.data)
-        val handshake = try {
-            if (rawData.startsWith("{")) {
-                Json.decodeFromString<Handshake>(rawData)
-            } else {
-                Handshake(name = rawData.removePrefix("HELO_"))
-            }
-        } catch (e: Exception) {
-            Logger.e("LanTransport -> Failed to parse handshake from $senderId", e)
-            Handshake(name = "Unknown")
+    private suspend fun handleHandshake(
+        senderId: String,
+        address: String,
+        payload: Payload,
+    ) {
+        val parsed = HandshakeProtocol.parse(String(payload.data))
+        if (parsed !is HandshakeProtocol.ParsedHandshake.Valid) {
+            // Malformed input must not be mistaken for a keyless legacy peer:
+            // that would wipe a perfectly good stored key.
+            Logger.w("LanTransport -> Malformed handshake from $senderId; leaving key state untouched")
+            _events.emit(
+                TransportEvent.PayloadReceived(
+                    senderId,
+                    HandshakeProtocol.toDisplayPayload(payload, Handshake(name = HandshakeProtocol.UNKNOWN_NAME)),
+                ),
+            )
+            return
         }
-
+        val handshake = parsed.handshake
         val name = handshake.name
         val hash = handshake.avatarHash
 
-        // Store peer's public key if present, otherwise mark as unsupported.
-        // `peerPublicKeyStore` is the Hilt-provided singleton the cipher reads
-        // from; if it's null (unit tests), treat every peer as unsupported so
-        // the cipher returns PeerDoesNotSupportEncryption instead of silently
-        // letting traffic go un-encrypted.
-        val peerPublicKey = handshake.publicKeyBase64
-        val store = peerPublicKeyStore
-        if (store != null) {
-            if (peerPublicKey != null) {
-                store.store(senderId, peerPublicKey)
-                Logger.d("LanTransport -> Stored public key for peer $senderId")
-            } else {
-                store.markPeerAsUnsupported(senderId)
-                Logger.d("LanTransport -> Peer $senderId does not support encryption")
-            }
-        } else {
-            Logger.w("LanTransport -> No PeerPublicKeyStore wired; treating $senderId as unsupported")
-        }
+        HandshakeProtocol.absorb(peerPublicKeyStore, senderId, handshake)
 
-        peerMapMutex.withLock {
-            if (!peerMap.containsKey(senderId)) {
-                val rssi = getPeerRssi(address)
-                scope.launch {
-                    _events.emit(TransportEvent.DeviceDiscovered(senderId, name, address, hash, rssi, com.p2p.meshify.domain.model.TransportType.LAN))
-                }
-
-                val displayName = getCachedDisplayName()
-                val avatarHash = getCachedAvatarHash()
-                val myPeerId = peerIdProvider.getPeerId()
-
-                val myHandshake = Handshake(
-                    version = 4,
-                    name = displayName,
-                    avatarHash = avatarHash,
-                    timestamp = clock(),
-                    publicKeyBase64 = messageCipher?.getPublicKeyBase64()
+        // Always answer a fresh handshake. The inbound collector registers
+        // senderId in peerMap BEFORE dispatching (see start()), so the old
+        // `!peerMap.containsKey(senderId)` gate was always false: the reply
+        // carrying our public key was never sent, the initiating peer stayed
+        // keyless, its first encrypted message failed with PublicKeyUnavailable
+        // and the placeholder row was rolled back.
+        if (HandshakeProtocol.requiresReply(handshake)) {
+            val reply =
+                HandshakeProtocol.buildPayload(
+                    senderId = settingsRepository.getDeviceId(),
+                    name = getCachedDisplayName(),
+                    avatarHash = getCachedAvatarHash(),
+                    cipher = messageCipher,
+                    isReply = true,
                 )
-
-                scope.launch {
-                    sendPayload(senderId, Payload(
-                        senderId = settingsRepository.getDeviceId(),
-                        type = Payload.PayloadType.HANDSHAKE,
-                        data = Json.encodeToString(myHandshake).toByteArray()
-                    ))
-                }
+            if (reply != null) {
+                // Never await a TCP connect inside the single ingress collector:
+                // SocketManager can block ~5s opening a socket to a dead peer and
+                // that would stall every other peer's payloads. One bounded retry
+                // covers a transient failure; the next fresh handshake re-keys us.
+                sendHandshakeReplyWithRetry(address, senderId, reply)
             }
         }
 
-        // Auto-request avatar if we don't have it
+        // The handshake carries the peer's real display name and avatar hash;
+        // the resolver only knows "Peer_<id>". Surface both so discovery can
+        // replace the placeholder identity with the real one.
+        val rssi = getPeerRssi(address)
+        _events.emit(
+            TransportEvent.DeviceDiscovered(
+                senderId,
+                name,
+                address,
+                hash,
+                rssi,
+                com.p2p.meshify.domain.model.TransportType.LAN,
+            ),
+        )
+
+        // Auto-request avatar if we don't have it. This is a network send, so
+        // it must not be awaited inside the single ingress collector.
         if (hash != null) {
             val existingPath = FileUtils.getFilePath(context, hash, "avatars")
             if (existingPath == null) {
                 Logger.i("LanTransport -> Requesting missing avatar: $hash from $senderId")
-                sendPayload(senderId, Payload(
-                    senderId = settingsRepository.getDeviceId(),
-                    type = Payload.PayloadType.AVATAR_REQUEST,
-                    data = hash.toByteArray()
-                ))
+                scope.launch {
+                    withTimeoutOrNull(AppConfig.HANDSHAKE_REPLY_TIMEOUT_MS) {
+                        sendPayload(
+                            senderId,
+                            Payload(
+                                senderId = settingsRepository.getDeviceId(),
+                                type = Payload.PayloadType.AVATAR_REQUEST,
+                                data = hash.toByteArray(),
+                            ),
+                        )
+                    }
+                }
             }
         }
 
-        // FIX: Send clean payload with just the name for UI display
-        val cleanPayload = payload.copy(data = "HELO_$name".toByteArray())
-        _events.emit(TransportEvent.PayloadReceived(senderId, cleanPayload))
+        // Send clean payload with just the name for UI display
+        _events.emit(TransportEvent.PayloadReceived(senderId, HandshakeProtocol.toDisplayPayload(payload, handshake)))
     }
 
-    private suspend fun handleAvatarRequest(senderId: String, requestedHash: String) {
+    /**
+     * Answers a fresh handshake directly at the socket address that delivered
+     * it (never through `peerMap`, which can lag for inbound-only peers), on a
+     * child coroutine so a dead peer cannot stall the ingress collector.
+     */
+    private fun sendHandshakeReplyWithRetry(
+        address: String,
+        peerId: String,
+        reply: Payload,
+    ) {
+        scope.launch {
+            val first =
+                withTimeoutOrNull(AppConfig.HANDSHAKE_REPLY_TIMEOUT_MS) {
+                    socketManager.sendPayload(address, reply)
+                }
+            if (first?.isSuccess == true) return@launch
+
+            delay(AppConfig.HANDSHAKE_REPLY_RETRY_DELAY_MS)
+            val second =
+                withTimeoutOrNull(AppConfig.HANDSHAKE_REPLY_TIMEOUT_MS) {
+                    socketManager.sendPayload(address, reply)
+                }
+            if (second?.isFailure == true) {
+                Logger.w(
+                    "LanTransport -> Handshake reply to $peerId at $address failed twice: " +
+                        second.exceptionOrNull()?.message,
+                )
+            }
+        }
+    }
+
+    private suspend fun handleAvatarRequest(
+        senderId: String,
+        requestedHash: String,
+    ) {
         val myAvatarHash = settingsRepository.avatarHash.firstOrNull()
         if (myAvatarHash == requestedHash) {
             val path = FileUtils.getFilePath(context, requestedHash, "avatars")
             if (path != null) {
                 val bytes = File(path).readBytes()
                 Logger.i("LanTransport -> Sending avatar to $senderId (hash: $requestedHash)")
-                sendPayload(senderId, Payload(
-                    senderId = settingsRepository.getDeviceId(),
-                    type = Payload.PayloadType.AVATAR_RESPONSE,
-                    data = bytes
-                ))
+                sendPayload(
+                    senderId,
+                    Payload(
+                        senderId = settingsRepository.getDeviceId(),
+                        type = Payload.PayloadType.AVATAR_RESPONSE,
+                        data = bytes,
+                    ),
+                )
             } else {
                 Logger.w("LanTransport -> Avatar file not found for hash: $requestedHash")
             }
         }
     }
 
-    private suspend fun handleAvatarResponse(senderId: String, payload: Payload) {
+    private suspend fun handleAvatarResponse(
+        senderId: String,
+        payload: Payload,
+    ) {
         val bytes = payload.data
         val hash = FileUtils.calculateHash(bytes)
         Logger.i("LanTransport -> Received avatar from $senderId (hash: $hash)")
@@ -367,7 +432,7 @@ class LanTransportImpl(
     /**
      * Get actual RSSI from WiFi connection.
      * Requires android.permission.ACCESS_WIFI_STATE
-     * 
+     *
      * @return Actual RSSI value in dBm, or Int.MIN_VALUE if unavailable
      */
     @Suppress("DEPRECATION")
@@ -382,13 +447,15 @@ class LanTransportImpl(
             // Check permission
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES)
-                    != PackageManager.PERMISSION_GRANTED) {
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
                     Logger.w("LanTransport -> NEARBY_WIFI_DEVICES permission not granted")
                     return Int.MIN_VALUE
                 }
             } else {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_WIFI_STATE)
-                    != PackageManager.PERMISSION_GRANTED) {
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
                     Logger.w("LanTransport -> ACCESS_WIFI_STATE permission not granted")
                     return Int.MIN_VALUE
                 }
@@ -396,13 +463,13 @@ class LanTransportImpl(
 
             val wifiInfo = wifiManager.connectionInfo
             val rssi = wifiInfo.rssi
-            
+
             // Validate RSSI value (typical range: -100 to 0 dBm)
             if (rssi < -100 || rssi > 0) {
                 Logger.w("LanTransport -> Invalid RSSI value: $rssi")
                 return Int.MIN_VALUE
             }
-            
+
             rssi
         } catch (e: Exception) {
             Logger.e("LanTransport -> Failed to get RSSI", e)
@@ -425,57 +492,62 @@ class LanTransportImpl(
         }
     }
 
-
-    private suspend fun updateOnlinePeers() = withContext(Dispatchers.IO) {
-        peerMapMutex.withLock {
-            _onlinePeers.value = peerMap.keys.toSet()
+    private suspend fun updateOnlinePeers() =
+        withContext(Dispatchers.IO) {
+            peerMapMutex.withLock {
+                _onlinePeers.value = peerMap.keys.toSet()
+            }
         }
-    }
 
     private fun startWatchdog() {
         watchdogJob?.cancel()
-        watchdogJob = scope.launch {
-            while (isActive) {
-                delay(AppConfig.DISCOVERY_SCAN_INTERVAL_MS)
-                // Only restart if discovery is still enabled
-                if (discoveryEnabled) {
-                    stopDiscovery()
-                    startDiscovery()
-                } else {
-                    break // Exit loop if discovery was disabled
+        watchdogJob =
+            scope.launch {
+                while (isActive) {
+                    delay(AppConfig.DISCOVERY_SCAN_INTERVAL_MS)
+                    // Only restart if discovery is still enabled
+                    if (discoveryEnabled) {
+                        stopDiscovery()
+                        startDiscovery()
+                    } else {
+                        break // Exit loop if discovery was disabled
+                    }
                 }
             }
-        }
     }
 
     private fun registerNetworkCallback(myId: String) {
         if (networkCallback != null) return
         val connectivityManager =
             context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                Logger.i("LanEngine -> Network available ($network), refreshing NSD registration+discovery")
-                // Single-flight: cancel any in-flight refresh so rapid
-                // onAvailable events never interleave stop/start sequences.
-                nsdRefreshJob?.cancel()
-                nsdRefreshJob = scope.launch {
-                    val visible = settingsRepository.isNetworkVisible.firstOrNull()
-                    stopDiscovery()
-                    // Brief settle after stop before re-registering; correctness
-                    // is bounded by startDiscovery's retry/backoff either way.
-                    delay(300L)
-                    startDiscovery()
-                    if (visible == true) {
-                        unregisterService()
-                        val name = settingsRepository.displayName.firstOrNull() ?: return@launch
-                        registerService(myId, name)
-                    }
+        val request =
+            NetworkRequest
+                .Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+        val callback =
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Logger.i("LanEngine -> Network available ($network), refreshing NSD registration+discovery")
+                    // Single-flight: cancel any in-flight refresh so rapid
+                    // onAvailable events never interleave stop/start sequences.
+                    nsdRefreshJob?.cancel()
+                    nsdRefreshJob =
+                        scope.launch {
+                            val visible = settingsRepository.isNetworkVisible.firstOrNull()
+                            stopDiscovery()
+                            // Brief settle after stop before re-registering; correctness
+                            // is bounded by startDiscovery's retry/backoff either way.
+                            delay(300L)
+                            startDiscovery()
+                            if (visible == true) {
+                                unregisterService()
+                                val name = settingsRepository.displayName.firstOrNull() ?: return@launch
+                                registerService(myId, name)
+                            }
+                        }
                 }
             }
-        }
         networkCallback = callback
         try {
             connectivityManager.registerNetworkCallback(request, callback)
@@ -521,139 +593,162 @@ class LanTransportImpl(
      * Starts NSD discovery with retry logic.
      * Retries up to MAX_RETRIES times with exponential backoff on failure.
      */
-    override suspend fun startDiscovery() = withContext(Dispatchers.IO) {
-        // Check if already running
-        if (discoveryListener != null) return@withContext
+    override suspend fun startDiscovery() =
+        withContext(Dispatchers.IO) {
+            // Check if already running
+            if (discoveryListener != null) return@withContext
 
-        // Mark discovery as enabled
-        discoveryEnabled = true
+            // Mark discovery as enabled
+            discoveryEnabled = true
 
-        var retryCount = 0
-        var started = false
+            var retryCount = 0
+            var started = false
 
-        while (!started && retryCount < NSD_MAX_RETRIES) {
+            while (!started && retryCount < NSD_MAX_RETRIES) {
+                try {
+                    discoveryListener = createDiscoveryListener()
+
+                    withTimeout(5000) {
+                        // 5s timeout for NSD operation
+                        nsdManager.discoverServices(AppConfig.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+                        Logger.d("NSD -> Discovery started (attempt ${retryCount + 1})")
+                        started = true
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Logger.e("NSD -> Discovery start timeout (attempt ${retryCount + 1})", e)
+                    discoveryListener = null
+                    retryCount++
+
+                    if (retryCount < NSD_MAX_RETRIES) {
+                        val delay = NSD_RETRY_DELAY_MS * (1L shl retryCount) // Exponential backoff
+                        Logger.w("NSD -> Retrying in ${delay}ms...")
+                        delay(delay)
+                    }
+                } catch (e: Exception) {
+                    Logger.e("NSD -> Discovery Start Failed (attempt ${retryCount + 1})", e)
+                    discoveryListener = null
+                    retryCount++
+
+                    if (retryCount < NSD_MAX_RETRIES) {
+                        val delay = NSD_RETRY_DELAY_MS * (1L shl retryCount)
+                        Logger.w("NSD -> Retrying in ${delay}ms...")
+                        delay(delay)
+                    }
+                }
+            }
+
+            if (!started) {
+                Logger.e("NSD -> Failed to start discovery after $NSD_MAX_RETRIES attempts")
+            }
+        }
+
+    override suspend fun stopDiscovery() =
+        withContext(Dispatchers.IO) {
+            // Mark discovery as disabled - prevents watchdog restart
+            discoveryEnabled = false
+
             try {
-                discoveryListener = createDiscoveryListener()
-                
-                withTimeout(5000) { // 5s timeout for NSD operation
-                    nsdManager.discoverServices(AppConfig.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-                    Logger.d("NSD -> Discovery started (attempt ${retryCount + 1})")
-                    started = true
+                withTimeout(3000) {
+                    // 3s timeout
+                    discoveryListener?.let {
+                        nsdManager.stopServiceDiscovery(it)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
-                Logger.e("NSD -> Discovery start timeout (attempt ${retryCount + 1})", e)
-                discoveryListener = null
-                retryCount++
-                
-                if (retryCount < NSD_MAX_RETRIES) {
-                    val delay = NSD_RETRY_DELAY_MS * (1L shl retryCount) // Exponential backoff
-                    Logger.w("NSD -> Retrying in ${delay}ms...")
-                    delay(delay)
-                }
+                Logger.e("NSD -> Stop Discovery Timeout", e)
             } catch (e: Exception) {
-                Logger.e("NSD -> Discovery Start Failed (attempt ${retryCount + 1})", e)
+                Logger.e("NSD -> Stop Discovery Failed", e)
+            } finally {
                 discoveryListener = null
-                retryCount++
-                
-                if (retryCount < NSD_MAX_RETRIES) {
-                    val delay = NSD_RETRY_DELAY_MS * (1L shl retryCount)
-                    Logger.w("NSD -> Retrying in ${delay}ms...")
-                    delay(delay)
-                }
+                resolvingPeers.clear()
             }
+
+            Logger.d("NSD -> Discovery stopped")
         }
 
-        if (!started) {
-            Logger.e("NSD -> Failed to start discovery after $NSD_MAX_RETRIES attempts")
-        }
-    }
+    override suspend fun sendPayload(
+        targetDeviceId: String,
+        payload: Payload,
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val ipAddress =
+                peerMapMutex.withLock {
+                    peerMap[targetDeviceId]
+                } ?: return@withContext Result.failure(Exception("Peer offline"))
 
-    override suspend fun stopDiscovery() = withContext(Dispatchers.IO) {
-        // Mark discovery as disabled - prevents watchdog restart
-        discoveryEnabled = false
+            val result = socketManager.sendPayload(ipAddress, payload)
 
-        try {
-            withTimeout(3000) { // 3s timeout
-                discoveryListener?.let {
-                    nsdManager.stopServiceDiscovery(it)
-                }
-            }
-        } catch (e: TimeoutCancellationException) {
-            Logger.e("NSD -> Stop Discovery Timeout", e)
-        } catch (e: Exception) {
-            Logger.e("NSD -> Stop Discovery Failed", e)
-        } finally {
-            discoveryListener = null
-            resolvingPeers.clear()
-        }
+            // Dead Peer Detection: count failures inside a rolling window so
+            // scattered historical failures can never evict a live peer
+            if (result.isFailure) {
+                val exception = result.exceptionOrNull()
+                // Only count network-related failures (timeout, connection refused)
+                if (exception is SocketTimeoutException || exception is ConnectException) {
+                    val isDead = failureTracker.recordFailure(targetDeviceId, nowMs = clock())
+                    if (isDead) {
+                        peerMapMutex.withLock {
+                            peerMap.remove(targetDeviceId)
+                        }
+                        _typingPeers.update { it - targetDeviceId }
+                        updateOnlinePeers()
 
-        Logger.d("NSD -> Discovery stopped")
-    }
-
-    override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> = withContext(Dispatchers.IO) {
-        val ipAddress = peerMapMutex.withLock {
-            peerMap[targetDeviceId]
-        } ?: return@withContext Result.failure(Exception("Peer offline"))
-
-        val result = socketManager.sendPayload(ipAddress, payload)
-
-        // Dead Peer Detection: count failures inside a rolling window so
-        // scattered historical failures can never evict a live peer
-        if (result.isFailure) {
-            val exception = result.exceptionOrNull()
-            // Only count network-related failures (timeout, connection refused)
-            if (exception is SocketTimeoutException || exception is ConnectException) {
-                val isDead = failureTracker.recordFailure(targetDeviceId, nowMs = clock())
-                if (isDead) {
-                    peerMapMutex.withLock {
-                        peerMap.remove(targetDeviceId)
-                    }
-                    _typingPeers.update { it - targetDeviceId }
-                    updateOnlinePeers()
-
-                    scope.launch {
-                        _events.emit(TransportEvent.DeviceLost(targetDeviceId, com.p2p.meshify.domain.model.TransportType.LAN))
+                        scope.launch {
+                            _events.emit(TransportEvent.DeviceLost(targetDeviceId, com.p2p.meshify.domain.model.TransportType.LAN))
+                        }
                     }
                 }
+            } else {
+                // Reset failure window on success
+                failureTracker.reset(targetDeviceId)
             }
-        } else {
-            // Reset failure window on success
-            failureTracker.reset(targetDeviceId)
+
+            return@withContext result
         }
 
-        return@withContext result
-    }
-
-    private fun registerService(uuid: String, name: String) {
+    private fun registerService(
+        uuid: String,
+        name: String,
+    ) {
         unregisterService() // Ensure old one is gone
 
-        val serviceInfo = NsdServiceInfo().apply {
-            serviceName = "Meshify_${uuid}"
-            serviceType = AppConfig.SERVICE_TYPE
-            port = AppConfig.DEFAULT_PORT
-        }
-
-        registrationListener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(info: NsdServiceInfo) {
-                Logger.i("NSD -> Local Service Registered: ${info.serviceName}")
+        val serviceInfo =
+            NsdServiceInfo().apply {
+                serviceName = "Meshify_$uuid"
+                serviceType = AppConfig.SERVICE_TYPE
+                port = AppConfig.DEFAULT_PORT
             }
-            override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
-                Logger.e("NSD -> Registration Failed: $errorCode")
-                // FIX: Retry registration after delay
-                scope.launch {
-                    delay(2000)
-                    if (discoveryEnabled) {
-                        registerService(uuid, name)
+
+        registrationListener =
+            object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(info: NsdServiceInfo) {
+                    Logger.i("NSD -> Local Service Registered: ${info.serviceName}")
+                }
+
+                override fun onRegistrationFailed(
+                    info: NsdServiceInfo,
+                    errorCode: Int,
+                ) {
+                    Logger.e("NSD -> Registration Failed: $errorCode")
+                    // FIX: Retry registration after delay
+                    scope.launch {
+                        delay(2000)
+                        if (discoveryEnabled) {
+                            registerService(uuid, name)
+                        }
                     }
                 }
+
+                override fun onServiceUnregistered(info: NsdServiceInfo) {
+                    Logger.d("NSD -> Service Unregistered: ${info.serviceName}")
+                }
+
+                override fun onUnregistrationFailed(
+                    info: NsdServiceInfo,
+                    errorCode: Int,
+                ) {
+                    Logger.w("NSD -> Unregistration Failed: $errorCode")
+                }
             }
-            override fun onServiceUnregistered(info: NsdServiceInfo) {
-                Logger.d("NSD -> Service Unregistered: ${info.serviceName}")
-            }
-            override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {
-                Logger.w("NSD -> Unregistration Failed: $errorCode")
-            }
-        }
 
         try {
             nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, registrationListener)
@@ -665,114 +760,136 @@ class LanTransportImpl(
 
     private fun unregisterService() {
         registrationListener?.let {
-            try { 
-                nsdManager.unregisterService(it) 
-            } catch (e: Exception) { 
-                Logger.w("LanTransport -> Failed to unregister NSD service: ${e.message}") 
+            try {
+                nsdManager.unregisterService(it)
+            } catch (e: Exception) {
+                Logger.w("LanTransport -> Failed to unregister NSD service: ${e.message}")
             }
             registrationListener = null
         }
     }
 
-    private fun createDiscoveryListener() = object : NsdManager.DiscoveryListener {
-        override fun onDiscoveryStarted(regType: String) {}
-        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-            val name = serviceInfo.serviceName
-            if (name.startsWith("Meshify_") && !resolvingPeers.contains(name)) {
-                resolvingPeers.add(name)
-                @Suppress("DEPRECATION")
-                nsdManager.resolveService(serviceInfo, createResolveListener())
+    private fun createDiscoveryListener() =
+        object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                val name = serviceInfo.serviceName
+                if (name.startsWith("Meshify_") && !resolvingPeers.contains(name)) {
+                    resolvingPeers.add(name)
+                    @Suppress("DEPRECATION")
+                    nsdManager.resolveService(serviceInfo, createResolveListener())
+                }
             }
-        }
-        override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-            val name = serviceInfo.serviceName
-            resolvingPeers.remove(name)
-            if (name.startsWith("Meshify_")) {
-                val peerId = name.removePrefix("Meshify_")
-                scope.launch {
-                    peerMapMutex.withLock {
-                        peerMap.remove(peerId)
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                val name = serviceInfo.serviceName
+                resolvingPeers.remove(name)
+                if (name.startsWith("Meshify_")) {
+                    val peerId = name.removePrefix("Meshify_")
+                    scope.launch {
+                        peerMapMutex.withLock {
+                            peerMap.remove(peerId)
+                        }
+                        _typingPeers.update { it - peerId }
+                        updateOnlinePeers()
+                        _events.emit(TransportEvent.DeviceLost(peerId, com.p2p.meshify.domain.model.TransportType.LAN))
                     }
-                    _typingPeers.update { it - peerId }
+                }
+            }
+
+            override fun onDiscoveryStopped(regType: String) {}
+
+            override fun onStartDiscoveryFailed(
+                serviceType: String,
+                errorCode: Int,
+            ) {
+                Logger.e("NSD -> Start Discovery Failed: $errorCode")
+                discoveryListener = null
+            }
+
+            override fun onStopDiscoveryFailed(
+                serviceType: String,
+                errorCode: Int,
+            ) {
+                discoveryListener = null
+            }
+        }
+
+    private fun createResolveListener() =
+        object : NsdManager.ResolveListener {
+            override fun onResolveFailed(
+                info: NsdServiceInfo,
+                errorCode: Int,
+            ) {
+                Logger.w("NSD -> Resolve failed for ${info.serviceName}: ${resolveErrorToString(errorCode)}")
+                resolvingPeers.remove(info.serviceName)
+            }
+
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                @Suppress("DEPRECATION")
+                val address = info.host.hostAddress ?: return
+                val name = info.serviceName
+                resolvingPeers.remove(name)
+                val peerId = name.removePrefix("Meshify_")
+
+                scope.launch {
+                    val myId = settingsRepository.getDeviceId()
+                    if (peerId == myId) {
+                        Logger.d("LanTransport -> Ignoring self-discovery: $peerId")
+                        return@launch
+                    }
+
+                    val previousAddress = peerMapMutex.withLock { peerMap.put(peerId, address) }
+                    if (previousAddress == address) {
+                        Logger.d("LanTransport -> Peer $peerId already known at $address, skipping duplicate resolution")
+                        return@launch
+                    }
+                    if (previousAddress != null) {
+                        Logger.i("LanTransport -> Peer $peerId moved $previousAddress -> $address, updating routes")
+                    }
+
                     updateOnlinePeers()
-                    _events.emit(TransportEvent.DeviceLost(peerId, com.p2p.meshify.domain.model.TransportType.LAN))
+
+                    // Immediately send our Handshake to the newly resolved peer
+                    Logger.i("LanTransport -> Resolved peer $peerId at $address. Sending Handshake.")
+
+                    // Pre-warm connection before sending handshake
+                    socketManager.registerKnownPeer(peerId, address)
+
+                    val freshHandshake =
+                        HandshakeProtocol.buildPayload(
+                            senderId = myId,
+                            name = settingsRepository.displayName.firstOrNull() ?: "Unknown",
+                            avatarHash = settingsRepository.avatarHash.firstOrNull(),
+                            cipher = messageCipher,
+                            isReply = false,
+                        )
+                    if (freshHandshake != null) {
+                        sendPayload(peerId, freshHandshake)
+                    }
+
+                    val rssi = getPeerRssi(address)
+                    _events
+                        .emit(
+                            TransportEvent
+                                .DeviceDiscovered(
+                                    peerId,
+                                    "Peer_${peerId.take(4)}",
+                                    address,
+                                    null,
+                                    rssi,
+                                    com.p2p.meshify.domain.model.TransportType.LAN,
+                                ),
+                        )
                 }
             }
         }
-        override fun onDiscoveryStopped(regType: String) {}
-        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-            Logger.e("NSD -> Start Discovery Failed: $errorCode")
-            discoveryListener = null
-        }
-        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-            discoveryListener = null
-        }
-    }
 
-    private fun createResolveListener() = object : NsdManager.ResolveListener {
-        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-            Logger.w("NSD -> Resolve failed for ${info.serviceName}: ${resolveErrorToString(errorCode)}")
-            resolvingPeers.remove(info.serviceName)
-        }
-        override fun onServiceResolved(info: NsdServiceInfo) {
-            @Suppress("DEPRECATION")
-            val address = info.host.hostAddress ?: return
-            val name = info.serviceName
-            resolvingPeers.remove(name)
-            val peerId = name.removePrefix("Meshify_")
-
-            scope.launch {
-                val myId = settingsRepository.getDeviceId()
-                if (peerId == myId) {
-                    Logger.d("LanTransport -> Ignoring self-discovery: $peerId")
-                    return@launch
-                }
-
-                val previousAddress = peerMapMutex.withLock { peerMap.put(peerId, address) }
-                if (previousAddress == address) {
-                    Logger.d("LanTransport -> Peer $peerId already known at $address, skipping duplicate resolution")
-                    return@launch
-                }
-                if (previousAddress != null) {
-                    Logger.i("LanTransport -> Peer $peerId moved $previousAddress -> $address, updating routes")
-                }
-                
-                updateOnlinePeers()
-
-                // Immediately send our Handshake to the newly resolved peer
-                val myName = settingsRepository.displayName.firstOrNull() ?: "Unknown"
-                val myAvatarHash = settingsRepository.avatarHash.firstOrNull()
-
-                val myHandshake = Handshake(
-                    version = 4,
-                    name = myName,
-                    avatarHash = myAvatarHash,
-                    timestamp = clock(),
-                    publicKeyBase64 = messageCipher?.getPublicKeyBase64()
-                )
-
-                Logger.i("LanTransport -> Resolved peer $peerId at $address. Sending Handshake.")
-
-                // Pre-warm connection before sending handshake
-                socketManager.registerKnownPeer(peerId, address)
-
-                sendPayload(peerId, Payload(
-                    senderId = myId,
-                    type = Payload.PayloadType.HANDSHAKE,
-                    data = Json.encodeToString(myHandshake).toByteArray()
-                ))
-
-                val rssi = getPeerRssi(address)
-                _events.emit(TransportEvent.DeviceDiscovered(peerId, "Peer_${peerId.take(4)}", address, null, rssi, com.p2p.meshify.domain.model.TransportType.LAN))
-            }
-        }
-    }
-    
-    private fun resolveErrorToString(errorCode: Int): String {
-        return when (errorCode) {
+    private fun resolveErrorToString(errorCode: Int): String =
+        when (errorCode) {
             NsdManager.FAILURE_ALREADY_ACTIVE -> "Already active"
             NsdManager.FAILURE_INTERNAL_ERROR -> "Internal error"
             else -> "Error code: $errorCode"
         }
-    }
 }

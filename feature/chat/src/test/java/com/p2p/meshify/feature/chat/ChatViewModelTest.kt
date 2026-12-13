@@ -147,7 +147,6 @@ class ChatViewModelTest {
         coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.deleteMessage(any(), any()) } returns Result.success(Unit)
-        coEvery { repository.forwardMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.addReaction(any(), any()) } returns Result.success(Unit)
 
@@ -638,38 +637,6 @@ class ChatViewModelTest {
         onlinePeersFlow.value = emptySet()
         advanceUntilIdle()
         assertFalse(vm.uiState.value.isOnline)
-    }
-
-    @Test
-    fun `forwardMessages — iterates over selected peers and messages`() = runTest {
-        val vm = newVm()
-        advanceUntilIdle()
-
-        // Seed a message window so openForwardDialogForSelected finds them.
-        val m1 = messageEntity(id = "fwd-1")
-        val m2 = messageEntity(id = "fwd-2")
-        latestMessagesFlow.value = listOf(m1, m2)
-        advanceUntilIdle()
-
-        vm.toggleMessageSelection("fwd-1")
-        vm.toggleMessageSelection("fwd-2")
-        advanceUntilIdle()
-
-        vm.openForwardDialogForSelected()
-        advanceUntilIdle()
-        // Pick a target peer. The dialog's own search flow is out of scope —
-        // we hit the public mutation directly.
-        vm.togglePeerSelection("peer-target")
-        advanceUntilIdle()
-
-        vm.forwardMessages(listOf("peer-target"))
-        advanceUntilIdle()
-
-        // One repository call per selected message.
-        coVerify(exactly = 1) { repository.forwardMessage("fwd-1", listOf("peer-target")) }
-        coVerify(exactly = 1) { repository.forwardMessage("fwd-2", listOf("peer-target")) }
-        // isForwarding must be reset on the dialog state in the finally.
-        assertFalse(vm.forwardDialogState.value.isForwarding)
     }
 
     // ===== unencrypted-send consent flow =====

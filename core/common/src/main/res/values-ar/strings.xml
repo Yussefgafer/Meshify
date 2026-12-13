@@ -111,7 +111,6 @@
 
     <!-- Chat Screen - Actions -->
     <string name="chat_action_reply">رد</string>
-    <string name="chat_action_forward">إعادة توجيه</string>
     <string name="chat_action_copy">نسخ</string>
     <string name="chat_action_delete">حذف</string>
     <string name="chat_action_delete_for_me">حذف لي</string>
@@ -129,7 +128,6 @@
     <string name="chat_selection_subtitle">حدد المزيد أو اتخذ إجراءً</string>
     <string name="chat_selection_exit_desc">الخروج من وضع التحديد</string>
     <string name="chat_selection_copy_desc">نسخ</string>
-    <string name="chat_selection_forward_desc">إعادة توجيه</string>
     <string name="chat_selection_delete_desc">حذف</string>
 
     <!-- Settings Screen -->
@@ -206,41 +204,9 @@
     <string name="settings_shape_style">تشكيل الأشكال</string>
 
     <!-- Forward Message Dialog -->
-    <string name="forward_dialog_title">إعادة توجيه</string>
-    <string name="forward_dialog_close_desc">إغلاق</string>
-    <string name="forward_dialog_search_placeholder">البحث في المحادثات…</string>
-    <string name="forward_dialog_clear_desc">مسح</string>
-    <string name="forward_dialog_preview">معاينة</string>
-    <string name="forward_dialog_forwarding">جارٍ توجيه %1$d/%2$d…</string>
-    <string name="forward_dialog_section_quick">الوصول السريع (%d)</string>
-    <string name="forward_dialog_section_discovered">الأجهزة المكتشفة (%d)</string>
-    <string name="forward_dialog_section_all">جميع المحادثات (%d)</string>
-    <string name="forward_dialog_btn_cancel">إلغاء</string>
-    <string name="forward_dialog_btn_forward">إعادة توجيه (%d)</string>
-    <string name="forward_dialog_btn_forward_retry">إعادة محاولة</string>
-    <string name="error_forward_partial">تعذر استقبال الرسالة من %1$d من %2$d أجهزة</string>
-    <string name="forward_success">تم إعادة توجيه %1$d رسالة إلى %2$d جهاز</string>
     <string name="chat_messages_copied">تم نسخ %d رسالة</string>
 
     <!-- Forward Message Context -->
-    <string name="forward_context_text">مُعاد الإرسال من %1$s:\n%2$s</string>
-    <string name="forward_context_image">صورة مُعادة الإرسال من %s</string>
-    <string name="forward_context_video">فيديو مُعاد الإرسال من %s</string>
-    <string name="forward_context_audio">صوت مُعاد الإرسال من %s</string>
-    <string name="forward_context_file">ملف مُعاد الإرسال: %1$s من %2$s</string>
-    <string name="forward_context_document">مستند مُعاد الإرسال من %s</string>
-    <string name="forward_context_archive">أرشيف مُعاد الإرسال: %1$s من %2$s</string>
-    <string name="forward_context_apk">تطبيق APK مُعاد الإرسال: %1$s من %2$s</string>
-    <string name="forward_context_unknown">غير معروف</string>
-    <string name="forward_dialog_media_image">صورة</string>
-    <string name="forward_dialog_media_video">فيديو</string>
-    <string name="forward_dialog_media_file">ملف</string>
-    <string name="forward_dialog_signal_strong">قوية</string>
-    <string name="forward_dialog_signal_medium">متوسطة</string>
-    <string name="forward_dialog_signal_weak">ضعيفة</string>
-    <string name="forward_dialog_signal_offline">غير متصل</string>
-    <string name="forward_dialog_empty_search">لم يتم العثور على محادثات</string>
-    <string name="forward_dialog_empty_search_desc">حاول البحث عن \"%s\" أو استخدم كلمات مفتاحية مختلفة</string>
 
     <!-- MD3E Settings - Motion System -->
     <string name="settings_motion_system">نظام الحركة</string>
@@ -287,14 +253,6 @@
     <string name="content_desc_discovery">الاكتشاف</string>
 
     <!-- Accessibility Content Descriptions - Added for TalkBack support -->
-    <string name="forward_dialog_search_desc">بحث</string>
-    <string name="forward_dialog_error">خطأ</string>
-    <string name="forward_dialog_error_outline">خطأ</string>
-    <string name="forward_dialog_message_type">رسالة</string>
-    <string name="forward_dialog_image_type">صورة</string>
-    <string name="forward_dialog_video_type">فيديو</string>
-    <string name="forward_dialog_file_type">ملف</string>
-    <string name="forward_dialog_section_icon">قسم</string>
 
     <string name="avatar_desc">صورة المستخدم</string>
 
@@ -500,15 +458,6 @@
     <string name="settings_dialog_choose_theme">اختر السمة</string>
 
     <!-- Forward Message Dialog -->
-    <string name="forward_dialog_progress_format">%1$d/%2$d</string>
-    <plurals name="forward_dialog_more_messages">
-        <item quantity="zero">لا شيء إضافي</item>
-        <item quantity="one">+%d أخرى</item>
-        <item quantity="two">+%d أخريان</item>
-        <item quantity="few">+%d أخرى</item>
-        <item quantity="many">+%d أخرى</item>
-        <item quantity="other">+%d أخرى</item>
-    </plurals>
 
     <!-- Staged Media Row - Content Descriptions -->
     <string name="staged_media_desc">الوسائط المجهزة</string>
@@ -565,7 +514,6 @@
     <string name="content_desc_unverified_tap_verify">لم يتم التحقق — اضغط للتحقق</string>
 
     <!-- Forward Message Labels (Missing translations) -->
-    <string name="label_forwarded">مُعاد الإرسال:</string>
     <string name="label_timestamp_format">" (%s)"</string>
 
     <!-- Message Labels (Missing translations) -->

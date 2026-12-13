@@ -76,7 +76,6 @@ class RepositoryModuleSmokeTest {
         val mRepo = RepositoryModule::class.java.getDeclaredMethod(
             "provideChatRepository",
             Context::class.java,
-            com.p2p.meshify.core.common.util.StringResourceProvider::class.java,
             MeshifyDatabase::class.java,
             com.p2p.meshify.core.data.local.dao.ChatDao::class.java,
             com.p2p.meshify.core.data.local.dao.MessageDao::class.java,
@@ -100,7 +99,6 @@ class RepositoryModuleSmokeTest {
         val messageDao = RepositoryModule.provideMessageDao(db)
         val pendingDao = RepositoryModule.providePendingMessageDao(db)
 
-        val stringProvider = AppModule.provideStringResourceProvider(context)
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
         val keyManager = CryptoModule.provideDeviceKeysetManager(context)
@@ -112,7 +110,6 @@ class RepositoryModuleSmokeTest {
 
         val repo = RepositoryModule.provideChatRepository(
             context = context,
-            stringProvider = stringProvider,
             database = db,
             chatDao = chatDao,
             messageDao = messageDao,

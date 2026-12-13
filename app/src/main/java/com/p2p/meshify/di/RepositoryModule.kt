@@ -7,7 +7,6 @@ import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
-import com.p2p.meshify.core.common.util.StringResourceProvider
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.repository.IChatRepository
@@ -40,7 +39,6 @@ object RepositoryModule {
     @Singleton
     fun provideChatRepository(
         @ApplicationContext context: Context,
-        stringProvider: StringResourceProvider,
         database: MeshifyDatabase,
         chatDao: ChatDao,
         messageDao: MessageDao,
@@ -53,7 +51,6 @@ object RepositoryModule {
     ): ChatRepositoryImpl {
         return ChatRepositoryImpl(
             context = context,
-            stringProvider = stringProvider,
             database = database,
             chatDao = chatDao,
             messageDao = messageDao,

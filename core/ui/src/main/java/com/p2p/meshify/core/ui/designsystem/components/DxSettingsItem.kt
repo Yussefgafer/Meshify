@@ -21,7 +21,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +41,58 @@ import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 
 /** Where a row sits inside one [DxSettingsSection] group. */
 enum class DxSettingsRowPosition { Single, First, Middle, Last }
+
+/**
+ * Derive a row's position from the number of rows actually visible. Never
+ * hardcode First/Last: a conditional row (e.g. BLE mode while Bluetooth is
+ * off) must leave the remaining row fully rounded on both ends.
+ */
+fun rowPosition(index: Int, visibleCount: Int): DxSettingsRowPosition = when {
+    visibleCount <= 1 -> DxSettingsRowPosition.Single
+    index <= 0 -> DxSettingsRowPosition.First
+    index >= visibleCount - 1 -> DxSettingsRowPosition.Last
+    else -> DxSettingsRowPosition.Middle
+}
+
+/** Rows register themselves here; the group, not the caller, decides the corners. */
+class DxSettingsGroupState internal constructor() {
+    private val registered = mutableStateListOf<Any>()
+
+    internal fun register(key: Any) {
+        if (key !in registered) registered.add(key)
+    }
+
+    internal fun unregister(key: Any) {
+        registered.remove(key)
+    }
+
+    internal fun positionOf(key: Any): DxSettingsRowPosition {
+        val index = registered.indexOf(key)
+        return if (index < 0) DxSettingsRowPosition.Single
+        else rowPosition(index, registered.size)
+    }
+}
+
+val LocalDxSettingsGroup = compositionLocalOf<DxSettingsGroupState?> { null }
+
+@Composable
+fun rememberDxSettingsGroupState(): DxSettingsGroupState = remember { DxSettingsGroupState() }
+
+/**
+ * Position derived from the rows currently registered in the enclosing group.
+ * No caller passes First/Last any more; hiding a row automatically re-rounds
+ * its neighbour.
+ */
+@Composable
+fun rememberDxSettingsRowPosition(): DxSettingsRowPosition {
+    val group = LocalDxSettingsGroup.current
+    val key = remember { Any() }
+    DisposableEffect(group, key) {
+        group?.register(key)
+        onDispose { group?.unregister(key) }
+    }
+    return group?.positionOf(key) ?: DxSettingsRowPosition.Single
+}
 
 /** Outer corners fully rounded, inner seams sharper — the MD3E group language. */
 fun connectedRowShape(
@@ -100,13 +155,13 @@ fun DxSettingsItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconTint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
-    showChevron: Boolean = false,
-    position: DxSettingsRowPosition = DxSettingsRowPosition.Single
+    showChevron: Boolean = false
 ) {
     val haptics = LocalPremiumHaptics.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale = rememberRowScale(interactionSource)
+    val position = rememberDxSettingsRowPosition()
 
     Row(
         modifier = modifier

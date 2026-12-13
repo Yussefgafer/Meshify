@@ -41,6 +41,8 @@ Built with Clean Architecture, Jetpack Compose, and Material 3, Meshify delivers
 
 **working on encryption rn**
 
+Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are exchanged in the handshake over both LAN and BLE; peers running a build without the key exchange are shown an explicit "send unencrypted?" consent dialog instead of silently downgrading.
+
 ---
 
 ## Key Features

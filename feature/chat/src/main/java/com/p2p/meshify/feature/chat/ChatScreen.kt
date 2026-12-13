@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -77,7 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageEntity
-import com.p2p.meshify.core.ui.components.ForwardMessageDialog
+import com.p2p.meshify.core.ui.components.MeshifyDialogCard
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.components.FullImageViewer
@@ -103,6 +102,21 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 
+
+/**
+ * Scroll to the last *layout* item (day headers add rows). The message window
+ * can shrink between reading the count and the scroll — a deleted message or a
+ * page change must never turn into an out-of-bounds crash on screen open.
+ */
+private suspend fun androidx.compose.foundation.lazy.LazyListState.animateScrollToLastItem() {
+    val count = layoutInfo.totalItemsCount
+    if (count <= 0) return
+    try {
+        animateScrollToItem(count - 1)
+    } catch (e: IllegalArgumentException) {
+        com.p2p.meshify.core.util.Logger.w("ChatScreen -> scroll target vanished: ${e.message}")
+    }
+}
 
 /** Returns the text left after removing the sent prefix, or null if it is not a prefix. */
 internal fun stripSentPrefix(current: String, sentSnapshot: String?): String? {
@@ -143,7 +157,6 @@ fun ChatScreen(
     val haptics = LocalPremiumHaptics.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedMessages by viewModel.selectedMessages.collectAsStateWithLifecycle()
-    val forwardDialogState by viewModel.forwardDialogState.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
@@ -220,14 +233,23 @@ fun ChatScreen(
 
     LaunchedEffect(uiState.sendError) {
         uiState.sendError?.let { error ->
+            val canRetry = uiState.failedMessageId != null || uiState.pendingKeyRetry != null
             val result = snackbarHostState.showSnackbar(
                 message = error,
-                actionLabel = retryLabel,
+                actionLabel = if (canRetry) retryLabel else null,
+                withDismissAction = !canRetry,
                 duration = SnackbarDuration.Indefinite
             )
             if (result == SnackbarResult.ActionPerformed) {
-                // P0-08: Replay the ORIGINAL failed payload by id — never the live input box
-                uiState.failedMessageId?.let { viewModel.retryFailedMessage(it) }
+                val failedId = uiState.failedMessageId
+                if (failedId != null) {
+                    // P0-08: Replay the ORIGINAL failed payload by id — never the live input box
+                    viewModel.retryFailedMessage(failedId)
+                } else {
+                    // Key-pending had its placeholder rolled back; replay the
+                    // preserved text instead of showing a dead Retry button.
+                    viewModel.retryKeyPendingSend()
+                }
             }
             viewModel.clearError()
         }
@@ -255,9 +277,8 @@ fun ChatScreen(
         val newest = uiState.messages.lastOrNull() ?: return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         if (isAtBottom || newest.isFromMe) {
-            val lastItemIndex = listState.layoutInfo.totalItemsCount - 1
-            if (lastItemIndex >= 0) listState.animateScrollToItem(lastItemIndex)
-        }
+            listState.animateScrollToLastItem()
+       }
     }
 
     // Scroll preservation on history prepend. Use the actual row-count delta,
@@ -270,7 +291,10 @@ fun ChatScreen(
             val previousTotal = listState.layoutInfo.totalItemsCount
             snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > previousTotal }
             val addedRows = listState.layoutInfo.totalItemsCount - previousTotal
-            listState.scrollToItem(index + addedRows, offset)
+            val target = (index + addedRows)
+                .coerceAtMost(listState.layoutInfo.totalItemsCount - 1)
+                .coerceAtLeast(0)
+            listState.scrollToItem(target, offset)
         }
     }
 
@@ -295,7 +319,6 @@ fun ChatScreen(
     val hasOverlay = pendingDeleteAction != null ||
         menuMessage != null ||
         selectedFullImage != null ||
-        forwardDialogState.messages.isNotEmpty() ||
         uiState.pendingUnencryptedSend != null ||
         showBackConfirmationDialog
     BackHandler(enabled = !hasOverlay) {
@@ -333,7 +356,6 @@ fun ChatScreen(
                 SelectionModeTopBar(
                     selectedCount = selectedMessages.size,
                     onBackClick = { viewModel.clearSelection() },
-                    onForwardClick = { viewModel.openForwardDialogForSelected() },
                     onDeleteClick = {
                         val selected = selectedMessages
                         if (selected.isNotEmpty()) {
@@ -578,7 +600,7 @@ fun ChatScreen(
                         haptics.perform(HapticPattern.Tick)
                         viewModel.addReaction(messageId, reaction)
                     },
-                    modifier = Modifier.fillMaxWidth().weight(1f)
+                    modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -591,8 +613,7 @@ fun ChatScreen(
                     onScrollToBottom = {
                         haptics.perform(HapticPattern.Tick)
                         scope.launch {
-                            val lastItemIndex = listState.layoutInfo.totalItemsCount - 1
-                            if (lastItemIndex >= 0) listState.animateScrollToItem(lastItemIndex)
+                            listState.animateScrollToLastItem()
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomEnd)
@@ -607,7 +628,6 @@ fun ChatScreen(
         onCopy = { viewModel.copyMessageToClipboard(clipboard, it) },
         onDismiss = { menuMessage = null },
         onReply = { msg -> viewModel.setReplyTo(msg) },
-        onForward = { msgId -> viewModel.openForwardDialog(msgId) },
         onDeleteForMe = { msgId ->
             pendingDeleteAction = DeleteAction.Single(msgId, DeleteType.DELETE_FOR_ME)
         },
@@ -615,19 +635,6 @@ fun ChatScreen(
             pendingDeleteAction = DeleteAction.Single(msgId, DeleteType.DELETE_FOR_EVERYONE)
         }
     )
-
-    // Forward Dialog
-    if (forwardDialogState.messages.isNotEmpty()) {
-        ForwardMessageDialog(
-            state = forwardDialogState,
-            onDismiss = { viewModel.dismissForwardDialog() },
-            onToggleSelection = { viewModel.togglePeerSelection(it) },
-            onSearchQueryChange = { viewModel.updateForwardSearchQuery(it) },
-            onForwardClick = {
-                viewModel.forwardMessages(forwardDialogState.selectedPeerIds.toList())
-            }
-        )
-    }
 
     // Full Image Viewer
     selectedFullImage?.let { imagePath ->
@@ -666,24 +673,18 @@ fun ChatScreen(
     // Unencrypted-send consent dialog: the peer's handshake signaled no
     // encryption support, and the crypto contract forbids auto-sending.
     if (uiState.pendingUnencryptedSend != null) {
-        AlertDialog(
-            onDismissRequest = viewModel::dismissUnencryptedPrompt,
-            title = { Text(stringResource(R.string.dialog_unsupported_peer_title)) },
-            text = { Text(stringResource(R.string.dialog_unsupported_peer_message)) },
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmSendUnencrypted) {
-                    Text(
-                        stringResource(R.string.btn_send_unencrypted),
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissUnencryptedPrompt) {
-                    Text(stringResource(R.string.dialog_btn_cancel))
-                }
-            }
-        )
+        MeshifyDialogCard(
+            title = stringResource(R.string.dialog_unsupported_peer_title),
+            onDismiss = viewModel::dismissUnencryptedPrompt,
+            icon = Icons.Default.Error,
+            iconTint = MaterialTheme.colorScheme.error,
+            confirmLabel = stringResource(R.string.btn_send_unencrypted),
+            onConfirm = viewModel::confirmSendUnencrypted,
+            confirmDestructive = true,
+            dismissLabel = stringResource(R.string.dialog_btn_cancel)
+        ) {
+            Text(stringResource(R.string.dialog_unsupported_peer_message))
+        }
     }
 }
 

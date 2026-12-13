@@ -3,7 +3,6 @@ package com.p2p.meshify.di
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
-import com.p2p.meshify.core.common.util.StringResourceProvider
 import com.p2p.meshify.core.crypto.CryptoModule
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.MessageCipher
@@ -57,14 +56,12 @@ class DiGraphSmokeTest {
         // ---- AppModule ----
         val settingsRepository: ISettingsRepository = AppModule.provideSettingsRepository(context)
         val peerIdProvider = AppModule.providePeerIdProvider(context)
-        val stringProvider: StringResourceProvider = AppModule.provideStringResourceProvider(context)
         val database: MeshifyDatabase = AppModule.provideDatabase(context)
         val fileManager: IFileManager = AppModule.provideFileManager(context)
         val notificationHelper = AppModule.provideNotificationHelper(context)
         val wifiStateChecker = AppModule.provideWifiStateChecker(context)
         assertNotNull(settingsRepository)
         assertNotNull(peerIdProvider)
-        assertNotNull(stringProvider)
         assertNotNull(database)
         assertNotNull(fileManager)
         assertNotNull(notificationHelper)
@@ -72,7 +69,7 @@ class DiGraphSmokeTest {
 
         // ---- NetworkModule ----
         val bleTransport: BleTransportImpl = NetworkModule.provideBleTransport(
-            context, settingsRepository, peerIdProvider, peerPublicKeyStore
+            context, settingsRepository, peerIdProvider, peerPublicKeyStore, messageCipher
         )
         assertNotNull(bleTransport)
 
@@ -93,7 +90,6 @@ class DiGraphSmokeTest {
         // ---- ChatRepositoryImpl (heaviest node: wires the whole graph) ----
         val chatRepository: ChatRepositoryImpl = RepositoryModule.provideChatRepository(
             context = context,
-            stringProvider = stringProvider,
             database = database,
             chatDao = chatDao,
             messageDao = messageDao,

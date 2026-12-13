@@ -18,14 +18,6 @@
     <string name="settings_navigate_desc">Navigate</string>
 
     <!-- Forward Dialog -->
-    <string name="forward_dialog_search_desc">Search</string>
-    <string name="forward_dialog_error">Error</string>
-    <string name="forward_dialog_error_outline">Error</string>
-    <string name="forward_dialog_message_type">Message</string>
-    <string name="forward_dialog_image_type">Image</string>
-    <string name="forward_dialog_video_type">Video</string>
-    <string name="forward_dialog_file_type">File</string>
-    <string name="forward_dialog_section_icon">Section</string>
 
     <!-- Common Dialog -->
     <string name="dialog_btn_delete">Delete</string>

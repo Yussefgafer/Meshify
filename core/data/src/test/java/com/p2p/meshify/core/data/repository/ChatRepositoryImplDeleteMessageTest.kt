@@ -1,7 +1,6 @@
 package com.p2p.meshify.core.data.repository
 
 import android.content.Context
-import com.p2p.meshify.core.common.util.StringResourceProvider
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
@@ -39,8 +38,8 @@ import java.io.File
 /**
  * Tests for [ChatRepositoryImpl.deleteMessage]'s media cleanup (FM-01):
  * deleting a message must remove its media file from disk — but only when no
- * other message row still references the same file (forwarded and album
- * copies legitimately share one stored file).
+ * other message row still references the same file (album rows legitimately
+ * share one stored file).
  *
  * Harness mirrors [ChatRepositoryImplTest]: mockk DAOs, an inline
  * TransactionRunner, and a static-mocked android.util.Log.
@@ -49,7 +48,6 @@ import java.io.File
 class ChatRepositoryImplDeleteMessageTest {
 
     private lateinit var context: Context
-    private lateinit var stringProvider: StringResourceProvider
     private lateinit var database: MeshifyDatabase
     private lateinit var chatDao: ChatDao
     private lateinit var messageDao: MessageDao
@@ -77,7 +75,6 @@ class ChatRepositoryImplDeleteMessageTest {
         every { appContext.applicationContext } returns appContext
         context = appContext
 
-        stringProvider = mockk(relaxed = true)
         database = mockk(relaxed = true)
         chatDao = mockk(relaxed = true)
         messageDao = mockk(relaxed = true)
@@ -117,7 +114,6 @@ class ChatRepositoryImplDeleteMessageTest {
 
     private fun newRepo(): ChatRepositoryImpl = ChatRepositoryImpl(
         context = context,
-        stringProvider = stringProvider,
         database = database,
         chatDao = chatDao,
         messageDao = messageDao,

@@ -3,14 +3,12 @@ package com.p2p.meshify.core.data.repository
 import android.content.Context
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
-import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.MessageType
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +25,7 @@ import org.junit.Test
 
 /**
  * ChatManagementRepositoryTest — verifies the destructive chat/message
- * management ops (delete/forward/mark-read/delete-message branching) over
+ * management ops (delete/mark-read/delete-message branching) over
  * MOCKED DAOs, matching the existing [MessageRepositoryTest] /
  * [ChatRepositoryImplTest] convention.
  *
@@ -36,8 +34,8 @@ import org.junit.Test
  * compiles test bytecode to class-file v65 (via compileOptions VERSION_21 in
  * this module's build.gradle.kts). Robolectric is available here but adds no
  * value for a pure-DAO-wiring test, so these tests use mocked DAOs to assert
- * wiring (DAO call sequence, branching, Result outcomes, forwarded-row
- * construction) deterministically and fast, which is the load-bearing behavior.
+ * wiring (DAO call sequence, branching, Result outcomes) deterministically
+ * and fast, which is the load-bearing behavior.
  *
  * Limitation: we do not assert real transactional atomicity or the persisted
  * row set; that belongs in an instrumented / on-device test with a real DB.
@@ -56,12 +54,6 @@ class ChatManagementRepositoryTest {
         context = mockk(relaxed = true)
         chatDao = mockk(relaxed = true)
         messageDao = mockk(relaxed = true)
-        // buildForwardContext() formats the forwarded text via Context.getString;
-        // a relaxed mock returns "" on plain JVM, which would defeat the
-        // "contains Forwarded" assertion. Echo "Forwarded" so the branch is observable.
-        every { context.getString(any<Int>(), any(), any()) } returns "Forwarded from x: y"
-        every { context.getString(any<Int>(), any()) } returns "Forwarded from x"
-        every { context.getString(any<Int>()) } returns "Forwarded"
         repo = ChatManagementRepository(context, chatDao, messageDao)
     }
 
@@ -127,48 +119,6 @@ class ChatManagementRepositoryTest {
         coVerify(exactly = 1) {
             messageDao.markAsDeletedForEveryone("m10", any(), "peerD")
         }
-    }
-
-    @Test
-    fun forwardMessage_copiesIntoTargetChatAndCreatesMessage() = runTest {
-        // Original message lives in chat peerA.
-        coEvery { messageDao.getMessageById("orig1") } returns msg("orig1", "peerA", senderId = "peerA")
-        // Target chat does not yet exist -> repository creates it.
-        coEvery { chatDao.getChatById("peerTarget") } returns null
-
-        val result = repo.forwardMessage("orig1", listOf("peerTarget"))
-        assertTrue(result.isSuccess)
-
-        // A new message row was inserted into the TARGET chat, preserving sender.
-        val inserted = slot<MessageEntity>()
-        coVerify(exactly = 1) { messageDao.insertMessage(capture(inserted)) }
-        assertEquals("peerTarget", inserted.captured.chatId)
-        assertEquals("peerA", inserted.captured.senderId)
-        assertTrue("forwarded copy is marked from me", inserted.captured.isFromMe)
-        assertTrue("text carries forwarded context", inserted.captured.text?.contains("Forwarded") == true)
-
-        // The target chat was created (since it didn't exist) and then bumped.
-        coVerify(exactly = 2) { chatDao.insertChat(any<ChatEntity>()) }
-    }
-
-    @Test
-    fun forwardMessage_reusesExistingTargetChat() = runTest {
-        coEvery { messageDao.getMessageById("orig1") } returns msg("orig1", "peerA", senderId = "peerA")
-        coEvery { chatDao.getChatById("peerTarget") } returns ChatEntity(
-            peerId = "peerTarget", peerName = "Existing", lastMessage = "x", lastTimestamp = 1L
-        )
-        val result = repo.forwardMessage("orig1", listOf("peerTarget"))
-        assertTrue(result.isSuccess)
-        // Existing chat present -> only the preview bump fires (no create).
-        coVerify(exactly = 1) { chatDao.insertChat(any<ChatEntity>()) }
-        coVerify(exactly = 1) { messageDao.insertMessage(any()) }
-    }
-
-    @Test
-    fun forwardMessage_unknownId_returnsFailure() = runTest {
-        coEvery { messageDao.getMessageById(any()) } returns null
-        val result = repo.forwardMessage("nope", listOf("peerTarget"))
-        assertTrue(result.isFailure)
     }
 
     @Test

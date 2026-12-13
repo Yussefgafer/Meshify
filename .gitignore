@@ -42,4 +42,5 @@ AGENTS.md
 .qwen*
 .openclaude
 .opencode
+opencode.*
 .lsp.json

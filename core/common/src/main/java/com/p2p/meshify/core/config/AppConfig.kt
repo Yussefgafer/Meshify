@@ -114,6 +114,9 @@ object AppConfig {
         const val AVATAR_EDIT_ICON_DP = 18
         const val AVATAR_SIZE_DP = 120
         const val DIALOG_CLOSE_SIZE_DP = 40
+        const val DIALOG_ICON_BADGE_SIZE_DP = 48
+        const val DIALOG_ICON_SIZE_DP = 24
+        const val DIALOG_ICON_ALPHA = 0.12f
         const val INLINE_EDIT_DEBOUNCE_MS = 300L
         const val MIN_TAP_TARGET_DP = 48
         const val INLINE_ICON_MIN_DP = 24
@@ -139,6 +142,18 @@ object AppConfig {
     // before giving up and surfacing the "key pending" state. Bounded so a missing
     // key never blocks the send path indefinitely.
     const val PEER_KEY_WAIT_TIMEOUT_MS: Long = 4_000L
+    // How long a connected BLE peer may stay silent before it is treated as a
+    // pre-encryption build (no handshake support). Longer than the send-path key
+    // wait so a normally-arriving handshake always wins the race; after this the
+    // cipher reports PeerDoesNotSupportEncryption and the UI asks for explicit
+    // plaintext consent instead of failing forever with "key pending".
+    const val PEER_UNSUPPORTED_GRACE_MS: Long = 10_000L
+
+    // Handshake replies are written on a background coroutine: SocketManager may
+    // spend ~5s opening a fresh TCP connection, and the LAN ingress collector is
+    // serial for every peer. One bounded retry recovers a transient failure.
+    const val HANDSHAKE_REPLY_TIMEOUT_MS: Long = 8_000L
+    const val HANDSHAKE_REPLY_RETRY_DELAY_MS: Long = 400L
 
     // Buffer & Payload Limits
     const val MAX_PAYLOAD_SIZE_BYTES = 10 * 1024 * 1024 // 10MB limit for safety

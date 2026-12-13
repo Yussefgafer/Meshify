@@ -27,6 +27,9 @@ class NetworkModuleSmokeTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
 
+    private fun messageCipher(store: com.p2p.meshify.core.crypto.PeerPublicKeyStore): com.p2p.meshify.core.crypto.MessageCipher =
+        CryptoModule.provideMessageCipher(CryptoModule.provideDeviceKeysetManager(context), store)
+
     @Test
     fun `NetworkModule has dagger Module annotation`() {
         val ann = NetworkModule::class.java.getAnnotation(dagger.Module::class.java)
@@ -40,7 +43,7 @@ class NetworkModuleSmokeTest {
         val store = CryptoModule.providePeerPublicKeyStore()
 
         val ble: BleTransportImpl = NetworkModule.provideBleTransport(
-            context, settings, peerIds, store
+            context, settings, peerIds, store, messageCipher(store)
         )
         assertNotNull(ble)
         assertEquals("ble", ble.transportName)
@@ -53,7 +56,8 @@ class NetworkModuleSmokeTest {
             Context::class.java,
             com.p2p.meshify.domain.repository.ISettingsRepository::class.java,
             com.p2p.meshify.core.common.security.SimplePeerIdProvider::class.java,
-            com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java
+            com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
+            com.p2p.meshify.core.crypto.MessageCipher::class.java
         )
         // NetworkModule intentionally does NOT use @Singleton for BLE — lifecycle is
         // managed by MeshifyApp (register/unregister). Assert the absence.
@@ -63,8 +67,8 @@ class NetworkModuleSmokeTest {
         val peerIds = AppModule.providePeerIdProvider(context)
         val store = CryptoModule.providePeerPublicKeyStore()
 
-        val a = NetworkModule.provideBleTransport(context, settings, peerIds, store)
-        val b = NetworkModule.provideBleTransport(context, settings, peerIds, store)
+        val a = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
+        val b = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
         assertNotNull(a)
         assertNotNull(b)
         // Must be distinct instances (no singleton)
@@ -81,7 +85,7 @@ class NetworkModuleSmokeTest {
         // The BleTransportImpl stores peerId internally; we verify indirectly by
         // checking that peerIdProvider still returns the same id after construction
         // and that the transport was created without throwing.
-        val ble = NetworkModule.provideBleTransport(context, settings, peerIds, store)
+        val ble = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
         assertNotNull(ble)
         assertEquals(expectedPeerId, peerIds.getPeerId())
     }

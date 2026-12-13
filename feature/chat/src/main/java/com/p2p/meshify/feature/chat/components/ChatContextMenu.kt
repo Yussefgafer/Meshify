@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -25,7 +24,7 @@ import com.p2p.meshify.core.common.R
 
 /**
  * Context menu shown as a bottom sheet when a message is long-pressed.
- * Provides actions: reply, forward, copy, delete for me, delete for everyone.
+ * Provides actions: reply, copy, delete for me, delete for everyone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,7 +33,6 @@ fun ChatContextMenu(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
     onReply: (MessageEntity) -> Unit,
-    onForward: (String) -> Unit,
     onDeleteForMe: (String) -> Unit,
     onDeleteForEveryone: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -52,14 +50,6 @@ fun ChatContextMenu(
                 leadingContent = { Icon(Icons.AutoMirrored.Filled.Reply, stringResource(R.string.chat_action_reply)) },
                 modifier = Modifier.clickable {
                     onReply(message)
-                    onDismiss()
-                }
-            )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.chat_action_forward)) },
-                leadingContent = { Icon(Icons.AutoMirrored.Filled.Forward, stringResource(R.string.chat_action_forward)) },
-                modifier = Modifier.clickable {
-                    onForward(message.id)
                     onDismiss()
                 }
             )

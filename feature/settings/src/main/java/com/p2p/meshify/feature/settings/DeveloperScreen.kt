@@ -14,7 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
-import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
+import com.p2p.meshify.core.ui.components.MeshifyDialogCard
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
 import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 
@@ -76,7 +76,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockConversations { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.First,
                 )
 
                 DxSettingsItem(
@@ -86,7 +85,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockMediaMessages { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.Middle,
                 )
 
                 DxSettingsItem(
@@ -96,7 +94,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockChatWithReactions { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.Middle,
                 )
 
                 DxSettingsItem(
@@ -106,7 +103,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockChatWithReplies { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.Middle,
                 )
 
                 DxSettingsItem(
@@ -116,7 +112,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockLongConversation { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.Last,
                 )
             }
 
@@ -129,7 +124,6 @@ fun DeveloperScreen(
                     title = stringResource(R.string.developer_real_device_testing_title),
                     subtitle = stringResource(R.string.developer_real_device_testing_subtitle),
                     onClick = onRealDeviceTestingClick,
-                    position = DxSettingsRowPosition.Single,
                 )
             }
 
@@ -144,7 +138,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.clearMockData { statusMessage = it }
                     },
-                    position = DxSettingsRowPosition.First,
                 )
 
                 DxSettingsItem(
@@ -154,7 +147,6 @@ fun DeveloperScreen(
                     onClick = {
                         showClearDataConfirmation = true
                     },
-                    position = DxSettingsRowPosition.Middle,
                 )
 
                 DxSettingsItem(
@@ -162,7 +154,6 @@ fun DeveloperScreen(
                     title = stringResource(R.string.developer_reset_onboarding_title),
                     subtitle = stringResource(R.string.developer_reset_onboarding_subtitle),
                     onClick = onResetOnboardingClick,
-                    position = DxSettingsRowPosition.Last,
                 )
             }
 
@@ -170,43 +161,24 @@ fun DeveloperScreen(
         }
     }
 
-    // Clear Data Confirmation Dialog
+    // Destructive confirmation — last action, error-tinted, on the one MD3E card.
     if (showClearDataConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showClearDataConfirmation = false },
-            icon = {
-                Icon(
-                    Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error
-                )
+        val successMsg = stringResource(R.string.developer_clear_success)
+        MeshifyDialogCard(
+            title = stringResource(R.string.developer_clear_data_title),
+            onDismiss = { showClearDataConfirmation = false },
+            icon = Icons.Default.Warning,
+            iconTint = MaterialTheme.colorScheme.error,
+            confirmLabel = stringResource(R.string.developer_clear_data_confirm),
+            onConfirm = {
+                showClearDataConfirmation = false
+                viewModel.clearAllData { statusMessage = successMsg }
             },
-            title = {
-                Text(stringResource(R.string.developer_clear_data_title))
-            },
-            text = {
-                Text(stringResource(R.string.developer_clear_data_message))
-            },
-            confirmButton = {
-                val successMsg = stringResource(R.string.developer_clear_success)
-                TextButton(
-                    onClick = {
-                        showClearDataConfirmation = false
-                        viewModel.clearAllData { statusMessage = successMsg }
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Text(stringResource(R.string.developer_clear_data_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearDataConfirmation = false }) {
-                    Text(stringResource(R.string.developer_clear_data_cancel))
-                }
-            }
-        )
+            confirmDestructive = true,
+            dismissLabel = stringResource(R.string.developer_clear_data_cancel)
+        ) {
+            Text(stringResource(R.string.developer_clear_data_message))
+        }
     }
 
     // Status Snackbar via Scaffold's SnackbarHost

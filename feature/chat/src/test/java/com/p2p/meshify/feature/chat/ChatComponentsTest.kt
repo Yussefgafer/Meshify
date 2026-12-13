@@ -33,7 +33,7 @@ class ChatComponentsTest {
     }
 
     @Test fun `SelectionModeTopBar shows count`() {
-        rule.setContent { DxTestThemeChat { SelectionModeTopBar(selectedCount=2, onBackClick={}, onForwardClick={}, onDeleteClick={}, onCopyClick={}) } }
+        rule.setContent { DxTestThemeChat { SelectionModeTopBar(selectedCount=2, onBackClick={}, onDeleteClick={}, onCopyClick={}) } }
         rule.onNodeWithText("2 selected").assertIsDisplayed()
     }
 

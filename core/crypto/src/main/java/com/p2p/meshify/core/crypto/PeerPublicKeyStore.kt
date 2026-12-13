@@ -58,6 +58,25 @@ class PeerPublicKeyStore(
         }
     }
 
+    /**
+     * Atomically marks the peer unsupported ONLY when no key is stored.
+     * Returns true when the peer was marked, false when a key was already there.
+     *
+     * Used by the legacy fallback timer: a plain hasKnownKey/markPeerAsUnsupported
+     * pair races a handshake that lands between the two calls — the handshake
+     * stores the key and the timer then wipes it, leaving an encryptable peer
+     * permanently downgraded to plaintext.
+     */
+    fun markUnsupportedIfNoKey(peerId: String): Boolean = peerLock(peerId).withLock {
+        if (knownKeys.containsKey(peerId)) {
+            false
+        } else {
+            knownUnsupportedPeers.add(peerId)
+            pendingWaiters.remove(peerId)?.forEach { it.cancel() }
+            true
+        }
+    }
+
     fun isKnownUnsupported(peerId: String): Boolean = peerLock(peerId).withLock {
         peerId in knownUnsupportedPeers
     }
