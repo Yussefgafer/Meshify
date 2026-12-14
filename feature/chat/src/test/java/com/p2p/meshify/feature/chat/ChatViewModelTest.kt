@@ -120,6 +120,7 @@ class ChatViewModelTest {
     // Mutable streams so individual tests can drive edge cases.
     private val latestMessagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
     private val onlinePeersFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val typingPeersFlow = MutableStateFlow<Set<String>>(emptySet())
     private val avatarHashesFlow = MutableStateFlow<Map<String, com.p2p.meshify.domain.repository.PeerAvatarHash>>(emptyMap())
     private val securityEventsFlow = MutableSharedFlow<SecurityEvent>(extraBufferCapacity = 8)
 
@@ -140,6 +141,7 @@ class ChatViewModelTest {
         every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
         every { repository.searchMessagesInChat(any(), any()) } returns emptyFlow()
         every { repository.onlinePeers } returns onlinePeersFlow
+        every { repository.typingPeers } returns typingPeersFlow
         every { repository.peerAvatarHashes } returns avatarHashesFlow
         every { repository.securityEvents } returns securityEventsFlow
         // Suspend query methods (getMessagesBefore / getMessagesByIds / getAttachmentsForGroups / markChatAsRead).
@@ -152,6 +154,7 @@ class ChatViewModelTest {
         coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.deleteMessage(any(), any()) } returns Result.success(Unit)
+        coEvery { repository.markMessageFailed(any()) } returns Result.success(Unit)
         coEvery { repository.restoreMessages(any()) } returns Result.success(1)
         coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.addReaction(any(), any()) } returns Result.success(Unit)
@@ -524,6 +527,29 @@ class ChatViewModelTest {
 
             assertNull(vm.uiState.value.uploadError)
             coVerify(exactly = 1) { repository.markMessageFailed("upload-y") }
+        }
+
+    @Test
+    fun `cancelUpload — DAO failure surfaces the localized error`() =
+        runTest {
+            coEvery { repository.markMessageFailed(any()) } returns Result.failure(RuntimeException("db"))
+            val gate = CompletableDeferred<Unit>()
+            coEvery { repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                gate.await()
+                Result.success(Unit)
+            }
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.sendFileWithProgress("upload-z", File("photo.jpg"), DomainMessageType.IMAGE)
+            runCurrent()
+            vm.cancelUpload("upload-z")
+            runCurrent()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.chat_cancel_upload_failed}",
+                vm.uiState.value.uploadError,
+            )
         }
 
     @Test
@@ -1030,6 +1056,111 @@ class ChatViewModelTest {
             vm.clearJumpError()
             advanceUntilIdle()
             assertNull(vm.uiState.value.jumpError)
+        }
+
+    // ===== typing indicator =====
+
+    @Test
+    fun `typingPeers collector — only the current peer sets the flag`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isPeerTyping)
+
+            typingPeersFlow.value = setOf("other")
+            runCurrent()
+            assertFalse(vm.uiState.value.isPeerTyping)
+
+            typingPeersFlow.value = setOf("other", "peer-1")
+            runCurrent()
+            assertTrue(vm.uiState.value.isPeerTyping)
+
+            typingPeersFlow.value = setOf("other")
+            runCurrent()
+            assertFalse(vm.uiState.value.isPeerTyping)
+        }
+
+    @Test
+    fun `onInputChanged — sends typing once per burst and stops after idle`() =
+        runTest {
+            coEvery { repository.sendTypingStatus(any(), any()) } returns Result.success(Unit)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onInputChanged("a")
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
+
+            vm.onInputChanged("ab")
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
+
+            advanceTimeBy(AppConfig.ChatUi.TYPING_IDLE_TIMEOUT_MS)
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", false) }
+        }
+
+    @Test
+    fun `onInputChanged — heartbeat keeps a long burst visible`() =
+        runTest {
+            coEvery { repository.sendTypingStatus(any(), any()) } returns Result.success(Unit)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onInputChanged("a")
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
+
+            advanceTimeBy(AppConfig.ChatUi.TYPING_HEARTBEAT_MS)
+            runCurrent()
+            coVerify(exactly = 2) { repository.sendTypingStatus("peer-1", true) }
+
+            vm.onInputChanged("")
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", false) }
+            // The heartbeat stops with the burst.
+            advanceTimeBy(AppConfig.ChatUi.TYPING_HEARTBEAT_MS)
+            runCurrent()
+            coVerify(exactly = 2) { repository.sendTypingStatus("peer-1", true) }
+        }
+
+    @Test
+    fun `onInputChanged blank — stops typing immediately`() =
+        runTest {
+            coEvery { repository.sendTypingStatus(any(), any()) } returns Result.success(Unit)
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.onInputChanged("text")
+            runCurrent()
+
+            vm.onInputChanged("")
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", false) }
+        }
+
+    @Test
+    fun `onCleared — sends typing OFF and cancels the heartbeat`() =
+        runTest {
+            coEvery { repository.sendTypingStatus(any(), any()) } returns Result.success(Unit)
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.onInputChanged("still typing")
+            runCurrent()
+
+            // onCleared is protected; invoke it the way ViewModelStore does.
+            ChatViewModel::class.java
+                .getDeclaredMethod("onCleared")
+                .apply { isAccessible = true }
+                .invoke(vm)
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", false) }
+            advanceTimeBy(AppConfig.ChatUi.TYPING_HEARTBEAT_MS)
+            runCurrent()
+            coVerify(exactly = 1) { repository.sendTypingStatus("peer-1", true) }
         }
 
     // ===== transport type label =====

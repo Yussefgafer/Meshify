@@ -31,7 +31,15 @@ data class PeerAvatarHash(
  */
 interface IChatRepository {
     val onlinePeers: Flow<Set<String>>
-    val typingPeers: Flow<Set<String>>
+
+    /** Peers currently composing a message. A StateFlow so the UI sees the initial empty set. */
+    val typingPeers: StateFlow<Set<String>>
+
+    /** Advertise whether the local user is typing to [peerId]. */
+    suspend fun sendTypingStatus(
+        peerId: String,
+        isTyping: Boolean,
+    ): Result<Unit>
 
     /**
      * Peer avatar hashes learned from handshakes and discovery events, keyed by

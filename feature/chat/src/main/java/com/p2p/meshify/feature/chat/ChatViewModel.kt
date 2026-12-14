@@ -71,6 +71,8 @@ data class ChatUiState(
     val replyById: Map<String, MessageEntity> = emptyMap(),
     val hasNoMoreHistory: Boolean = false,
     val isOnline: Boolean = false,
+    /** Whether the peer is composing; shown in the top bar instead of presence text. */
+    val isPeerTyping: Boolean = false,
     /** Peer avatar hash learned from handshake/discovery; null renders the initials polygon. */
     val avatarHash: String? = null,
     /** Bumped when the avatar file arrives, forcing the avatar to re-resolve. */
@@ -198,6 +200,9 @@ class ChatViewModel
 
         private var messageObservationJob: Job? = null
         private var jumpHighlightJob: Job? = null
+        private var typingIdleJob: Job? = null
+        private var typingHeartbeatJob: Job? = null
+        private var isSendingTyping = false
 
         // Older-than-window pages, prepended on demand by [loadOlderMessages].
         // Declared BEFORE init {}: the window collector below starts eagerly on
@@ -272,6 +277,12 @@ class ChatViewModel
                 viewModelScope.launch {
                     repository.onlinePeers.collect { online ->
                         _uiState.update { it.copy(isOnline = online.contains(peerId)) }
+                    }
+                }
+
+                viewModelScope.launch {
+                    repository.typingPeers.collect { peers ->
+                        _uiState.update { it.copy(isPeerTyping = peers.contains(peerId)) }
                     }
                 }
 
@@ -376,6 +387,52 @@ class ChatViewModel
 
         fun onInputChanged(text: String) {
             _uiState.update { it.copy(inputText = text, draftText = text) }
+            typingIdleJob?.cancel()
+            if (text.isBlank()) {
+                notifyTyping(false)
+            } else {
+                notifyTyping(true)
+                typingIdleJob =
+                    viewModelScope.launch {
+                        delay(AppConfig.ChatUi.TYPING_IDLE_TIMEOUT_MS)
+                        notifyTyping(false)
+                    }
+            }
+        }
+
+        /**
+         * Sends TYPING_ON once per burst and refreshes it with a heartbeat so a
+         * long continuous message keeps the peer's indicator alive. Repeats only
+         * reset the idle timer; OFF cancels both timers at once.
+         */
+        private fun notifyTyping(isTyping: Boolean) {
+            if (isTyping == isSendingTyping) return
+            isSendingTyping = isTyping
+            viewModelScope.launch { repository.sendTypingStatus(peerId, isTyping) }
+            if (!isTyping) {
+                typingHeartbeatJob?.cancel()
+                typingHeartbeatJob = null
+            } else {
+                typingHeartbeatJob?.cancel()
+                typingHeartbeatJob =
+                    viewModelScope.launch {
+                        while (isActive) {
+                            delay(AppConfig.ChatUi.TYPING_HEARTBEAT_MS)
+                            repository.sendTypingStatus(peerId, true)
+                        }
+                    }
+            }
+        }
+
+        override fun onCleared() {
+            typingIdleJob?.cancel()
+            typingHeartbeatJob?.cancel()
+            if (isSendingTyping) {
+                // Best-effort OFF on teardown; the peer also clears on link loss.
+                viewModelScope.launch(NonCancellable) { repository.sendTypingStatus(peerId, false) }
+                isSendingTyping = false
+            }
+            super.onCleared()
         }
 
         /**
@@ -398,6 +455,8 @@ class ChatViewModel
             if (!hasText && !hasAttachments) return
             if (state.isSending) return // Concurrent-send guard only — no wall-clock debounce so a deliberate Retry tap is never swallowed
             if (state.pendingUnencryptedSend != null) return // Consent dialog up: the user must confirm/dismiss before another send can fire
+            typingIdleJob?.cancel()
+            notifyTyping(false)
             _uiState.update {
                 it.copy(
                     isSending = true, // Set synchronously BEFORE launch so two rapid taps cannot both pass the guard
@@ -1154,6 +1213,8 @@ class ChatViewModel
          * Stop search mode and clear all search state.
          */
         fun stopSearch() {
+            typingIdleJob?.cancel()
+            notifyTyping(false)
             searchCollectionJob?.cancel()
             searchCollectionJob = null
             _searchQuery.value = ""

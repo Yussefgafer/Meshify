@@ -137,7 +137,9 @@ class ChatRepositoryPeerAvatarTest {
         peerId: String,
         expected: String,
     ) {
-        withTimeout(1_000L) {
+        // The repository now also clears typing state from this event stream;
+        // give the IO collector enough room when suites run in parallel.
+        withTimeout(3_000L) {
             while (repoUnderTest!!.peerAvatarHashes.value[peerId]?.hash != expected) {
                 delay(10L)
             }

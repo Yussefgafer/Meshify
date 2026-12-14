@@ -37,6 +37,21 @@ class ChatComponentsTest {
         rule.onNodeWithText("Offline").assertIsDisplayed()
     }
 
+    @Test fun `ChatTopBar shows typing instead of presence`() {
+        rule.setContent {
+            DxTestThemeChat {
+                ChatTopBar(
+                    peerName = "Sara",
+                    isOnline = true,
+                    isPeerTyping = true,
+                    onBackClick = {},
+                )
+            }
+        }
+        rule.onNodeWithText("typing…").assertIsDisplayed()
+        rule.onNodeWithText("Online").assertDoesNotExist()
+    }
+
     @Test fun `ChatTopBar offline label`() {
         rule.setContent { DxTestThemeChat { ChatTopBar(peerName = "Sara", isOnline = false, onBackClick = {}) } }
         rule.onNodeWithText("Offline").assertIsDisplayed()

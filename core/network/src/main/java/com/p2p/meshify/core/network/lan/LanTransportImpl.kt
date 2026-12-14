@@ -207,7 +207,7 @@ class LanTransportImpl(
 
                     try {
                         when (payload.type) {
-                            Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data))
+                            Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data), payload)
 
                             Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, payload)
 
@@ -249,17 +249,23 @@ class LanTransportImpl(
      */
     internal fun currentFailureCountForTest(peerId: String): Int = failureTracker.failureCount(peerId, nowMs = clock())
 
-    private fun handleSystemCommand(
+    private suspend fun handleSystemCommand(
         senderId: String,
         command: String,
+        payload: Payload,
     ) {
         when (command) {
             "TYPING_ON" -> {
+                // The transport's set is its own capability/status reporting;
+                // the repository StateFlow is the UI authority. Both are kept
+                // in sync here on purpose — the event is what drives that state.
                 _typingPeers.update { it + senderId }
+                _events.emit(TransportEvent.PayloadReceived(senderId, payload))
             }
 
             "TYPING_OFF" -> {
                 _typingPeers.update { it - senderId }
+                _events.emit(TransportEvent.PayloadReceived(senderId, payload))
             }
 
             "PING" -> {

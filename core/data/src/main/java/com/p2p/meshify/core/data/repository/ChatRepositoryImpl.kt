@@ -84,8 +84,12 @@ class ChatRepositoryImpl(
             override suspend fun <T> run(block: suspend () -> T): T = database.withTransaction(block)
         },
     private val deleteUndoWindowMs: Long = AppConfig.ChatUi.DELETE_UNDO_WINDOW_MS,
+    private val typingExpiryMs: Long = AppConfig.ChatUi.TYPING_EXPIRY_MS,
 ) : IChatRepository,
     Closeable {
+    private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
+    private val typingExpiryJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
     init {
         require(context.applicationContext != null) {
             "Context must be Application Context to prevent memory leaks"
@@ -161,6 +165,23 @@ class ChatRepositoryImpl(
         transportManager
             .getAllEventsFlow()
             .onEach { event ->
+                // A lost connection must clear typing so "typing" is never
+                // shown for a peer that can no longer send TYPING_OFF.
+                when (event) {
+                    is TransportEvent.DeviceLost -> {
+                        typingExpiryJobs.remove(event.deviceId)?.cancel()
+                        _typingPeers.update { it - event.deviceId }
+                    }
+
+                    is TransportEvent.ConnectionLost -> {
+                        typingExpiryJobs.remove(event.deviceId)?.cancel()
+                        _typingPeers.update { it - event.deviceId }
+                    }
+
+                    else -> {
+                        Unit
+                    }
+                }
                 val discovered = event as? TransportEvent.DeviceDiscovered
                 val hash = discovered?.avatarHash
                 if (hash != null) {
@@ -245,12 +266,32 @@ class ChatRepositoryImpl(
             .map { event ->
                 transportManager.getAllTransports().flatMap { it.onlinePeers.value }.toSet()
             }
-    override val typingPeers: Flow<Set<String>> =
-        transportManager
-            .getAllEventsFlow()
-            .map { event ->
-                transportManager.getAllTransports().flatMap { it.typingPeers.value }.toSet()
-            }
+    override val typingPeers: StateFlow<Set<String>> = _typingPeers.asStateFlow()
+
+    override suspend fun sendTypingStatus(
+        peerId: String,
+        isTyping: Boolean,
+    ): Result<Unit> =
+        try {
+            val transport =
+                transportManager.selectBestTransport(peerId).firstOrNull()
+                    ?: return Result.failure(Exception("No available transport"))
+            val command = if (isTyping) "TYPING_ON" else "TYPING_OFF"
+            // The receiver attributes the payload to payload.senderId, so this
+            // must be OUR id — never the peer we are typing to.
+            val senderId = settingsRepository.getDeviceId()
+            transport.sendPayload(
+                peerId,
+                Payload(
+                    senderId = senderId,
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = command.toByteArray(),
+                ),
+            )
+        } catch (e: Exception) {
+            Logger.e("ChatRepository -> Failed to send typing status to $peerId: ${e.message}")
+            Result.failure(e)
+        }
 
     // ==================== Message Sending ====================
 
@@ -576,6 +617,25 @@ class ChatRepositoryImpl(
         if (command.startsWith("ACK_")) {
             val messageId = command.removePrefix("ACK_")
             messageDao.updateMessageStatus(messageId, MessageStatus.DELIVERED)
+        } else if (command == "TYPING_ON") {
+            _typingPeers.update { it + peerId }
+            // The sender may die before TYPING_OFF arrives; expire the hint so
+            // "typing" cannot stick for the rest of the session.
+            typingExpiryJobs[peerId]?.cancel()
+            typingExpiryJobs[peerId] =
+                scope.launch {
+                    val ownJob = coroutineContext[kotlinx.coroutines.Job]
+                    delay(typingExpiryMs)
+                    // Only the newest ON may clear the peer; an older timer that
+                    // finished just as a new one was added must not clobber it.
+                    if (ownJob != null && typingExpiryJobs[peerId] == ownJob) {
+                        _typingPeers.update { it - peerId }
+                        typingExpiryJobs.remove(peerId, ownJob)
+                    }
+                }
+        } else if (command == "TYPING_OFF") {
+            typingExpiryJobs.remove(peerId)?.cancel()
+            _typingPeers.update { it - peerId }
         }
         return true
     }

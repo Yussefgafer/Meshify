@@ -35,6 +35,7 @@ fun ChatTopBar(
     peerName: String,
     avatarHash: String? = null,
     isOnline: Boolean,
+    isPeerTyping: Boolean = false,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
     onSearchClick: (() -> Unit)? = null,
@@ -62,7 +63,15 @@ fun ChatTopBar(
                         text = peerName,
                         style = MaterialTheme.typography.titleMediumEmphasized,
                     )
-                    if (isOnline) {
+                    // Typing replaces presence in the same subtitle slot: one
+                    // status at a time, no extra shape or animation.
+                    if (isPeerTyping) {
+                        Text(
+                            text = stringResource(R.string.typing_indicator),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (isOnline) {
                         Text(
                             text = stringResource(R.string.chat_status_online),
                             style = MaterialTheme.typography.labelSmall,

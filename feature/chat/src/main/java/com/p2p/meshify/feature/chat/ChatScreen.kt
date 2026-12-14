@@ -541,6 +541,7 @@ fun ChatScreen(
                         peerName = peerName,
                         avatarHash = uiState.avatarHash,
                         isOnline = uiState.isOnline,
+                        isPeerTyping = uiState.isPeerTyping,
                         onBackClick = onBackClick,
                         onSearchClick = {
                             viewModel.startSearch()

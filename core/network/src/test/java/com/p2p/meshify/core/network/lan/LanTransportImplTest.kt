@@ -397,6 +397,8 @@ class LanTransportImplTest {
     fun systemControl_typingUpdatesTypingPeers() =
         runBlocking {
             val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
             t.start()
             delay(300)
             incomingFlow
@@ -406,6 +408,22 @@ class LanTransportImplTest {
                 )
             withTimeout(2000) { while (!t.typingPeers.value.contains("peerTypist")) delay(50) }
             assertTrue(t.typingPeers.value.contains("peerTypist"))
+            // The repository owns the UI-visible typing state; LAN must forward
+            // the command as an event, not just update its local set.
+            withTimeout(2000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerTypist" && String(it.payload.data) == "TYPING_ON" }
+                ) {
+                    delay(50)
+                }
+            }
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.PayloadReceived>()
+                    .any { it.deviceId == "peerTypist" && String(it.payload.data) == "TYPING_ON" },
+            )
 
             incomingFlow
                 .emit(
@@ -414,6 +432,7 @@ class LanTransportImplTest {
                 )
             withTimeout(2000) { while (t.typingPeers.value.contains("peerTypist")) delay(50) }
             assertFalse(t.typingPeers.value.contains("peerTypist"))
+            collector.cancel()
             t.stop()
             delay(100)
         }

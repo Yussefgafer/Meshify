@@ -62,6 +62,15 @@ object AppConfig {
         /** How long the list waits for a jumped-to message to enter the window. */
         const val JUMP_SCROLL_TIMEOUT_MS = 1_500L
 
+        /** Idle gap after which a typing peer is considered no longer typing. */
+        const val TYPING_IDLE_TIMEOUT_MS = 4_000L
+
+        /** Receiving-side expiry for TYPING_ON whose OFF packet never arrives. */
+        const val TYPING_EXPIRY_MS = 5_000L
+
+        /** Heartbeat that keeps a long continuous typing burst visible. Must be < expiry. */
+        const val TYPING_HEARTBEAT_MS = 2_000L
+
         /**
          * How long a DELETE_FOR_ME media file is kept before it is removed. Must
          * exceed SnackbarDuration.Long so Undo is never dead while its bar shows.

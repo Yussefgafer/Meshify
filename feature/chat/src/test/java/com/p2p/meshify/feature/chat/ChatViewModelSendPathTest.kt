@@ -90,6 +90,7 @@ class ChatViewModelSendPathTest {
         every { repository.observeLatestMessages(any(), any()) } returns latestMessagesFlow
         every { repository.searchMessagesInChat(any(), any()) } returns emptyFlow()
         every { repository.onlinePeers } returns onlinePeersFlow
+        every { repository.typingPeers } returns MutableStateFlow(emptySet<String>())
         every { repository.peerAvatarHashes } returns avatarHashesFlow
         every { repository.securityEvents } returns securityEventsFlow
         coEvery { repository.getMessagesBefore(any(), any(), any()) } returns emptyList()
