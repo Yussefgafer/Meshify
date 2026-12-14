@@ -16,6 +16,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -40,6 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 import java.io.IOException
 import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 
@@ -476,6 +479,63 @@ class ChatViewModelTest {
             // Delete failures have their own channel; sendError is for send retries.
             assertNotNull(vm.uiState.value.deleteError)
             assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `cancelUpload — clears progress, marks the row failed and shows no error`() =
+        runTest {
+            val gate = CompletableDeferred<Unit>()
+            coEvery { repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                gate.await()
+                Result.success(Unit)
+            }
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.sendFileWithProgress("upload-x", File("photo.jpg"), DomainMessageType.IMAGE)
+            runCurrent()
+
+            vm.cancelUpload("upload-x")
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.markMessageFailed("upload-x") }
+            assertNull(vm.uiState.value.uploadError)
+        }
+
+    @Test
+    fun `cancelUpload — a repository failure converted from cancellation shows no error`() =
+        runTest {
+            val gate = CompletableDeferred<Unit>()
+            coEvery { repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+                // Non-cancellable wait: the repository may swallow cancellation
+                // and return Result.failure instead of throwing it.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+                Result.failure(CancellationException("user cancelled"))
+            }
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.sendFileWithProgress("upload-y", File("photo.jpg"), DomainMessageType.IMAGE)
+            runCurrent()
+            vm.cancelUpload("upload-y")
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+
+            assertNull(vm.uiState.value.uploadError)
+            coVerify(exactly = 1) { repository.markMessageFailed("upload-y") }
+        }
+
+    @Test
+    fun `cancelUpload — unknown id is a no-op`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.cancelUpload("not-uploading")
+            runCurrent()
+
+            coVerify(exactly = 0) { repository.markMessageFailed(any()) }
         }
 
     @Test

@@ -1,6 +1,7 @@
 package com.p2p.meshify.core.network
 
 import com.p2p.meshify.core.config.AppConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,9 +20,11 @@ import java.io.FileInputStream
  */
 class ProgressFileReader(
     private val file: File,
-    private val progressCallback: ((Int) -> Unit)? = null
+    private val progressCallback: ((Int) -> Unit)? = null,
+    /** Checked per chunk so a cancelled upload stops reading instead of
+     *  continuing to report progress until the whole file is buffered. */
+    private val isActive: () -> Boolean = { true },
 ) {
-
     private val _progressFlow = MutableStateFlow(0)
     val progressFlow: StateFlow<Int> = _progressFlow.asStateFlow()
 
@@ -48,6 +51,7 @@ class ProgressFileReader(
         try {
             FileInputStream(file).use { inputStream ->
                 while (true) {
+                    if (!isActive()) throw CancellationException("File read cancelled")
                     val read = inputStream.read(buffer)
                     if (read == -1) break
 
@@ -87,9 +91,10 @@ class ProgressFileReader(
          * @param total The total file size in bytes
          * @return Progress percentage (0-100)
          */
-        private fun calculateProgress(uploaded: Long, total: Long): Int {
-            return ((uploaded / total.toDouble()) * 100).toInt()
-        }
+        private fun calculateProgress(
+            uploaded: Long,
+            total: Long,
+        ): Int = ((uploaded / total.toDouble()) * 100).toInt()
 
         /**
          * Emits progress update if the progress has increased.
@@ -105,7 +110,7 @@ class ProgressFileReader(
             progress: Int,
             lastEmittedProgress: Int,
             progressFlow: MutableStateFlow<Int>,
-            progressCallback: ((Int) -> Unit)?
+            progressCallback: ((Int) -> Unit)?,
         ): Int {
             if (progress > lastEmittedProgress) {
                 progressFlow.value = progress

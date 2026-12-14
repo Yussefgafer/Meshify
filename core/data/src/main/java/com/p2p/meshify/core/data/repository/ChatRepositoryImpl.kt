@@ -487,6 +487,16 @@ class ChatRepositoryImpl(
         chatManagementRepository.markChatAsRead(peerId)
     }
 
+    /** Mark a cancelled upload's row FAILED so it is not stuck in SENDING. */
+    suspend fun markMessageFailed(messageId: String): Result<Unit> =
+        try {
+            messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Logger.e("ChatRepository -> Failed to mark upload $messageId as failed: ${e.message}")
+            Result.failure(e)
+        }
+
     // ==================== Reactions ====================
 
     override suspend fun addReaction(

@@ -28,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
@@ -190,6 +191,10 @@ class ChatViewModel
         // Tracks active upload jobs so cancelUpload() can cancel them
         // ConcurrentHashMap for thread safety — invokeOnCompletion may run on a different dispatcher
         private val uploadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+        // Ids cancelled by the user: their repository failure must not surface
+        // as an error snackbar after the intentional cancellation.
+        private val cancelledUploads = ConcurrentHashMap.newKeySet<String>()
 
         private var messageObservationJob: Job? = null
         private var jumpHighlightJob: Job? = null
@@ -743,15 +748,19 @@ class ChatViewModel
                                 caption = caption,
                                 replyToId = _uiState.value.replyTo?.id,
                                 progressCallback = { progress ->
-                                    // Update progress in UI state
-                                    _uploadProgress.update { current ->
-                                        current + (messageId to progress)
+                                    // A cancelled reader can still deliver a final tick;
+                                    // never resurrect its progress indicator.
+                                    if (messageId !in cancelledUploads) {
+                                        _uploadProgress.update { current ->
+                                            current + (messageId to progress)
+                                        }
                                     }
                                 },
                             )
 
                         result
                             .onSuccess {
+                                cancelledUploads.remove(messageId)
                                 // Remove from progress map on success
                                 _uploadProgress.update { current ->
                                     current - messageId
@@ -761,22 +770,27 @@ class ChatViewModel
                                 _uploadProgress.update { current ->
                                     current - messageId
                                 }
-                                // Show error to user
-                                _uiState.update {
-                                    it
-                                        .copy(
+                                // A user cancellation is not a send failure; the
+                                // repository may convert cancellation into a
+                                // Result.failure before this branch runs.
+                                if (cancelledUploads.remove(messageId)) {
+                                    Logger.d("ChatViewModel -> Suppressed error for cancelled upload $messageId")
+                                } else {
+                                    _uiState.update {
+                                        it.copy(
                                             uploadError =
-                                                context
-                                                    .getString(
-                                                        R.string.error_file_send_failed,
-                                                        error.message ?: context.getString(R.string.error_unknown),
-                                                    ),
+                                                context.getString(
+                                                    R.string.error_file_send_failed,
+                                                    error.message ?: context.getString(R.string.error_unknown),
+                                                ),
                                         )
+                                    }
                                 }
                             }
                     } catch (e: CancellationException) {
                         // Intentional cancellation via cancelUpload() — no error shown
                         Logger.d("ChatViewModel -> File upload cancelled for messageId: $messageId")
+                        cancelledUploads.remove(messageId)
                         _uploadProgress.update { current ->
                             current - messageId
                         }
@@ -808,9 +822,23 @@ class ChatViewModel
          * Removes the progress indicator from the UI.
          */
         fun cancelUpload(messageId: String) {
-            uploadJobs[messageId]?.cancel()
+            val job = uploadJobs[messageId] ?: return
+            if (!job.isActive) return
+            cancelledUploads.add(messageId)
+            job.cancel()
             _uploadProgress.update { current ->
                 current - messageId
+            }
+            // The row was already inserted with SENDING/QUEUED status. Mark it
+            // FAILED from a non-cancellable scope so it is not stuck. The
+            // suppression id is consumed only by the upload's own result
+            // handlers, so a false error cannot win a scheduling race.
+            viewModelScope.launch(NonCancellable) {
+                if (chatRepo.markMessageFailed(messageId).isFailure) {
+                    _uiState.update {
+                        it.copy(uploadError = context.getString(R.string.chat_cancel_upload_failed))
+                    }
+                }
             }
             Logger.d("ChatViewModel -> Upload cancelled for messageId: $messageId")
         }

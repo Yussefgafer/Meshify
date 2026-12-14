@@ -128,6 +128,7 @@ fun MessageList(
     jumpToken: Long = 0L,
     onJumpFailed: () -> Unit = {},
     onJumpArrived: (String) -> Unit = {},
+    onCancelUpload: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visibleMessages = remember(messages) { messages.filterNot { it.isDeletedForMe } }
@@ -258,6 +259,7 @@ fun MessageList(
                     reactionOptions = reactionOptions,
                     reactionLabels = reactionLabels,
                     jumpTargetId = jumpTargetId,
+                    onCancelUpload = onCancelUpload,
                 )
             }
         }
@@ -284,6 +286,7 @@ private fun LazyListScope.messageItems(
     reactionOptions: List<String>,
     reactionLabels: Map<String, String>,
     jumpTargetId: String?,
+    onCancelUpload: (String) -> Unit,
 ) {
     itemsIndexed(
         messages,
@@ -314,6 +317,7 @@ private fun LazyListScope.messageItems(
             reactionLabels = reactionLabels,
             onReactionSelected = { reaction -> onReaction(message.id, reaction) },
             isJumpHighlighted = message.id == jumpTargetId,
+            onCancelUpload = onCancelUpload,
         )
         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
     }

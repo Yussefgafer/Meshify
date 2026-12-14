@@ -113,6 +113,8 @@
     <string name="chat_action_delete_for_everyone">Delete for Everyone</string>
     <string name="chat_action_undo">Undo</string>
     <string name="chat_search_result_jump_label">Jump to message</string>
+    <string name="chat_action_cancel_upload">Cancel upload</string>
+    <string name="chat_cancel_upload_failed">Couldn\'t finish cancelling the upload</string>
     <string name="chat_jump_unavailable">This message is no longer available</string>
     <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
     <string name="chat_reaction_thumbs_up">👍</string>

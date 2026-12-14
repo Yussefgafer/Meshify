@@ -746,6 +746,7 @@ fun ChatScreen(
                         jumpToken = uiState.jumpToken,
                         onJumpFailed = viewModel::reportJumpFailed,
                         onJumpArrived = { id -> viewModel.markJumpArrived(id) },
+                        onCancelUpload = viewModel::cancelUpload,
                         modifier = Modifier.weight(1f),
                     )
                 }

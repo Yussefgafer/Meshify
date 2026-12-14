@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Error
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -103,6 +106,7 @@ fun MessageBubble(
     onReactionSelected: (String?) -> Unit = {},
     /** Transient highlight after a jump from search; a token color change, not an alpha jump. */
     isJumpHighlighted: Boolean = false,
+    onCancelUpload: (String) -> Unit,
 ) {
     val context = LocalContext.current
     // Stable request identity: rebuilding this inline makes Coil re-decode the
@@ -298,22 +302,34 @@ fun MessageBubble(
                             }
                         }
 
-                        // Upload progress indicator (only if uploading)
+                        // Upload progress with an explicit cancel action — a
+                        // determinate bar alone gives the user no way out.
                         uploadProgress?.let { progress ->
                             Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
-                            LinearWavyProgressIndicator(
-                                progress = { progress / AppConfig.ChatUi.PROGRESS_PERCENT_MAX.toFloat() },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            )
-
-                            // Show percentage text
-                            Text(
-                                text = stringResource(R.string.chat_upload_progress_percent, progress),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LinearWavyProgressIndicator(
+                                    progress = { progress / AppConfig.ChatUi.PROGRESS_PERCENT_MAX.toFloat() },
+                                    modifier = Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                                Spacer(Modifier.width(AppConfig.ChatUi.STATUS_GAP_DP.dp))
+                                Text(
+                                    text = stringResource(R.string.chat_upload_progress_percent, progress),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                IconButton(
+                                    onClick = { onCancelUpload(message.id) },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    modifier = Modifier.size(AppConfig.ChatUi.ATTACH_BUTTON_SIZE_DP.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.chat_action_cancel_upload),
+                                    )
+                                }
+                            }
                         }
                     }
 

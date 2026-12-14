@@ -69,6 +69,7 @@ class ChatComponentsTest {
                     onLongClick = {},
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -95,6 +96,7 @@ class ChatComponentsTest {
                     onLongClick = {},
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -115,6 +117,7 @@ class ChatComponentsTest {
                     onLongClick = {},
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -144,6 +147,37 @@ class ChatComponentsTest {
         rule.onNode(hasContentDescription("Scroll to bottom")).assertIsDisplayed()
     }
 
+    @Test fun `MessageBubble upload progress exposes a cancel action`() {
+        val msg =
+            MessageEntity(
+                id = "upload-1",
+                chatId = "c",
+                senderId = "me",
+                text = "photo.jpg",
+                timestamp = System.currentTimeMillis(),
+                isFromMe = true,
+                status = MessageStatus.SENDING,
+            )
+        var cancelledId: String? = null
+        rule.setContent {
+            DxTestThemeChat {
+                MessageBubble(
+                    message = msg,
+                    attachments = emptyList(),
+                    peerName = "Ahmed",
+                    onLongClick = {},
+                    onImageClick = {},
+                    onReactionClick = { _: String? -> },
+                    uploadProgress = 45,
+                    onCancelUpload = { cancelledId = it },
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Cancel upload").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Cancel upload").performClick()
+        assertEquals("upload-1", cancelledId)
+    }
+
     @Test fun `MessageBubble double click invokes callback`() {
         val msg =
             MessageEntity(
@@ -166,6 +200,7 @@ class ChatComponentsTest {
                     onDoubleClick = { calls++ },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -195,6 +230,7 @@ class ChatComponentsTest {
                     onLongClick = {},
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
                     showReactionPicker = true,
                     reactionOptions = listOf("👍", "❤️"),
                     reactionLabels = mapOf("👍" to "Thumbs up", "❤️" to "Heart"),
@@ -283,6 +319,7 @@ class ChatComponentsTest {
                     onClick = {},
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -317,6 +354,7 @@ class ChatComponentsTest {
                     onClick = {},
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -350,6 +388,7 @@ class ChatComponentsTest {
                     onClick = {},
                     onImageClick = {},
                     onReaction = { _, _ -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -383,6 +422,7 @@ class ChatComponentsTest {
                     onClick = {},
                     onImageClick = {},
                     onReaction = { _, _ -> },
+                    onCancelUpload = {},
                 )
             }
         }
@@ -436,6 +476,7 @@ class ChatComponentsTest {
                         onLongClick = {},
                         onImageClick = {},
                         onReactionClick = { _: String? -> },
+                        onCancelUpload = {},
                     )
                 }
             }

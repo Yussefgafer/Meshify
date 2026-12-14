@@ -118,6 +118,8 @@
     <string name="chat_action_delete_for_everyone">حذف للجميع</string>
     <string name="chat_action_undo">تراجع</string>
     <string name="chat_search_result_jump_label">الانتقال إلى الرسالة</string>
+    <string name="chat_action_cancel_upload">إلغاء الرفع</string>
+    <string name="chat_cancel_upload_failed">تعذر إنهاء إلغاء الرفع</string>
     <string name="chat_jump_unavailable">لم تعد هذه الرسالة متاحة</string>
     <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
     <string name="chat_reaction_thumbs_up">👍</string>
