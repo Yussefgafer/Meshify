@@ -18,11 +18,13 @@ interface ChatDao {
     @Query("DELETE FROM chats WHERE peerId = :peerId")
     suspend fun deleteChatById(peerId: String)
 
-    @Query("""
+    @Query(
+        """
         SELECT * FROM chats
         WHERE peerName LIKE '%' || :query || '%' OR lastMessage LIKE '%' || :query || '%'
         ORDER BY lastTimestamp DESC
-    """)
+    """,
+    )
     fun searchChats(query: String): Flow<List<ChatEntity>>
 
     @Query("UPDATE chats SET unreadCount = 0 WHERE peerId = :peerId")
@@ -35,7 +37,11 @@ interface ChatDao {
 @Dao
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC LIMIT :limit OFFSET :offset")
-    fun getMessagesPaged(chatId: String, limit: Int, offset: Int): Flow<List<MessageEntity>>
+    fun getMessagesPaged(
+        chatId: String,
+        limit: Int,
+        offset: Int,
+    ): Flow<List<MessageEntity>>
 
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC")
     fun getAllMessagesForChat(chatId: String): Flow<List<MessageEntity>>
@@ -45,18 +51,27 @@ interface MessageDao {
      * Caller reverses to display ascending.
      */
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC LIMIT :limit")
-    fun observeLatestMessages(chatId: String, limit: Int): Flow<List<MessageEntity>>
+    fun observeLatestMessages(
+        chatId: String,
+        limit: Int,
+    ): Flow<List<MessageEntity>>
 
     /**
      * Fetch up to [limit] messages strictly older than [beforeTimestamp], newest first.
      * Caller reverses to display ascending.
      */
-    @Query("""
+    @Query(
+        """
         SELECT * FROM messages
         WHERE chatId = :chatId AND timestamp < :beforeTimestamp
         ORDER BY timestamp DESC LIMIT :limit
-    """)
-    suspend fun getMessagesBefore(chatId: String, beforeTimestamp: Long, limit: Int): List<MessageEntity>
+    """,
+    )
+    suspend fun getMessagesBefore(
+        chatId: String,
+        beforeTimestamp: Long,
+        limit: Int,
+    ): List<MessageEntity>
 
     /**
      * Batched attachment fetch for album messages: attachments rows carry
@@ -81,7 +96,10 @@ interface MessageDao {
     suspend fun getAttachmentsForMessage(messageId: String): List<MessageAttachmentEntity>
 
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")
-    suspend fun updateMessageStatus(messageId: String, status: MessageStatus)
+    suspend fun updateMessageStatus(
+        messageId: String,
+        status: MessageStatus,
+    )
 
     @Query("DELETE FROM messages WHERE id IN (:messageIds)")
     suspend fun deleteMessages(messageIds: List<String>)
@@ -100,6 +118,10 @@ interface MessageDao {
     @Query("UPDATE messages SET isDeletedForMe = 1 WHERE id = :messageId")
     suspend fun markAsDeletedForMe(messageId: String)
 
+    /** Reverses a soft delete; already-visible rows are left untouched. */
+    @Query("UPDATE messages SET isDeletedForMe = 0 WHERE id IN (:ids) AND isDeletedForMe = 1")
+    suspend fun restoreForMe(ids: Set<String>): Int
+
     /**
      * Counts still-visible messages referencing [mediaPath]. Used to decide
      * whether a deleted message's media file may leave the disk: forwarded
@@ -110,10 +132,17 @@ interface MessageDao {
     suspend fun countByMediaPath(mediaPath: String): Int
 
     @Query("UPDATE messages SET isDeletedForEveryone = 1, deletedAt = :deletedAt, deletedBy = :deletedBy WHERE id = :messageId")
-    suspend fun markAsDeletedForEveryone(messageId: String, deletedAt: Long, deletedBy: String)
+    suspend fun markAsDeletedForEveryone(
+        messageId: String,
+        deletedAt: Long,
+        deletedBy: String,
+    )
 
     @Query("UPDATE messages SET reaction = :reaction WHERE id = :messageId")
-    suspend fun updateReaction(messageId: String, reaction: String?)
+    suspend fun updateReaction(
+        messageId: String,
+        reaction: String?,
+    )
 
     @Query("SELECT * FROM messages WHERE id = :messageId")
     suspend fun getMessageById(messageId: String): MessageEntity?
@@ -128,15 +157,19 @@ interface MessageDao {
     @Query("SELECT * FROM message_attachments ORDER BY id")
     suspend fun getAllAttachments(): List<MessageAttachmentEntity>
 
-    @Query("""
+    @Query(
+        """
         SELECT * FROM messages
         WHERE chatId = :chatId
           AND text LIKE '%' || :query || '%'
           AND isDeletedForMe = 0
         ORDER BY timestamp DESC
-    """)
-    fun searchMessagesInChat(chatId: String, query: String): Flow<List<MessageEntity>>
-
+    """,
+    )
+    fun searchMessagesInChat(
+        chatId: String,
+        query: String,
+    ): Flow<List<MessageEntity>>
 }
 
 @Dao

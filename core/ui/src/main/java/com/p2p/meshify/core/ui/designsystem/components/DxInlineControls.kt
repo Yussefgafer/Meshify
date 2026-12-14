@@ -41,39 +41,43 @@ fun <T> DxInlineOptionGroup(
     /** Short visible text for options whose icon alone is ambiguous (e.g. EN / ع). */
     shortLabelOf: (T) -> String? = { null },
     onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .selectableGroup(),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEachIndexed { index, option ->
             val isSelected = option == selected
             ToggleButton(
                 checked = isSelected,
                 onCheckedChange = { if (!isSelected) onSelect(option) },
-                shapes = when {
-                    options.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                },
-                colors = ToggleButtonDefaults.toggleButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
-                    .semantics(mergeDescendants = true) {
-                        role = Role.RadioButton
-                        contentDescription = labelOf(option)
-                    }
+                shapes =
+                    when {
+                        options.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    },
+                colors =
+                    ToggleButtonDefaults.toggleButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.RadioButton
+                            contentDescription = labelOf(option)
+                        },
             ) {
                 val shortLabel = shortLabelOf(option)
                 if (shortLabel != null) {
@@ -82,9 +86,64 @@ fun <T> DxInlineOptionGroup(
                     Icon(
                         imageVector = iconOf(option),
                         contentDescription = null,
-                        modifier = Modifier.size(AppConfig.SettingsUi.INLINE_ICON_MIN_DP.dp)
+                        modifier = Modifier.size(AppConfig.SettingsUi.INLINE_ICON_MIN_DP.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Inline quick-reaction group under a chat message. It reuses the same connected
+ * MD3E toggle language as [DxInlineOptionGroup]: filled `secondaryContainer` for
+ * the active reaction, no white selection, and shapes that morph toward the pill
+ * on press. Re-tapping the active reaction clears it, matching the reaction badge.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun DxReactionPicker(
+    options: List<String>,
+    selected: String?,
+    labelOf: (String) -> String,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { index, option ->
+            val isSelected = option == selected
+            ToggleButton(
+                checked = isSelected,
+                onCheckedChange = { onSelect(if (isSelected) null else option) },
+                shapes =
+                    when {
+                        options.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    },
+                colors =
+                    ToggleButtonDefaults.toggleButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                modifier =
+                    Modifier
+                        .heightIn(min = AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
+                        // ToggleButton's own toggle semantics announce the
+                        // checked state; forcing RadioButton would claim a
+                        // non-deselectable control even though re-tapping clears.
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = labelOf(option)
+                        },
+            ) {
+                Text(option, style = MaterialTheme.typography.titleMedium)
             }
         }
     }
@@ -99,15 +158,16 @@ fun DxInlineSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
     label: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Slider(
         value = value,
         onValueChange = onValueChange,
         valueRange = valueRange,
         steps = steps,
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = label }
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = label },
     )
 }

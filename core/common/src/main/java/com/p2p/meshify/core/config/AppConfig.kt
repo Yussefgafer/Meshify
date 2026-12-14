@@ -14,6 +14,7 @@ object AppConfig {
     const val BLE_RX_CHAR_UUID: String = "00001235-0000-1000-8000-00805f9b34fb"
     const val BLE_TX_CHAR_UUID: String = "00001236-0000-1000-8000-00805f9b34fb"
     const val BLE_CCCD_UUID: String = "00002902-0000-1000-8000-00805f9b34fb"
+
     // Requested MTU for GATT negotiation only — the actual negotiated MTU may be lower
     // and must always be read from BleGattClient.getNegotiatedMtu() before sizing chunks.
     const val BLE_MTU_SIZE: Int = 512
@@ -21,11 +22,13 @@ object AppConfig {
     const val BLE_ATT_OVERHEAD_BYTES: Int = 3 // ATT header: usable payload per packet = MTU - 3
     const val BLE_MAX_CONNECTIONS: Int = 7
     const val BLE_READY_TIMEOUT_MS: Long = 5_000L
+
     // Sliding-window gap between consecutive chunks: a transfer is dropped only if this long
     // elapses with no new chunk arriving. Generous enough to survive BLE congestion/retransmits
     // without stranding a transfer on a single delayed chunk.
     const val BLE_REASSEMBLY_TIMEOUT_MS: Long = 30_000L
     const val BLE_SEND_TIMEOUT_MS: Long = 15_000L
+
     // Per-peer GATT write rate limit (audit item H5): bounds server-side reassembly-buffer
     // ingestion so a flooding client cannot grow reassembly state without bound. Sliding window
     // over onCharacteristicWriteRequest: at most BLE_SERVER_WRITE_RATE_LIMIT_MAX writes from a
@@ -49,8 +52,15 @@ object AppConfig {
     object ChatUi {
         /** How close to the last item counts as "at the bottom". */
         const val SCROLL_BOTTOM_THRESHOLD_ITEMS = 5
+
         /** First-visible index that triggers the next older-history page. */
         const val PAGINATION_TRIGGER_INDEX = 10
+
+        /**
+         * How long a DELETE_FOR_ME media file is kept before it is removed. Must
+         * exceed SnackbarDuration.Long so Undo is never dead while its bar shows.
+         */
+        const val DELETE_UNDO_WINDOW_MS = 15_000L
         const val IMAGE_MAX_WIDTH_DP = 260
         const val IMAGE_MAX_HEIGHT_DP = 320
         const val VIDEO_WIDTH_DP = 260
@@ -122,6 +132,7 @@ object AppConfig {
         const val INLINE_ICON_MIN_DP = 24
         const val FONT_SCALE_MIN = 0.8f
         const val FONT_SCALE_MAX = 1.5f
+
         // Slider steps are intervals minus one: 0.8 + k * 0.1 must reach 1.0.
         const val FONT_SCALE_STEPS = 6
         const val SHEET_HANDLE_WIDTH_DP = 40
@@ -142,6 +153,7 @@ object AppConfig {
     // before giving up and surfacing the "key pending" state. Bounded so a missing
     // key never blocks the send path indefinitely.
     const val PEER_KEY_WAIT_TIMEOUT_MS: Long = 4_000L
+
     // How long a connected BLE peer may stay silent before it is treated as a
     // pre-encryption build (no handshake support). Longer than the send-path key
     // wait so a normally-arriving handshake always wins the race; after this the

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.common.util.PeerNameParser
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
@@ -37,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +83,7 @@ class ChatRepositoryImpl(
         object : TransactionRunner {
             override suspend fun <T> run(block: suspend () -> T): T = database.withTransaction(block)
         },
+    private val deleteUndoWindowMs: Long = AppConfig.ChatUi.DELETE_UNDO_WINDOW_MS,
 ) : IChatRepository,
     Closeable {
     init {
@@ -140,6 +143,16 @@ class ChatRepositoryImpl(
 
     private val repositoryJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + repositoryJob)
+
+    /**
+     * Media files whose owning message is soft-deleted but still undoable. The
+     * delete-for-everyone path must not remove a shared album file while a peer's
+     * undo window is open, so [removeMediaIfUnreferenced] skips these paths.
+     */
+    private val pendingUndoMediaPaths = ConcurrentHashMap.newKeySet<String>()
+
+    /** One deferred media cleanup per reversible delete, cancelled by an undo. */
+    private val pendingMediaCleanups = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     private val _peerAvatarHashes = MutableStateFlow<Map<String, PeerAvatarHash>>(emptyMap())
     override val peerAvatarHashes: StateFlow<Map<String, PeerAvatarHash>> = _peerAvatarHashes.asStateFlow()
@@ -378,8 +391,22 @@ class ChatRepositoryImpl(
 
         return try {
             if (deleteType == DeleteType.DELETE_FOR_ME) {
+                // Reversible: hide the row now and keep its media file until the
+                // undo window closes. The repository owns the timer so the cleanup
+                // is not tied to a Snackbar that can be replaced or cancelled.
                 messageDao.markAsDeletedForMe(messageId)
-                removeMediaIfUnreferenced(message)
+                message.mediaPath?.let { path ->
+                    pendingUndoMediaPaths.add(path)
+                    pendingMediaCleanups[messageId]?.cancel()
+                    pendingMediaCleanups[messageId] =
+                        scope.launch {
+                            delay(deleteUndoWindowMs)
+                            pendingUndoMediaPaths.remove(path)
+                            val current = messageDao.getMessageById(messageId)
+                            if (current?.isDeletedForMe == true) removeMediaIfUnreferenced(current)
+                            pendingMediaCleanups.remove(messageId)
+                        }
+                }
                 Result.success(Unit)
             } else {
                 // Send the delete request first, mark locally only after success.
@@ -408,6 +435,27 @@ class ChatRepositoryImpl(
         }
     }
 
+    override suspend fun restoreMessages(messageIds: Set<String>): Result<Int> =
+        try {
+            // Cancelling the cleanup also releases the media-path protection, so
+            // a restored row always keeps its file.
+            messageIds.forEach { id ->
+                pendingMediaCleanups.remove(id)?.cancel()
+            }
+            val restored = messageDao.restoreForMe(messageIds)
+            pendingUndoMediaPaths.removeAll(
+                messageDao
+                    .getMessagesByIds(messageIds.toList())
+                    .filter { !it.isDeletedForMe }
+                    .mapNotNull { it.mediaPath }
+                    .toSet(),
+            )
+            Result.success(restored)
+        } catch (e: Exception) {
+            Logger.e("ChatRepository -> Failed to restore messages: ${e.message}")
+            Result.failure(e)
+        }
+
     /**
      * Deleting a message must also remove its media file from disk — but only
      * while no still-visible row references it, because forwarded and album
@@ -417,6 +465,9 @@ class ChatRepositoryImpl(
     private suspend fun removeMediaIfUnreferenced(message: MessageEntity) {
         val mediaPath = message.mediaPath ?: return
         try {
+            // A still-undoable delete owns this path even though its row is
+            // invisible to countByMediaPath; a shared album file must survive.
+            if (mediaPath in pendingUndoMediaPaths) return
             if (messageDao.countByMediaPath(mediaPath) > 0) return
             if (File(mediaPath).delete()) {
                 Logger.d("ChatRepository -> Removed media file for deleted message ${message.id}", tag = "ChatRepository")

@@ -148,6 +148,7 @@ class ChatViewModelTest {
         coEvery { repository.sendMessage(any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } returns Result.success(Unit)
         coEvery { repository.deleteMessage(any(), any()) } returns Result.success(Unit)
+        coEvery { repository.restoreMessages(any()) } returns Result.success(1)
         coEvery { repository.retryFailedMessage(any(), any()) } returns Result.success(Unit)
         coEvery { repository.addReaction(any(), any()) } returns Result.success(Unit)
 
@@ -471,7 +472,218 @@ class ChatViewModelTest {
 
             coVerify(exactly = 1) { repository.deleteMessage("a", DeleteType.DELETE_FOR_EVERYONE) }
             coVerify(exactly = 1) { repository.deleteMessage("b", DeleteType.DELETE_FOR_EVERYONE) }
-            assertNotNull(vm.uiState.value.sendError)
+            // Delete failures have their own channel; sendError is for send retries.
+            assertNotNull(vm.uiState.value.deleteError)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `addReaction — success calls repository without a send error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.addReaction("m-react", "👍")
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.addReaction("m-react", "👍") }
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `addReaction — failure reports a reaction error with no retry`() =
+        runTest {
+            coEvery { repository.addReaction(any(), any()) } returns Result.failure(RuntimeException("x"))
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.addReaction("m-react", "❤️")
+            advanceUntilIdle()
+
+            assertEquals("str_${com.p2p.meshify.core.common.R.string.error_reaction_failed}", vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+        }
+
+    // ===== undo for DELETE_FOR_ME =====
+
+    @Test
+    fun `deleteMessage DELETE_FOR_ME — exposes one undo batch with a token`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.deleteMessage("msg-u", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+
+            val pending = vm.uiState.value.pendingUndoDelete!!
+            assertEquals(setOf("msg-u"), pending.messageIds)
+            assertEquals(1, pending.count)
+            assertTrue(pending.token > 0L)
+        }
+
+    @Test
+    fun `deleteMessage DELETE_FOR_EVERYONE — never offers undo`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.deleteMessage("msg-e", DeleteType.DELETE_FOR_EVERYONE)
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.pendingUndoDelete)
+        }
+
+    @Test
+    fun `delete failure — no undo batch and no false send error`() =
+        runTest {
+            coEvery { repository.deleteMessage("bad", any()) } returns Result.failure(RuntimeException("x"))
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.deleteMessage("bad", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.pendingUndoDelete)
+            assertNotNull(vm.uiState.value.deleteError)
+        }
+
+    @Test
+    fun `deleteSelectedMessages — one batch with only successfully deleted ids`() =
+        runTest {
+            coEvery { repository.deleteMessage("a", any()) } returns Result.success(Unit)
+            coEvery { repository.deleteMessage("b", any()) } returns Result.failure(RuntimeException("x"))
+            coEvery { repository.deleteMessage("c", any()) } returns Result.success(Unit)
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.toggleMessageSelection("a")
+            vm.toggleMessageSelection("b")
+            vm.toggleMessageSelection("c")
+            advanceUntilIdle()
+
+            vm.deleteSelectedMessages(DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+
+            val pending = vm.uiState.value.pendingUndoDelete!!
+            assertEquals(setOf("a", "c"), pending.messageIds)
+            assertEquals(2, pending.count)
+            assertNotNull(vm.uiState.value.deleteError)
+        }
+
+    @Test
+    fun `restoreDeletedMessages — current token restores once then clears state`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.deleteMessage("msg-r", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+            val token =
+                vm.uiState.value.pendingUndoDelete!!
+                    .token
+
+            vm.restoreDeletedMessages(token)
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.restoreMessages(setOf("msg-r")) }
+            assertNull(vm.uiState.value.pendingUndoDelete)
+
+            // A second tap must not restore the same ids again.
+            vm.restoreDeletedMessages(token)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { repository.restoreMessages(setOf("msg-r")) }
+        }
+
+    @Test
+    fun `restoreDeletedMessages — stale token never touches the newer batch`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.deleteMessage("old", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+            val oldToken =
+                vm.uiState.value.pendingUndoDelete!!
+                    .token
+            vm.deleteMessage("new", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+
+            vm.restoreDeletedMessages(oldToken)
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { repository.restoreMessages(setOf("old")) }
+            assertEquals(
+                setOf("new"),
+                vm.uiState.value.pendingUndoDelete!!
+                    .messageIds,
+            )
+        }
+
+    @Test
+    fun `restore failure — surfaces delete error and leaves no pending undo`() =
+        runTest {
+            coEvery { repository.restoreMessages(any()) } returns Result.failure(RuntimeException("x"))
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.deleteMessage("msg-f", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+            val token =
+                vm.uiState.value.pendingUndoDelete!!
+                    .token
+
+            vm.restoreDeletedMessages(token)
+            advanceUntilIdle()
+
+            assertNotNull(vm.uiState.value.deleteError)
+            assertNull(vm.uiState.value.pendingUndoDelete)
+        }
+
+    @Test
+    fun `clearUndoDelete — stale token is ignored, current token consumes the batch`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.deleteMessage("msg-d", DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+            val token =
+                vm.uiState.value.pendingUndoDelete!!
+                    .token
+
+            vm.clearUndoDelete(token + 1)
+            advanceUntilIdle()
+            assertEquals(
+                setOf("msg-d"),
+                vm.uiState.value.pendingUndoDelete!!
+                    .messageIds,
+            )
+
+            vm.clearUndoDelete(token)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.pendingUndoDelete)
+        }
+
+    @Test
+    fun `clearDeleteError — leaves a pending undo intact`() =
+        runTest {
+            // A partial multi-delete sets both the error and one undo batch.
+            coEvery { repository.deleteMessage("good", any()) } returns Result.success(Unit)
+            coEvery { repository.deleteMessage("bad", any()) } returns Result.failure(RuntimeException("x"))
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.toggleMessageSelection("good")
+            vm.toggleMessageSelection("bad")
+            advanceUntilIdle()
+            vm.deleteSelectedMessages(DeleteType.DELETE_FOR_ME)
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.deleteError)
+
+            vm.clearDeleteError()
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.deleteError)
+            assertEquals(
+                setOf("good"),
+                vm.uiState.value.pendingUndoDelete!!
+                    .messageIds,
+            )
         }
 
     // ===== selection =====

@@ -93,6 +93,17 @@ data class ChatUiState(
     /** A send rolled back because the peer key had not arrived. Its text and
      *  reply target are kept so the Snackbar's Retry actually re-sends it. */
     val pendingKeyRetry: PendingKeyRetry? = null,
+    /** One-shot undo for the latest successful DELETE_FOR_ME batch. */
+    val pendingUndoDelete: PendingUndoDelete? = null,
+    /** Delete/undo failures, kept separate from sendError so the Snackbar is accurate. */
+    val deleteError: String? = null,
+)
+
+/** A batch of reversible deletes. [token] identifies the Snackbar so stale actions no-op. */
+data class PendingUndoDelete(
+    val token: Long,
+    val messageIds: Set<String>,
+    val count: Int,
 )
 
 /** Holds the text of a send that was blocked waiting for unencrypted consent. */
@@ -136,6 +147,9 @@ class ChatViewModel
 
         private val _uiState = MutableStateFlow(ChatUiState())
         val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+        // Identifies the current undo Snackbar; a stale action never restores a newer batch.
+        private var undoToken = 0L
 
         private val stageMutex = Mutex()
 
@@ -801,20 +815,56 @@ class ChatViewModel
                 val result = repository.deleteMessage(messageId, deleteType)
                 if (result.isFailure) {
                     _uiState.update {
-                        it
-                            .copy(
-                                sendError =
-                                    context
-                                        .getString(
-                                            R.string.error_message_send_failed,
-                                            result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                                        ),
-                                failedMessageId = null,
-                            )
+                        it.copy(
+                            deleteError = context.resources.getQuantityString(R.plurals.chat_delete_failed, 1, 1),
+                            sendError = null,
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        deleteError = null,
+                        transportUsed = state.transportUsed - messageId,
+                        pendingUndoDelete =
+                            if (deleteType == DeleteType.DELETE_FOR_ME) {
+                                PendingUndoDelete(++undoToken, setOf(messageId), 1)
+                            } else {
+                                state.pendingUndoDelete
+                            },
+                    )
+                }
+            }
+        }
+
+        /**
+         * Undo the current delete batch. The state is cleared before launching so a
+         * second tap cannot restore the same ids twice. If the restore fails, the
+         * repository's timer still finalizes the delete — the message stays gone.
+         */
+        fun restoreDeletedMessages(token: Long) {
+            val pending = _uiState.value.pendingUndoDelete ?: return
+            if (pending.token != token) return
+            _uiState.update { it.copy(pendingUndoDelete = null, deleteError = null) }
+            viewModelScope.launch {
+                val result = repository.restoreMessages(pending.messageIds)
+                if (result.isFailure) {
+                    _uiState.update {
+                        it.copy(deleteError = context.getString(R.string.chat_delete_restore_failed))
                     }
                 }
-                // Clean up transport history for deleted messages
-                _uiState.update { it.copy(transportUsed = it.transportUsed - messageId) }
+            }
+        }
+
+        /**
+         * The undo bar closed without a restore (timeout, swipe, or a newer batch).
+         * The repository's timer still owns media cleanup; this only clears the
+         * one-shot batch so a later, unrelated snackbar cannot revive Undo after
+         * the media file has already been removed.
+         */
+        fun clearUndoDelete(token: Long) {
+            if (_uiState.value.pendingUndoDelete?.token == token) {
+                _uiState.update { it.copy(pendingUndoDelete = null) }
             }
         }
 
@@ -828,13 +878,9 @@ class ChatViewModel
                     _uiState.update {
                         it
                             .copy(
-                                sendError =
-                                    context
-                                        .getString(
-                                            R.string.error_message_send_failed,
-                                            result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                                        ),
+                                sendError = context.getString(R.string.error_reaction_failed),
                                 failedMessageId = null,
+                                pendingKeyRetry = null,
                             )
                     }
                 }
@@ -905,23 +951,38 @@ class ChatViewModel
         fun deleteSelectedMessages(deleteType: DeleteType) {
             viewModelScope.launch {
                 val selectedIds = _selectedMessages.value.toList()
+                val deletedIds = mutableSetOf<String>()
                 var failedCount = 0
                 selectedIds.forEach { messageId ->
                     val result = repository.deleteMessage(messageId, deleteType)
-                    if (result.isFailure) failedCount++
-                }
-                if (failedCount > 0) {
-                    _uiState.update {
-                        it
-                            .copy(
-                                sendError = context.getString(R.string.error_message_send_failed, "Failed to delete $failedCount messages"),
-                                failedMessageId = null,
-                            )
+                    if (result.isFailure) {
+                        failedCount++
+                    } else {
+                        deletedIds += messageId
                     }
                 }
-                // Clean up transport history for all deleted messages
-                val idsToRemove = selectedIds.toSet()
-                _uiState.update { it.copy(transportUsed = it.transportUsed.filterKeys { it !in idsToRemove }) }
+                _uiState.update { state ->
+                    state.copy(
+                        deleteError =
+                            if (failedCount > 0) {
+                                context.resources.getQuantityString(
+                                    R.plurals.chat_delete_failed,
+                                    failedCount,
+                                    failedCount,
+                                )
+                            } else {
+                                null
+                            },
+                        sendError = null,
+                        transportUsed = state.transportUsed.filterKeys { it !in deletedIds },
+                        pendingUndoDelete =
+                            if (deletedIds.isNotEmpty() && deleteType == DeleteType.DELETE_FOR_ME) {
+                                PendingUndoDelete(++undoToken, deletedIds.toSet(), deletedIds.size)
+                            } else {
+                                state.pendingUndoDelete
+                            },
+                    )
+                }
                 clearSelection()
             }
         }
@@ -1001,6 +1062,14 @@ class ChatViewModel
          */
         fun clearUploadError() {
             _uiState.update { it.copy(uploadError = null) }
+        }
+
+        /**
+         * Clear a delete/undo error after it has been shown. Deliberately leaves
+         * pendingUndoDelete intact — the delete itself may still be undoable.
+         */
+        fun clearDeleteError() {
+            _uiState.update { it.copy(deleteError = null) }
         }
 
         /**

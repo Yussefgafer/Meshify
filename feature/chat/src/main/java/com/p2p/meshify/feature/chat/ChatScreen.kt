@@ -168,6 +168,38 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     var menuMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var selectedFullImage by remember { mutableStateOf<String?>(null) }
+    var reactionPickerFor by remember { mutableStateOf<String?>(null) }
+
+    // Stored reaction values are the existing emoji protocol strings; the
+    // visible labels come from resources so TalkBack reads a localized name.
+    val reactionOptions =
+        listOf(
+            stringResource(R.string.chat_reaction_thumbs_up),
+            stringResource(R.string.chat_reaction_heart),
+            stringResource(R.string.chat_reaction_laugh),
+            stringResource(R.string.chat_reaction_surprise),
+            stringResource(R.string.chat_reaction_wave),
+        )
+    val reactionLabels =
+        mapOf(
+            reactionOptions[0] to stringResource(R.string.chat_reaction_thumbs_up_label),
+            reactionOptions[1] to stringResource(R.string.chat_reaction_heart_label),
+            reactionOptions[2] to stringResource(R.string.chat_reaction_laugh_label),
+            reactionOptions[3] to stringResource(R.string.chat_reaction_surprise_label),
+            reactionOptions[4] to stringResource(R.string.chat_reaction_wave_label),
+        )
+    // A deleted message must not leave a picker anchored to a tombstone.
+    LaunchedEffect(uiState.messages) {
+        val id = reactionPickerFor
+        if (id != null && uiState.messages.none { it.id == id && !it.isDeletedForMe && !it.isDeletedForEveryone }) {
+            reactionPickerFor = null
+        }
+    }
+    // Search and selection mode replace the list: never leave an invisible
+    // picker that would silently consume the first Back press.
+    LaunchedEffect(isSearching, selectedMessages.isNotEmpty()) {
+        if (isSearching || selectedMessages.isNotEmpty()) reactionPickerFor = null
+    }
     var searchTextField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
@@ -234,6 +266,11 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val retryLabel = stringResource(R.string.notification_action_retry)
+    // Hoisted: LaunchedEffect's block is suspend, not @Composable.
+    val undoCount = uiState.pendingUndoDelete?.count ?: 1
+    val undoSingleText = stringResource(R.string.chat_delete_undo_single)
+    val undoMultipleText = pluralStringResource(R.plurals.chat_delete_undo_multiple, undoCount, undoCount)
+    val undoLabel = stringResource(R.string.chat_action_undo)
 
     LaunchedEffect(uiState.sendError) {
         uiState.sendError?.let { error ->
@@ -272,6 +309,52 @@ fun ChatScreen(
         uiState.successMessage?.let { message ->
             snackbarHostState.showSnackbar(message)
             viewModel.clearSuccessMessage()
+        }
+    }
+
+    // Delete failures use their own channel so the text does not claim a send failed.
+    LaunchedEffect(uiState.deleteError) {
+        uiState.deleteError?.let { error ->
+            snackbarHostState.showSnackbar(error)
+            viewModel.clearDeleteError()
+        }
+    }
+
+    // One undo bar per DELETE_FOR_ME batch. The repository owns the media timer,
+    // so a replaced or cancelled bar cannot leak a file or finalize a delete.
+    // Other snackbars temporarily own the host; once they clear, undo is shown again.
+    LaunchedEffect(
+        uiState.pendingUndoDelete?.token,
+        uiState.sendError,
+        uiState.uploadError,
+        uiState.successMessage,
+        uiState.deleteError,
+    ) {
+        val pending = uiState.pendingUndoDelete ?: return@LaunchedEffect
+        val undoMessage = if (pending.count == 1) undoSingleText else undoMultipleText
+        if (
+            uiState.sendError != null ||
+            uiState.uploadError != null ||
+            uiState.successMessage != null ||
+            uiState.deleteError != null
+        ) {
+            return@LaunchedEffect
+        }
+        val result =
+            snackbarHostState.showSnackbar(
+                message = undoMessage,
+                actionLabel = undoLabel,
+                duration = SnackbarDuration.Long,
+            )
+        if (result == SnackbarResult.ActionPerformed) {
+            haptics.perform(HapticPattern.Success)
+            viewModel.restoreDeletedMessages(pending.token)
+        } else {
+            // Timeout or swipe consumes the one-shot batch. A later, unrelated
+            // snackbar must not revive Undo after the repository timer removed
+            // the media file. Cancellation by a competing snackbar does NOT
+            // reach here, so the batch survives until it can be shown again.
+            viewModel.clearUndoDelete(pending.token)
         }
     }
 
@@ -326,6 +409,7 @@ fun ChatScreen(
         pendingDeleteAction != null ||
             menuMessage != null ||
             selectedFullImage != null ||
+            reactionPickerFor != null ||
             uiState.pendingUnencryptedSend != null ||
             showBackConfirmationDialog
     BackHandler(enabled = !hasOverlay) {
@@ -356,6 +440,11 @@ fun ChatScreen(
     // the image instead of being swallowed by the disabled screen handler.
     BackHandler(enabled = selectedFullImage != null) {
         selectedFullImage = null
+    }
+
+    // The inline reaction row is not a modal: back closes just the picker.
+    BackHandler(enabled = reactionPickerFor != null && selectedFullImage == null) {
+        reactionPickerFor = null
     }
 
     Scaffold(
@@ -618,6 +707,14 @@ fun ChatScreen(
                         onClick = { message ->
                             if (selectedMessages.isNotEmpty()) {
                                 viewModel.toggleMessageSelection(message.id)
+                            } else if (reactionPickerFor != null) {
+                                reactionPickerFor = null
+                            }
+                        },
+                        onDoubleClick = { message ->
+                            if (selectedMessages.isEmpty() && !message.isDeletedForMe && !message.isDeletedForEveryone) {
+                                haptics.perform(HapticPattern.Selection)
+                                reactionPickerFor = message.id
                             }
                         },
                         onImageClick = { imagePath ->
@@ -627,7 +724,11 @@ fun ChatScreen(
                         onReaction = { messageId, reaction ->
                             haptics.perform(HapticPattern.Tick)
                             viewModel.addReaction(messageId, reaction)
+                            reactionPickerFor = null
                         },
+                        reactionPickerFor = reactionPickerFor,
+                        reactionOptions = reactionOptions,
+                        reactionLabels = reactionLabels,
                         modifier = Modifier.weight(1f),
                     )
                 }

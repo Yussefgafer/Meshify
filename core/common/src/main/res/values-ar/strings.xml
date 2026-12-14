@@ -91,6 +91,7 @@
     <!-- Delete Confirmation Dialog -->
     <string name="dialog_delete_single_title">حذف الرسالة؟</string>
     <string name="dialog_delete_single_text">لا يمكن التراجع عن هذا الإجراء.</string>
+    <string name="dialog_delete_single_text_undoable">يمكنك التراجع عن ذلك مباشرة بعد الحذف.</string>
     <string name="dialog_delete_everyone_warning">سيتم حذف الرسالة من جميع المشاركين.</string>
     <string name="dialog_delete_multiple_title">حذف الرسائل؟</string>
     <plurals name="dialog_delete_multiple_text">
@@ -115,6 +116,37 @@
     <string name="chat_action_delete">حذف</string>
     <string name="chat_action_delete_for_me">حذف لي</string>
     <string name="chat_action_delete_for_everyone">حذف للجميع</string>
+    <string name="chat_action_undo">تراجع</string>
+    <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
+    <string name="chat_reaction_thumbs_up">👍</string>
+    <string name="chat_reaction_thumbs_up_label">إعجاب</string>
+    <string name="chat_reaction_heart">❤️</string>
+    <string name="chat_reaction_heart_label">قلب</string>
+    <string name="chat_reaction_laugh">😂</string>
+    <string name="chat_reaction_laugh_label">ضحك</string>
+    <string name="chat_reaction_surprise">😮</string>
+    <string name="chat_reaction_surprise_label">دهشة</string>
+    <string name="chat_reaction_wave">👋</string>
+    <string name="chat_reaction_wave_label">تحية</string>
+    <string name="error_reaction_failed">تعذرت إضافة التفاعل</string>
+    <string name="chat_delete_undo_single">تم حذف الرسالة</string>
+    <plurals name="chat_delete_undo_multiple">
+        <item quantity="zero">لم يتم حذف رسائل</item>
+        <item quantity="one">تم حذف رسالة واحدة</item>
+        <item quantity="two">تم حذف رسالتين</item>
+        <item quantity="few">تم حذف %d رسائل</item>
+        <item quantity="many">تم حذف %d رسالة</item>
+        <item quantity="other">تم حذف %d رسالة</item>
+    </plurals>
+    <string name="chat_delete_restore_failed">تعذرت استعادة الرسالة. سيُبقى على الحذف.</string>
+    <plurals name="chat_delete_failed">
+        <item quantity="zero">تعذر حذف رسائل</item>
+        <item quantity="one">تعذر حذف رسالة واحدة</item>
+        <item quantity="two">تعذر حذف رسالتين</item>
+        <item quantity="few">تعذر حذف %d رسائل</item>
+        <item quantity="many">تعذر حذف %d رسالة</item>
+        <item quantity="other">تعذر حذف %d رسالة</item>
+    </plurals>
 
     <!-- Chat Screen - Selection Mode -->
     <plurals name="chat_selection_selected">

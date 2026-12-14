@@ -88,6 +88,7 @@
     <!-- Delete Confirmation Dialog -->
     <string name="dialog_delete_single_title">Delete Message?</string>
     <string name="dialog_delete_single_text">This action cannot be undone.</string>
+    <string name="dialog_delete_single_text_undoable">You can undo this right after deleting.</string>
     <string name="dialog_delete_everyone_warning">This will delete the message for all participants.</string>
     <string name="dialog_delete_multiple_title">Delete Messages?</string>
     <plurals name="dialog_delete_multiple_text">
@@ -110,7 +111,30 @@
     <string name="chat_action_delete">Delete</string>
     <string name="chat_action_delete_for_me">Delete for Me</string>
     <string name="chat_action_delete_for_everyone">Delete for Everyone</string>
-    
+    <string name="chat_action_undo">Undo</string>
+    <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
+    <string name="chat_reaction_thumbs_up">👍</string>
+    <string name="chat_reaction_thumbs_up_label">Thumbs up</string>
+    <string name="chat_reaction_heart">❤️</string>
+    <string name="chat_reaction_heart_label">Heart</string>
+    <string name="chat_reaction_laugh">😂</string>
+    <string name="chat_reaction_laugh_label">Laugh</string>
+    <string name="chat_reaction_surprise">😮</string>
+    <string name="chat_reaction_surprise_label">Surprised</string>
+    <string name="chat_reaction_wave">👋</string>
+    <string name="chat_reaction_wave_label">Wave</string>
+    <string name="error_reaction_failed">Couldn\'t add reaction</string>
+    <string name="chat_delete_undo_single">Message deleted</string>
+    <plurals name="chat_delete_undo_multiple">
+        <item quantity="one">%d message deleted</item>
+        <item quantity="other">%d messages deleted</item>
+    </plurals>
+    <string name="chat_delete_restore_failed">Couldn\'t restore the message. The deletion is kept.</string>
+    <plurals name="chat_delete_failed">
+        <item quantity="one">Couldn\'t delete %d message</item>
+        <item quantity="other">Couldn\'t delete %d messages</item>
+    </plurals>
+
     <!-- Chat Screen - Selection Mode -->
     <plurals name="chat_selection_selected">
         <item quantity="one">%d selected</item>

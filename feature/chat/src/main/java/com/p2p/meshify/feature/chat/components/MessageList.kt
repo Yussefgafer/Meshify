@@ -44,28 +44,38 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** One day of conversation, with an already-localized label. */
-private data class DayGroup(val key: Long, val label: String, val messages: List<MessageEntity>)
+private data class DayGroup(
+    val key: Long,
+    val label: String,
+    val messages: List<MessageEntity>,
+)
 
 /** Builds day buckets from message timestamps. Pure (no composition, no clock read per row). */
 private fun buildDayGroups(
     messages: List<MessageEntity>,
     todayLabel: String,
     yesterdayLabel: String,
-    fullPattern: String
+    fullPattern: String,
 ): List<DayGroup> {
     if (messages.isEmpty()) return emptyList()
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone).toEpochDay()
     val formatter = DateTimeFormatter.ofPattern(fullPattern, Locale.getDefault())
     return messages
-        .groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate().toEpochDay() }
-        .toSortedMap()
+        .groupBy {
+            Instant
+                .ofEpochMilli(it.timestamp)
+                .atZone(zone)
+                .toLocalDate()
+                .toEpochDay()
+        }.toSortedMap()
         .map { (day, dayMessages) ->
-            val label = when (day) {
-                today -> todayLabel
-                today - 1 -> yesterdayLabel
-                else -> LocalDate.ofEpochDay(day).format(formatter)
-            }
+            val label =
+                when (day) {
+                    today -> todayLabel
+                    today - 1 -> yesterdayLabel
+                    else -> LocalDate.ofEpochDay(day).format(formatter)
+                }
             DayGroup(day, label, dayMessages)
         }
 }
@@ -104,9 +114,13 @@ fun MessageList(
     listState: LazyListState = rememberLazyListState(),
     onLongClick: (MessageEntity) -> Unit,
     onClick: (MessageEntity) -> Unit,
+    onDoubleClick: (MessageEntity) -> Unit = {},
     onImageClick: (String) -> Unit,
     onReaction: (String, String?) -> Unit,
-    modifier: Modifier = Modifier
+    reactionPickerFor: String? = null,
+    reactionOptions: List<String> = emptyList(),
+    reactionLabels: Map<String, String> = emptyMap(),
+    modifier: Modifier = Modifier,
 ) {
     val visibleMessages = remember(messages) { messages.filterNot { it.isDeletedForMe } }
     val messageById = remember(messages) { messages.associateBy { it.id } }
@@ -114,51 +128,54 @@ fun MessageList(
     val todayLabel = stringResource(R.string.chat_date_today)
     val yesterdayLabel = stringResource(R.string.chat_date_yesterday)
     val fullPattern = stringResource(R.string.chat_date_full)
-    val dayGroups = remember(visibleMessages, todayLabel, yesterdayLabel, fullPattern) {
-        buildDayGroups(visibleMessages, todayLabel, yesterdayLabel, fullPattern)
-    }
+    val dayGroups =
+        remember(visibleMessages, todayLabel, yesterdayLabel, fullPattern) {
+            buildDayGroups(visibleMessages, todayLabel, yesterdayLabel, fullPattern)
+        }
 
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            horizontal = MeshifyDesignSystem.Spacing.Lg,
-            vertical = MeshifyDesignSystem.Spacing.Sm
-        )
+        contentPadding =
+            PaddingValues(
+                horizontal = MeshifyDesignSystem.Spacing.Lg,
+                vertical = MeshifyDesignSystem.Spacing.Sm,
+            ),
     ) {
         if (visibleMessages.isEmpty() && !isLoading) {
             item(key = "empty_state") {
                 Box(
                     modifier = Modifier.fillParentMaxSize(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.SoftBurst) }
                         Box(
-                            modifier = Modifier
-                                .size(AppConfig.ChatUi.EMPTY_BADGE_SIZE_DP.dp)
-                                .clip(badgeShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
+                            modifier =
+                                Modifier
+                                    .size(AppConfig.ChatUi.EMPTY_BADGE_SIZE_DP.dp)
+                                    .clip(badgeShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ChatBubbleOutline,
                                 contentDescription = null,
                                 modifier = Modifier.size(AppConfig.ChatUi.EMPTY_BADGE_ICON_SIZE_DP.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
                         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Md))
                         Text(
                             text = stringResource(R.string.chat_empty_title),
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
                         Text(
                             text = stringResource(R.string.chat_empty_desc, peerName),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -167,16 +184,17 @@ fun MessageList(
             dayGroups.forEach { group ->
                 stickyHeader(key = "day_${group.key}", contentType = "day") {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = group.label,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = MeshifyDesignSystem.Spacing.Xs)
+                            modifier = Modifier.padding(vertical = MeshifyDesignSystem.Spacing.Xs),
                         )
                     }
                 }
@@ -192,8 +210,12 @@ fun MessageList(
                     peerName = peerName,
                     onLongClick = onLongClick,
                     onClick = onClick,
+                    onDoubleClick = onDoubleClick,
                     onImageClick = onImageClick,
-                    onReaction = onReaction
+                    onReaction = onReaction,
+                    reactionPickerFor = reactionPickerFor,
+                    reactionOptions = reactionOptions,
+                    reactionLabels = reactionLabels,
                 )
             }
         }
@@ -213,16 +235,21 @@ private fun LazyListScope.messageItems(
     peerName: String,
     onLongClick: (MessageEntity) -> Unit,
     onClick: (MessageEntity) -> Unit,
+    onDoubleClick: (MessageEntity) -> Unit,
     onImageClick: (String) -> Unit,
-    onReaction: (String, String?) -> Unit
+    onReaction: (String, String?) -> Unit,
+    reactionPickerFor: String?,
+    reactionOptions: List<String>,
+    reactionLabels: Map<String, String>,
 ) {
     itemsIndexed(
         messages,
         key = { _, m -> m.id },
-        contentType = { _, m -> m.type }
+        contentType = { _, m -> m.type },
     ) { _, message ->
-        val replyMessage = message.replyToId?.let { replyById[it] }
-            ?: message.replyToId?.let { messageById[it] }
+        val replyMessage =
+            message.replyToId?.let { replyById[it] }
+                ?: message.replyToId?.let { messageById[it] }
         val attachments = message.groupId?.let { attachmentsByGroupId[it] } ?: emptyList()
 
         MessageBubble(
@@ -236,8 +263,13 @@ private fun LazyListScope.messageItems(
             mediaAvailable = mediaAvailability[message.id] ?: true,
             onLongClick = { onLongClick(message) },
             onClick = { onClick(message) },
+            onDoubleClick = { onDoubleClick(message) },
             onImageClick = onImageClick,
-            onReactionClick = { reaction -> onReaction(message.id, reaction) }
+            onReactionClick = { reaction -> onReaction(message.id, reaction) },
+            showReactionPicker = message.id == reactionPickerFor,
+            reactionOptions = reactionOptions,
+            reactionLabels = reactionLabels,
+            onReactionSelected = { reaction -> onReaction(message.id, reaction) },
         )
         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
     }

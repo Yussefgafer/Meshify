@@ -1,6 +1,9 @@
 package com.p2p.meshify.feature.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -9,6 +12,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.feature.chat.components.*
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -140,6 +144,74 @@ class ChatComponentsTest {
         rule.onNode(hasContentDescription("Scroll to bottom")).assertIsDisplayed()
     }
 
+    @Test fun `MessageBubble double click invokes callback`() {
+        val msg =
+            MessageEntity(
+                id = "dc",
+                chatId = "c",
+                senderId = "me",
+                text = "Double tap me",
+                timestamp = System.currentTimeMillis(),
+                isFromMe = true,
+                status = MessageStatus.SENT,
+            )
+        var calls = 0
+        rule.setContent {
+            DxTestThemeChat {
+                MessageBubble(
+                    message = msg,
+                    attachments = emptyList(),
+                    peerName = "Ahmed",
+                    onLongClick = {},
+                    onDoubleClick = { calls++ },
+                    onImageClick = {},
+                    onReactionClick = { _: String? -> },
+                )
+            }
+        }
+        rule.onNodeWithText("Double tap me").performTouchInput { doubleClick() }
+        assertEquals(1, calls)
+    }
+
+    @Test fun `MessageBubble reaction picker selects a reaction and clears the active one`() {
+        val msg =
+            MessageEntity(
+                id = "rp",
+                chatId = "c",
+                senderId = "me",
+                text = "React here",
+                timestamp = System.currentTimeMillis(),
+                isFromMe = true,
+                status = MessageStatus.SENT,
+            )
+        var selected: String? = "unset"
+        var currentReaction by mutableStateOf<String?>(null)
+        rule.setContent {
+            DxTestThemeChat {
+                MessageBubble(
+                    message = msg.copy(reaction = currentReaction),
+                    attachments = emptyList(),
+                    peerName = "Ahmed",
+                    onLongClick = {},
+                    onImageClick = {},
+                    onReactionClick = { _: String? -> },
+                    showReactionPicker = true,
+                    reactionOptions = listOf("👍", "❤️"),
+                    reactionLabels = mapOf("👍" to "Thumbs up", "❤️" to "Heart"),
+                    onReactionSelected = { selected = it },
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Thumbs up").performClick()
+        assertEquals("👍", selected)
+
+        // The active reaction is checked; tapping it again clears it.
+        currentReaction = "👍"
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Thumbs up").performClick()
+        assertEquals(null, selected)
+    }
+
     @Test fun `DeleteConfirmationDialog single shows`() {
         rule.setContent {
             DxTestThemeChat {
@@ -151,6 +223,34 @@ class ChatComponentsTest {
             }
         }
         rule.onNodeWithText("Delete Message?").assertIsDisplayed()
+    }
+
+    @Test fun `DeleteConfirmationDialog for me says the delete is undoable`() {
+        rule.setContent {
+            DxTestThemeChat {
+                DeleteConfirmationDialog(
+                    action = DeleteAction.Single("id1", com.p2p.meshify.domain.model.DeleteType.DELETE_FOR_ME),
+                    onDismiss = {},
+                    onConfirm = {},
+                )
+            }
+        }
+        rule.onNodeWithText("You can undo this right after deleting.").assertIsDisplayed()
+        rule.onNodeWithText("This action cannot be undone.").assertDoesNotExist()
+    }
+
+    @Test fun `DeleteConfirmationDialog for everyone stays irreversible`() {
+        rule.setContent {
+            DxTestThemeChat {
+                DeleteConfirmationDialog(
+                    action = DeleteAction.Single("id1", com.p2p.meshify.domain.model.DeleteType.DELETE_FOR_EVERYONE),
+                    onDismiss = {},
+                    onConfirm = {},
+                )
+            }
+        }
+        rule.onNodeWithText("This action cannot be undone.").assertIsDisplayed()
+        rule.onNodeWithText("You can undo this right after deleting.").assertDoesNotExist()
     }
 
     @Test fun `DeleteConfirmationDialog multiple shows plural`() {

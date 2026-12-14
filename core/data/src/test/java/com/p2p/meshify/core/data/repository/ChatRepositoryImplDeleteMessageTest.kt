@@ -21,6 +21,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -28,7 +29,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -37,16 +40,16 @@ import java.io.File
 
 /**
  * Tests for [ChatRepositoryImpl.deleteMessage]'s media cleanup (FM-01):
- * deleting a message must remove its media file from disk — but only when no
- * other message row still references the same file (album rows legitimately
- * share one stored file).
+ * a reversible DELETE_FOR_ME hides the row but keeps its media file until
+ * commitDeletedMedia runs after the undo window; DELETE_FOR_EVERYONE removes it
+ * immediately. In both cases the file survives while another visible row still
+ * references it (album rows legitimately share one stored file).
  *
  * Harness mirrors [ChatRepositoryImplTest]: mockk DAOs, an inline
  * TransactionRunner, and a static-mocked android.util.Log.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryImplDeleteMessageTest {
-
     private lateinit var context: Context
     private lateinit var database: MeshifyDatabase
     private lateinit var chatDao: ChatDao
@@ -112,94 +115,185 @@ class ChatRepositoryImplDeleteMessageTest {
 
     private var repoUnderTest: ChatRepositoryImpl? = null
 
-    private fun newRepo(): ChatRepositoryImpl = ChatRepositoryImpl(
-        context = context,
-        database = database,
-        chatDao = chatDao,
-        messageDao = messageDao,
-        pendingMessageDao = pendingMessageDao,
-        transportManager = transportManager,
-        fileManager = fileManager,
-        notificationHelper = notificationHelper,
-        settingsRepository = settingsRepository,
-        messageCipher = null,
-        transactionRunner = object : TransactionRunner {
-            override suspend fun <T> run(block: suspend () -> T): T = block()
+    private fun newRepo(windowMs: Long = 0L): ChatRepositoryImpl =
+        ChatRepositoryImpl(
+            context = context,
+            database = database,
+            chatDao = chatDao,
+            messageDao = messageDao,
+            pendingMessageDao = pendingMessageDao,
+            transportManager = transportManager,
+            fileManager = fileManager,
+            notificationHelper = notificationHelper,
+            settingsRepository = settingsRepository,
+            messageCipher = null,
+            transactionRunner =
+                object : TransactionRunner {
+                    override suspend fun <T> run(block: suspend () -> T): T = block()
+                },
+            // Zero window: tests wait for the file to disappear instead of sleeping 15s.
+            deleteUndoWindowMs = windowMs,
+        ).also { repoUnderTest = it }
+
+    private suspend fun waitForFileGone(file: File) {
+        withTimeout(2_000) {
+            while (file.exists()) delay(10)
         }
-    ).also { repoUnderTest = it }
+    }
 
     @Test
-    fun `deleteMessage — delete for me removes the media file when nothing else references it`() = runTest {
-        val repo = newRepo()
-        val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        try {
-            coEvery { messageDao.getMessageById("m-1") } returns mediaMessage("m-1", media.absolutePath)
-            coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 0
+    fun `delete for me keeps media while undo is pending`() =
+        runTest {
+            val repo = newRepo(windowMs = 60_000L)
+            val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            try {
+                coEvery { messageDao.getMessageById("m-1") } returns mediaMessage("m-1", media.absolutePath)
 
-            val result = repo.deleteMessage("m-1", DeleteType.DELETE_FOR_ME)
+                assertTrue(repo.deleteMessage("m-1", DeleteType.DELETE_FOR_ME).isSuccess)
+                assertTrue("media must survive while undo is still possible", media.exists())
+            } finally {
+                media.delete()
+            }
+        }
+
+    @Test
+    fun `delete for me removes media when the undo window closes`() =
+        runTest {
+            val repo = newRepo()
+            val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            try {
+                coEvery { messageDao.getMessageById("m-1") } returns
+                    mediaMessage("m-1", media.absolutePath).copy(isDeletedForMe = true)
+                coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 0
+
+                assertTrue(repo.deleteMessage("m-1", DeleteType.DELETE_FOR_ME).isSuccess)
+                waitForFileGone(media)
+
+                assertFalse("media must be gone after the undo window", media.exists())
+            } finally {
+                media.delete()
+            }
+        }
+
+    @Test
+    fun `undo cancels the pending media cleanup`() =
+        runTest {
+            val repo = newRepo(windowMs = 300L)
+            val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            try {
+                coEvery { messageDao.getMessageById("m-5") } returns mediaMessage("m-5", media.absolutePath)
+                coEvery { messageDao.restoreForMe(any()) } returns 1
+                // After restore the row is visible again.
+                coEvery { messageDao.getMessagesByIds(any()) } returns listOf(mediaMessage("m-5", media.absolutePath))
+
+                assertTrue(repo.deleteMessage("m-5", DeleteType.DELETE_FOR_ME).isSuccess)
+                val restored = repo.restoreMessages(setOf("m-5"))
+                assertTrue(restored.isSuccess)
+                assertEquals(1, restored.getOrNull())
+
+                delay(600)
+                assertTrue("restored message must keep its media", media.exists())
+            } finally {
+                media.delete()
+            }
+        }
+
+    @Test
+    fun `pending undo protects a shared file from delete for everyone`() =
+        runTest {
+            val repo = newRepo(windowMs = 60_000L)
+            val shared = File.createTempFile("shared", ".jpg").apply { writeBytes(byteArrayOf(7, 8)) }
+            try {
+                coEvery { messageDao.getMessageById("m-a") } returns mediaMessage("m-a", shared.absolutePath)
+                coEvery { messageDao.getMessageById("m-b") } returns mediaMessage("m-b", shared.absolutePath)
+                coEvery { messageDao.countByMediaPath(shared.absolutePath) } returns 0
+
+                assertTrue(repo.deleteMessage("m-a", DeleteType.DELETE_FOR_ME).isSuccess)
+                assertTrue(repo.deleteMessage("m-b", DeleteType.DELETE_FOR_EVERYONE).isSuccess)
+
+                assertTrue("shared file must survive while the first delete is undoable", shared.exists())
+            } finally {
+                shared.delete()
+            }
+        }
+
+    @Test
+    fun `restoreMessages — unknown ids return success with zero restored`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.restoreForMe(any()) } returns 0
+            coEvery { messageDao.getMessagesByIds(any()) } returns emptyList()
+
+            val result = repo.restoreMessages(setOf("missing"))
 
             assertTrue(result.isSuccess)
-            assertFalse("deleted message's media file must be gone from disk", media.exists())
-        } finally {
-            media.delete()
+            assertEquals(0, result.getOrNull())
         }
-    }
 
     @Test
-    fun `deleteMessage — delete for everyone removes the media file when nothing else references it`() = runTest {
-        val repo = newRepo()
-        val media = File.createTempFile("media", ".mp4").apply { writeBytes(byteArrayOf(4, 5)) }
-        try {
-            coEvery { messageDao.getMessageById("m-2") } returns mediaMessage("m-2", media.absolutePath)
-            coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 0
+    fun `deleteMessage — delete for everyone removes the media file when nothing else references it`() =
+        runTest {
+            val repo = newRepo()
+            val media = File.createTempFile("media", ".mp4").apply { writeBytes(byteArrayOf(4, 5)) }
+            try {
+                coEvery { messageDao.getMessageById("m-2") } returns mediaMessage("m-2", media.absolutePath)
+                coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 0
 
-            val result = repo.deleteMessage("m-2", DeleteType.DELETE_FOR_EVERYONE)
+                val result = repo.deleteMessage("m-2", DeleteType.DELETE_FOR_EVERYONE)
+
+                assertTrue(result.isSuccess)
+                assertFalse("deleted message's media file must be gone from disk", media.exists())
+            } finally {
+                media.delete()
+            }
+        }
+
+    @Test
+    fun `deleteMessage — media file kept while another active row still references it`() =
+        runTest {
+            val repo = newRepo()
+            val media = File.createTempFile("shared", ".jpg").apply { writeBytes(byteArrayOf(6)) }
+            try {
+                coEvery { messageDao.getMessageById("m-3") } returns
+                    mediaMessage("m-3", media.absolutePath).copy(isDeletedForMe = true)
+                coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 1
+
+                val result = repo.deleteMessage("m-3", DeleteType.DELETE_FOR_ME)
+
+                assertTrue(result.isSuccess)
+                delay(100) // let the zero-window cleanup run; the shared-row guard must keep the file
+                assertTrue("shared media must survive while a live row references it", media.exists())
+            } finally {
+                media.delete()
+            }
+        }
+
+    @Test
+    fun `deleteMessage — text message without mediaPath deletes without touching disk`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("m-4") } returns
+                MessageEntity(
+                    id = "m-4",
+                    chatId = "peer-a",
+                    senderId = "peer-a",
+                    text = "just text",
+                    mediaPath = null,
+                    type = MessageType.TEXT,
+                    timestamp = 1_700_000_000_000L,
+                    isFromMe = true,
+                    status = MessageStatus.SENT,
+                )
+
+            val result = repo.deleteMessage("m-4", DeleteType.DELETE_FOR_ME)
 
             assertTrue(result.isSuccess)
-            assertFalse("deleted message's media file must be gone from disk", media.exists())
-        } finally {
-            media.delete()
         }
-    }
 
-    @Test
-    fun `deleteMessage — media file kept while another active row still references it`() = runTest {
-        val repo = newRepo()
-        val media = File.createTempFile("shared", ".jpg").apply { writeBytes(byteArrayOf(6)) }
-        try {
-            coEvery { messageDao.getMessageById("m-3") } returns mediaMessage("m-3", media.absolutePath)
-            coEvery { messageDao.countByMediaPath(media.absolutePath) } returns 1
-
-            val result = repo.deleteMessage("m-3", DeleteType.DELETE_FOR_ME)
-
-            assertTrue(result.isSuccess)
-            assertTrue("shared media must survive while a live row references it", media.exists())
-        } finally {
-            media.delete()
-        }
-    }
-
-    @Test
-    fun `deleteMessage — text message without mediaPath deletes without touching disk`() = runTest {
-        val repo = newRepo()
-        coEvery { messageDao.getMessageById("m-4") } returns MessageEntity(
-            id = "m-4",
-            chatId = "peer-a",
-            senderId = "peer-a",
-            text = "just text",
-            mediaPath = null,
-            type = MessageType.TEXT,
-            timestamp = 1_700_000_000_000L,
-            isFromMe = true,
-            status = MessageStatus.SENT
-        )
-
-        val result = repo.deleteMessage("m-4", DeleteType.DELETE_FOR_ME)
-
-        assertTrue(result.isSuccess)
-    }
-
-    private fun mediaMessage(id: String, mediaPath: String) = MessageEntity(
+    private fun mediaMessage(
+        id: String,
+        mediaPath: String,
+    ) = MessageEntity(
         id = id,
         chatId = "peer-a",
         senderId = "peer-a",
@@ -208,6 +302,6 @@ class ChatRepositoryImplDeleteMessageTest {
         type = MessageType.IMAGE,
         timestamp = 1_700_000_000_000L,
         isFromMe = true,
-        status = MessageStatus.SENT
+        status = MessageStatus.SENT,
     )
 }

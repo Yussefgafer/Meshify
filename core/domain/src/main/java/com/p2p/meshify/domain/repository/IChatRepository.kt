@@ -99,6 +99,9 @@ interface IChatRepository {
         deleteType: DeleteType,
     ): Result<Unit>
 
+    /** Reverses soft deletes for the given ids. Returns the number restored. */
+    suspend fun restoreMessages(messageIds: Set<String>): Result<Int>
+
     suspend fun deleteChat(peerId: String)
 
     suspend fun markChatAsRead(peerId: String)
