@@ -23,7 +23,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +39,8 @@ import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.TransportType
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -120,6 +124,10 @@ fun MessageList(
     reactionPickerFor: String? = null,
     reactionOptions: List<String> = emptyList(),
     reactionLabels: Map<String, String> = emptyMap(),
+    jumpTargetId: String? = null,
+    jumpToken: Long = 0L,
+    onJumpFailed: () -> Unit = {},
+    onJumpArrived: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val visibleMessages = remember(messages) { messages.filterNot { it.isDeletedForMe } }
@@ -132,6 +140,39 @@ fun MessageList(
         remember(visibleMessages, todayLabel, yesterdayLabel, fullPattern) {
             buildDayGroups(visibleMessages, todayLabel, yesterdayLabel, fullPattern)
         }
+
+    // Day headers are layout items too, so the bubble's LazyColumn index is
+    // not its index in `messages`. Compute it where dayGroups is available and
+    // wait for the jump target to actually enter the window.
+    LaunchedEffect(jumpToken) {
+        val id = jumpTargetId ?: return@LaunchedEffect
+        val found =
+            withTimeoutOrNull(AppConfig.ChatUi.JUMP_SCROLL_TIMEOUT_MS) {
+                snapshotFlow { dayGroups }
+                    .first { groups -> groups.any { group -> group.messages.any { it.id == id } } }
+            }
+        if (found == null) {
+            onJumpFailed()
+            return@LaunchedEffect
+        }
+        var index = 0
+        var targetIndex: Int? = null
+        for (group in found) {
+            index++ // sticky day header precedes the group's messages
+            val position = group.messages.indexOfFirst { it.id == id }
+            if (position >= 0) {
+                targetIndex = index + position
+                break
+            }
+            index += group.messages.size
+        }
+        targetIndex?.let { index ->
+            listState.animateScrollToItem(index)
+            // The ViewModel's visible-highlight clock starts only now, so a
+            // long scroll cannot land after the highlight has expired.
+            onJumpArrived(id)
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -216,6 +257,7 @@ fun MessageList(
                     reactionPickerFor = reactionPickerFor,
                     reactionOptions = reactionOptions,
                     reactionLabels = reactionLabels,
+                    jumpTargetId = jumpTargetId,
                 )
             }
         }
@@ -241,6 +283,7 @@ private fun LazyListScope.messageItems(
     reactionPickerFor: String?,
     reactionOptions: List<String>,
     reactionLabels: Map<String, String>,
+    jumpTargetId: String?,
 ) {
     itemsIndexed(
         messages,
@@ -270,6 +313,7 @@ private fun LazyListScope.messageItems(
             reactionOptions = reactionOptions,
             reactionLabels = reactionLabels,
             onReactionSelected = { reaction -> onReaction(message.id, reaction) },
+            isJumpHighlighted = message.id == jumpTargetId,
         )
         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
     }

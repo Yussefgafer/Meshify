@@ -56,6 +56,12 @@ object AppConfig {
         /** First-visible index that triggers the next older-history page. */
         const val PAGINATION_TRIGGER_INDEX = 10
 
+        /** How long a message jumped to from search stays highlighted. */
+        const val JUMP_HIGHLIGHT_MS = 2_000L
+
+        /** How long the list waits for a jumped-to message to enter the window. */
+        const val JUMP_SCROLL_TIMEOUT_MS = 1_500L
+
         /**
          * How long a DELETE_FOR_ME media file is kept before it is removed. Must
          * exceed SnackbarDuration.Long so Undo is never dead while its bar shows.

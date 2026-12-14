@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
@@ -97,6 +98,12 @@ data class ChatUiState(
     val pendingUndoDelete: PendingUndoDelete? = null,
     /** Delete/undo failures, kept separate from sendError so the Snackbar is accurate. */
     val deleteError: String? = null,
+    /** Message jumped to from search; highlighted until the one-shot token is consumed. */
+    val jumpTargetId: String? = null,
+    /** Incremented per jump so the list re-runs its scroll effect after rotation. */
+    val jumpToken: Long = 0L,
+    /** The jumped-to message was deleted before the list could scroll to it. */
+    val jumpError: String? = null,
 )
 
 /** A batch of reversible deletes. [token] identifies the Snackbar so stale actions no-op. */
@@ -185,6 +192,7 @@ class ChatViewModel
         private val uploadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
         private var messageObservationJob: Job? = null
+        private var jumpHighlightJob: Job? = null
 
         // Older-than-window pages, prepended on demand by [loadOlderMessages].
         // Declared BEFORE init {}: the window collector below starts eagerly on
@@ -1130,6 +1138,84 @@ class ChatViewModel
          */
         fun updateSearchQuery(query: String) {
             _searchQuery.value = query
+        }
+
+        /**
+         * Close search and jump to a result in the conversation. Results can be
+         * older than the loaded window, so prepend one page of preceding history
+         * in a single read; the message itself anchors the scroll.
+         */
+        fun jumpToMessage(message: MessageEntity) {
+            stopSearch()
+            jumpHighlightJob?.cancel()
+            viewModelScope.launch {
+                if (_uiState.value.messages.none { it.id == message.id }) {
+                    // Room's suspend DAO runs off-main itself; wrapping it in
+                    // withContext(IO) would make the jump harder to test and
+                    // add no scheduling value here. Include the target in the
+                    // page so it need not be spliced in from a stale search row.
+                    val page =
+                        chatRepo
+                            .getMessagesBefore(peerId, message.timestamp + 1, MESSAGE_PAGE_SIZE)
+                            .reversed()
+                    olderPages.value = (page + olderPages.value).distinctBy { it.id }.sortedBy { it.timestamp }
+                    if (page.size < MESSAGE_PAGE_SIZE) hasNoMoreHistory = true
+                    _uiState.update { state ->
+                        val added = olderPages.value.filter { it.id !in state.messages.map { row -> row.id } }
+                        state.copy(messages = (state.messages + added).distinctBy { it.id }.sortedBy { it.timestamp })
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        jumpTargetId = message.id,
+                        jumpToken = it.jumpToken + 1,
+                        jumpError = null,
+                    )
+                }
+                // Safety net: if the list never reports arrival, do not leave
+                // a stale highlight behind. The normal clock starts on arrival.
+                jumpHighlightJob =
+                    launch {
+                        clearHighlightAfter(
+                            message.id,
+                            AppConfig.ChatUi.JUMP_SCROLL_TIMEOUT_MS + AppConfig.ChatUi.JUMP_HIGHLIGHT_MS,
+                        )
+                    }
+            }
+        }
+
+        /** Start the visible-highlight clock only once the list has landed on the row. */
+        fun markJumpArrived(messageId: String) {
+            if (_uiState.value.jumpTargetId != messageId) return
+            jumpHighlightJob?.cancel()
+            jumpHighlightJob =
+                viewModelScope.launch {
+                    clearHighlightAfter(messageId, AppConfig.ChatUi.JUMP_HIGHLIGHT_MS)
+                }
+        }
+
+        private suspend fun clearHighlightAfter(
+            messageId: String,
+            delayMs: Long,
+        ) {
+            try {
+                delay(delayMs)
+            } catch (e: CancellationException) {
+                // A cancelled highlight timer is expected (new jump or VM teardown).
+                return
+            }
+            if (_uiState.value.jumpTargetId == messageId) {
+                _uiState.update { it.copy(jumpTargetId = null) }
+            }
+        }
+
+        /** The jump target vanished before the list could scroll to it. */
+        fun reportJumpFailed() {
+            _uiState.update { it.copy(jumpError = context.getString(R.string.chat_jump_unavailable), jumpTargetId = null) }
+        }
+
+        fun clearJumpError() {
+            _uiState.update { it.copy(jumpError = null) }
         }
 
         // ==================== Transport Type Utilities ====================

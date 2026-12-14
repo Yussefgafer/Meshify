@@ -2,6 +2,7 @@ package com.p2p.meshify.feature.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -317,6 +318,13 @@ fun ChatScreen(
         uiState.deleteError?.let { error ->
             snackbarHostState.showSnackbar(error)
             viewModel.clearDeleteError()
+        }
+    }
+
+    LaunchedEffect(uiState.jumpError) {
+        uiState.jumpError?.let { error ->
+            snackbarHostState.showSnackbar(error)
+            viewModel.clearJumpError()
         }
     }
 
@@ -645,6 +653,11 @@ fun ChatScreen(
                 SearchResultsList(
                     results = searchResults,
                     query = searchQuery,
+                    onResultClick = { message ->
+                        haptics.perform(HapticPattern.Tick)
+                        searchTextField = TextFieldValue("")
+                        viewModel.jumpToMessage(message)
+                    },
                     onClearClick = {
                         searchTextField = TextFieldValue("")
                         viewModel.updateSearchQuery("")
@@ -729,6 +742,10 @@ fun ChatScreen(
                         reactionPickerFor = reactionPickerFor,
                         reactionOptions = reactionOptions,
                         reactionLabels = reactionLabels,
+                        jumpTargetId = uiState.jumpTargetId,
+                        jumpToken = uiState.jumpToken,
+                        onJumpFailed = viewModel::reportJumpFailed,
+                        onJumpArrived = { id -> viewModel.markJumpArrived(id) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -829,6 +846,7 @@ fun ChatScreen(
 private fun SearchResultsList(
     results: List<MessageEntity>,
     query: String,
+    onResultClick: (MessageEntity) -> Unit,
     onClearClick: () -> Unit,
 ) {
     val highlightColor = MaterialTheme.colorScheme.primaryContainer
@@ -886,6 +904,7 @@ private fun SearchResultsList(
                 SearchResultItem(
                     message = message,
                     highlightedText = highlightedById[message.id] ?: AnnotatedString(message.text ?: ""),
+                    onClick = { onResultClick(message) },
                 )
             }
         }
@@ -925,6 +944,7 @@ private fun buildHighlightedText(
 private fun SearchResultItem(
     message: MessageEntity,
     highlightedText: AnnotatedString,
+    onClick: () -> Unit,
 ) {
     val isFromMe = message.isFromMe
 
@@ -932,7 +952,10 @@ private fun SearchResultItem(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
+                .clickable(
+                    onClick = onClick,
+                    onClickLabel = stringResource(R.string.chat_search_result_jump_label),
+                ).padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

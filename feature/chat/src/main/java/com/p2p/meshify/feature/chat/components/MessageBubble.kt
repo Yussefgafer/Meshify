@@ -101,6 +101,8 @@ fun MessageBubble(
     reactionOptions: List<String> = emptyList(),
     reactionLabels: Map<String, String> = emptyMap(),
     onReactionSelected: (String?) -> Unit = {},
+    /** Transient highlight after a jump from search; a token color change, not an alpha jump. */
+    isJumpHighlighted: Boolean = false,
 ) {
     val context = LocalContext.current
     // Stable request identity: rebuilding this inline makes Coil re-decode the
@@ -116,8 +118,22 @@ fun MessageBubble(
             }
         }
     val alignment = if (message.isFromMe) Alignment.End else Alignment.Start
-    val containerColor = if (message.isFromMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-    val contentColor = if (message.isFromMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val containerColor =
+        if (isJumpHighlighted) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else if (message.isFromMe) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
+    val contentColor =
+        if (isJumpHighlighted) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else if (message.isFromMe) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
 
     val bubbleShape = MeshifyDesignSystem.Shapes.Card
 

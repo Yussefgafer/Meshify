@@ -3,6 +3,7 @@ package com.p2p.meshify.feature.chat
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
@@ -829,6 +830,146 @@ class ChatViewModelTest {
 
             // Cancelled job → repository.searchMessagesInChat was never invoked.
             coVerify(exactly = 0) { repository.searchMessagesInChat(any(), any()) }
+        }
+
+    @Test
+    fun `jumpToMessage — visible target closes search and highlights without a DB read`() =
+        runTest {
+            val target = messageEntity(id = "jump-1", timestamp = 500L)
+            latestMessagesFlow.value = listOf(target)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.startSearch()
+            vm.jumpToMessage(target)
+            runCurrent()
+
+            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
+            assertEquals("jump-1", vm.uiState.value.jumpTargetId)
+            assertEquals(1L, vm.uiState.value.jumpToken)
+            assertFalse(vm.isSearching.value)
+            assertTrue(vm.searchResults.value.isEmpty())
+        }
+
+    @Test
+    fun `jumpToMessage — older target loads one page and enters the window`() =
+        runTest {
+            val older = messageEntity(id = "older", timestamp = 100L)
+            val target = messageEntity(id = "jump-old", timestamp = 500L)
+            coEvery { repository.getMessagesBefore("peer-1", 501L, any()) } returns listOf(older, target)
+            latestMessagesFlow.value = listOf(messageEntity(id = "newest", timestamp = 900L))
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.jumpToMessage(target)
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 501L, any()) }
+            assertEquals(
+                listOf("older", "jump-old", "newest"),
+                vm.uiState.value.messages
+                    .map { it.id },
+            )
+            assertEquals("jump-old", vm.uiState.value.jumpTargetId)
+        }
+
+    @Test
+    fun `jumpToMessage — highlight clears after the window, second tap wins`() =
+        runTest {
+            val first = messageEntity(id = "jump-a", timestamp = 100L)
+            val second = messageEntity(id = "jump-b", timestamp = 200L)
+            latestMessagesFlow.value = listOf(first, second)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.jumpToMessage(first)
+            runCurrent()
+            vm.jumpToMessage(second)
+            runCurrent()
+            assertEquals("jump-b", vm.uiState.value.jumpTargetId)
+            assertEquals(2L, vm.uiState.value.jumpToken)
+
+            vm.markJumpArrived("jump-b")
+            runCurrent()
+            advanceTimeBy(AppConfig.ChatUi.JUMP_HIGHLIGHT_MS)
+            runCurrent()
+            assertNull(vm.uiState.value.jumpTargetId)
+        }
+
+    @Test
+    fun `jumpToMessage — a second jump keeps history loaded by the first`() =
+        runTest {
+            val newest = messageEntity(id = "newest", timestamp = 900L)
+            val middle = messageEntity(id = "middle", timestamp = 300L)
+            val oldest = messageEntity(id = "oldest", timestamp = 50L)
+            latestMessagesFlow.value = listOf(newest)
+            coEvery { repository.getMessagesBefore("peer-1", 301L, any()) } returns listOf(middle)
+            coEvery { repository.getMessagesBefore("peer-1", 51L, any()) } returns listOf(oldest)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.jumpToMessage(middle)
+            runCurrent()
+            assertTrue(
+                "first jump must load its page",
+                "middle" in
+                    vm.uiState.value.messages
+                        .map { it.id },
+            )
+
+            vm.jumpToMessage(oldest)
+            runCurrent()
+
+            val ids =
+                vm.uiState.value.messages
+                    .map { it.id }
+            assertTrue("previously loaded history must survive", "middle" in ids)
+            assertTrue("jump target must be present", "oldest" in ids)
+        }
+
+    @Test
+    fun `markJumpArrived — restarts the highlight clock on arrival`() =
+        runTest {
+            val target = messageEntity(id = "arrived", timestamp = 100L)
+            latestMessagesFlow.value = listOf(target)
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.jumpToMessage(target)
+            runCurrent()
+            // The safety clock is longer than the arrival clock; before the
+            // list reports arrival the highlight must still be present.
+            advanceTimeBy(1_900L)
+            runCurrent()
+            assertNotNull(vm.uiState.value.jumpTargetId)
+
+            vm.markJumpArrived("arrived")
+            runCurrent()
+            advanceTimeBy(1_900L)
+            runCurrent()
+            assertNotNull(vm.uiState.value.jumpTargetId)
+            advanceTimeBy(200L)
+            runCurrent()
+            assertNull(vm.uiState.value.jumpTargetId)
+        }
+
+    @Test
+    fun `reportJumpFailed — clears highlight and surfaces an error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.jumpToMessage(messageEntity(id = "gone", timestamp = 100L))
+            runCurrent()
+            assertNotNull(vm.uiState.value.jumpTargetId)
+
+            vm.reportJumpFailed()
+            runCurrent()
+
+            assertNull(vm.uiState.value.jumpTargetId)
+            assertNotNull(vm.uiState.value.jumpError)
+            vm.clearJumpError()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.jumpError)
         }
 
     // ===== transport type label =====
