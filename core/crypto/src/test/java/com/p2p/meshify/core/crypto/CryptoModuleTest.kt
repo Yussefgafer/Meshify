@@ -41,7 +41,7 @@ class DeviceKeysetManagerTest {
             }
         val context = mockk<Context>(relaxed = true)
         every { context.getFilesDir() } returns testDir
-        manager = DeviceKeysetManager(context)
+        manager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
     }
 
     @Test
@@ -261,7 +261,7 @@ class TinkMessageCipherTest {
             }
         val context = mockk<Context>(relaxed = true)
         every { context.getFilesDir() } returns testDir
-        localKeysetManager = DeviceKeysetManager(context)
+        localKeysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
         val publicKeyBase64 = localKeysetManager.getPublicKeyBase64()
         val signingPublicKeyBase64 = localKeysetManager.getSigningPublicKeyBase64()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
@@ -381,7 +381,7 @@ class TwoDeviceCryptoHandshakeTest {
                 }
             val context = mockk<Context>(relaxed = true)
             every { context.getFilesDir() } returns dir
-            keysetManager = DeviceKeysetManager(context)
+            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
             cipher = TinkMessageCipher(keysetManager, store)
         }
 

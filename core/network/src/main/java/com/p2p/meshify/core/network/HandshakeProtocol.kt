@@ -143,12 +143,32 @@ object HandshakeProtocol {
         cipher: MessageCipher?,
         isReply: Boolean,
     ): Payload? {
-        val publicKey = if (cipher == null) null else runCatching { cipher.getPublicKeyBase64() }.getOrNull()
+        val publicKey =
+            if (cipher == null) {
+                null
+            } else {
+                try {
+                    cipher.getPublicKeyBase64()
+                } catch (e: Exception) {
+                    Logger.e("Handshake -> Cannot read our public key; skipping handshake", e, tag = "Handshake")
+                    null
+                }
+            }
         if (cipher != null && publicKey == null) {
             Logger.e("Handshake -> Cannot read our public key; skipping handshake", tag = "Handshake")
             return null
         }
-        val signingKey = if (cipher == null) null else runCatching { cipher.getSigningPublicKeyBase64() }.getOrNull()
+        val signingKey =
+            if (cipher == null) {
+                null
+            } else {
+                try {
+                    cipher.getSigningPublicKeyBase64()
+                } catch (e: Exception) {
+                    Logger.e("Handshake -> Cannot read our signing key; peers cannot verify our messages", e, tag = "Handshake")
+                    null
+                }
+            }
         if (cipher != null && signingKey == null) {
             Logger.e("Handshake -> Cannot read our signing key; peers will reject our messages until it is available", tag = "Handshake")
         }

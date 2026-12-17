@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
@@ -541,6 +542,22 @@ class ChatViewModel
                         // Send text message
                         val result = repository.sendMessage(peerId, peerName, state.inputText, state.replyTo?.id)
                         if (result.isFailure) {
+                            if (result.exceptionOrNull() is KeystoreUnavailableException) {
+                                // This device cannot load its own identity. The peer is not
+                                // at fault and there is no meaningful retry without repair.
+                                _uiState.update {
+                                    it.copy(
+                                        isSending = false,
+                                        sendError = context.getString(R.string.error_device_identity_unavailable),
+                                        failedMessageId = null,
+                                        pendingKeyRetry = null,
+                                        inputText = state.inputText,
+                                        draftText = state.inputText,
+                                        replyTo = state.replyTo,
+                                    )
+                                }
+                                return@launch
+                            }
                             // Peer's handshake signaled no encryption support: the crypto
                             // contract forbids auto-sending. Ask for explicit consent.
                             if (result.exceptionOrNull() is PeerUnsupportedEncryptionException) {

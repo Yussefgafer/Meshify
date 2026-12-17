@@ -10,6 +10,16 @@ open class CryptoDecryptionException(
     cause: Throwable? = null,
 ) : CryptoException(message, cause)
 
+/**
+ * The device identity could not be loaded from Android Keystore. Sending stays
+ * blocked: a replacement identity would be rejected by peers that pinned the
+ * original key.
+ */
+class KeystoreUnavailableException(
+    message: String = "Device identity could not be loaded from Android Keystore; sending is blocked",
+    cause: Throwable? = null,
+) : CryptoException(message, cause)
+
 /** The message signature is missing, malformed, or does not verify. */
 class CryptoVerificationException(
     message: String,

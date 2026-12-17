@@ -6,32 +6,32 @@ import com.google.crypto.tink.JsonKeysetReader
 import com.google.crypto.tink.hybrid.HybridConfig
 import io.mockk.every
 import io.mockk.mockk
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
 import java.util.UUID
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Test
 
 class DeviceKeysetManagerAdditionalTest {
-
     private lateinit var testDir: File
 
     @Before
     fun setUp() {
         HybridConfig.register()
-        testDir = File.createTempFile("meshify_crypto_add_", "_${UUID.randomUUID()}").apply {
-            deleteOnExit()
-            delete()
-        }
+        testDir =
+            File.createTempFile("meshify_crypto_add_", "_${UUID.randomUUID()}").apply {
+                deleteOnExit()
+                delete()
+            }
     }
 
-    private fun createManager(context: Context = mockkContext()): DeviceKeysetManager {
-        return DeviceKeysetManager(context)
-    }
+    private fun createManager(context: Context = mockkContext()): DeviceKeysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
 
     private fun mockkContext(): Context {
         val ctx = mockk<Context>(relaxed = true)
@@ -53,14 +53,25 @@ class DeviceKeysetManagerAdditionalTest {
     }
 
     @Test
-    fun getPublicKeyBase64_isStableAcrossMultipleCalls_fallbackConsistent() {
+    fun getPublicKeyBase64_isStableAcrossMultipleCalls_inMemorySourceConsistent() {
         val manager = createManager()
         val first = manager.getPublicKeyBase64()
         val second = manager.getPublicKeyBase64()
-        assertEquals("Fallback keyset must be consistent within same manager instance", first, second)
+        assertEquals("In-memory keyset must be consistent within same manager instance", first, second)
         val decoded1 = Base64.getDecoder().decode(first)
         val decoded2 = Base64.getDecoder().decode(second)
         assertTrue(decoded1.contentEquals(decoded2))
+    }
+
+    @Test
+    fun inMemorySource_sameIdentityPerInstanceAndDistinctAcrossInstances() {
+        val first = createManager()
+        val second = createManager()
+
+        assertEquals(first.getPublicKeyBase64(), first.getPublicKeyBase64())
+        assertEquals(first.getSigningPublicKeyBase64(), first.getSigningPublicKeyBase64())
+        assertNotEquals(first.getPublicKeyBase64(), second.getPublicKeyBase64())
+        assertNotEquals(first.getSigningPublicKeyBase64(), second.getSigningPublicKeyBase64())
     }
 
     @Test
@@ -71,12 +82,18 @@ class DeviceKeysetManagerAdditionalTest {
         assertTrue(h1 === h2 || h1.toString() == h2.toString())
         val plaintext = "consistency".toByteArray()
         val pub = manager.getPublicKeysetHandle()
-        val encrypted = pub.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
-            .encrypt(plaintext, ByteArray(0))
-        val decrypted1 = h1.getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-            .decrypt(encrypted, ByteArray(0))
-        val decrypted2 = h2.getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-            .decrypt(encrypted, ByteArray(0))
+        val encrypted =
+            pub
+                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
+                .encrypt(plaintext, ByteArray(0))
+        val decrypted1 =
+            h1
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+                .decrypt(encrypted, ByteArray(0))
+        val decrypted2 =
+            h2
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+                .decrypt(encrypted, ByteArray(0))
         assertTrue(plaintext.contentEquals(decrypted1))
         assertTrue(plaintext.contentEquals(decrypted2))
     }
@@ -88,10 +105,14 @@ class DeviceKeysetManagerAdditionalTest {
         val pub = manager.getPublicKeysetHandle()
         assertTrue(priv !== pub)
         val plaintext = "link-test".toByteArray()
-        val ciphertext = pub.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
-            .encrypt(plaintext, ByteArray(0))
-        val decrypted = priv.getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-            .decrypt(ciphertext, ByteArray(0))
+        val ciphertext =
+            pub
+                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
+                .encrypt(plaintext, ByteArray(0))
+        val decrypted =
+            priv
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+                .decrypt(ciphertext, ByteArray(0))
         assertTrue(plaintext.contentEquals(decrypted))
     }
 
@@ -102,80 +123,82 @@ class DeviceKeysetManagerAdditionalTest {
         val decoded = Base64.getDecoder().decode(base64)
         val importedPub = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(decoded))
         val plaintext = "reimport".toByteArray()
-        val ciphertext = importedPub.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
-            .encrypt(plaintext, ByteArray(0))
-        val decrypted = manager.getPrivateKeysetHandle()
-            .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-            .decrypt(ciphertext, ByteArray(0))
+        val ciphertext =
+            importedPub
+                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
+                .encrypt(plaintext, ByteArray(0))
+        val decrypted =
+            manager
+                .getPrivateKeysetHandle()
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+                .decrypt(ciphertext, ByteArray(0))
         assertTrue(plaintext.contentEquals(decrypted))
     }
 
     @Test
-    fun hybridConfigRegister_repeatedCallDoesNotBreakFallbackKeyGeneration() {
-        // On the JVM, `withSharedPref(...).withMasterKeyUri(...)` never reaches a real
-        // Android Keystore; the constructor path falls back to an ephemeral in-memory
-        // keyset. Verify the fallback branch still produces usable keys after repeated
-        // HybridConfig.register() calls.
+    fun hybridConfigRegister_repeatedCallDoesNotBreakInMemoryKeyGeneration() {
+        // The in-memory source generates its keys with Tink directly, so repeated
+        // HybridConfig.register() calls must still leave both keys usable.
         HybridConfig.register()
         HybridConfig.register()
         val manager = createManager()
         assertTrue(manager.getPublicKeyBase64().isNotEmpty())
         val manager2 = createManager()
         assertTrue(manager2.getPublicKeyBase64().isNotEmpty())
-        // TODO(instrumented): add an Android instrumentation test that builds
-        // `AndroidKeysetManager.Builder().withSharedPref(...)` on a real device/emulator
-        // and verifies the keystore-backed path persists across process restarts.
     }
 
     @Test
-    fun fallbackPath_remainsUsableWhenContextThrows() {
-        val badContext = mockk<Context>(relaxed = true)
-        every { badContext.getFilesDir() } throws RuntimeException("filesDir unavailable")
-        val manager = DeviceKeysetManager(badContext)
-        val priv = manager.getPrivateKeysetHandle()
-        assertNotNull(priv)
-        val pub = manager.getPublicKeysetHandle()
-        assertNotNull(pub)
-        val plaintext = "fallback-usable".toByteArray()
-        val ciphertext = pub.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
-            .encrypt(plaintext, ByteArray(0))
-        val decrypted = priv.getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-            .decrypt(ciphertext, ByteArray(0))
-        assertTrue(plaintext.contentEquals(decrypted))
-        val base64 = manager.getPublicKeyBase64()
-        assertTrue(base64.isNotEmpty())
-        val decoded = Base64.getDecoder().decode(base64)
-        val reimported = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(decoded))
-        assertNotNull(reimported)
+    fun androidKeystoreSource_failsClosedWhenMasterKeyUnavailable() {
+        // The JVM has no Android Keystore, so building the master key throws
+        // before any identity can be produced. No in-memory identity is used.
+        val manager = DeviceKeysetManager(mockk<Context>(relaxed = true))
+
+        assertThrows(KeystoreUnavailableException::class.java) { manager.getPrivateKeysetHandle() }
+        assertThrows(KeystoreUnavailableException::class.java) { manager.getPublicKeysetHandle() }
+        assertThrows(KeystoreUnavailableException::class.java) { manager.getPublicKeyBase64() }
+        assertThrows(KeystoreUnavailableException::class.java) { manager.getSigningPrivateKeysetHandle() }
+        assertThrows(KeystoreUnavailableException::class.java) { manager.getSigningPublicKeyBase64() }
     }
 
     @Test
-    fun differentManagerInstances_haveDistinctFallbackIdentities() {
+    fun differentManagerInstances_haveDistinctInMemoryIdentities() {
         val m1 = createManager()
         val m2 = createManager()
-        val b64_1 = m1.getPublicKeyBase64()
-        val b64_2 = m2.getPublicKeyBase64()
-        assertTrue(b64_1.isNotEmpty())
-        assertTrue(b64_2.isNotEmpty())
+        val firstKeyBase64 = m1.getPublicKeyBase64()
+        val secondKeyBase64 = m2.getPublicKeyBase64()
+        assertTrue(firstKeyBase64.isNotEmpty())
+        assertTrue(secondKeyBase64.isNotEmpty())
         assertTrue(
-            "Distinct fallback managers should generate different keys",
-            b64_1 != b64_2
+            "Distinct in-memory managers should generate different keys",
+            firstKeyBase64 != secondKeyBase64,
         )
 
         val pt = "distinct".toByteArray()
-        val pub1 = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(Base64.getDecoder().decode(b64_1)))
-        val pub2 = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(Base64.getDecoder().decode(b64_2)))
+        val pub1 = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(Base64.getDecoder().decode(firstKeyBase64)))
+        val pub2 = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(Base64.getDecoder().decode(secondKeyBase64)))
         val ct1 = pub1.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java).encrypt(pt, ByteArray(0))
         val ct2 = pub2.getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java).encrypt(pt, ByteArray(0))
 
         // Self-decrypt works for each manager
-        assertTrue(pt.contentEquals(m1.getPrivateKeysetHandle().getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java).decrypt(ct1, ByteArray(0))))
-        assertTrue(pt.contentEquals(m2.getPrivateKeysetHandle().getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java).decrypt(ct2, ByteArray(0))))
+        assertTrue(
+            pt
+                .contentEquals(
+                    m1.getPrivateKeysetHandle().getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java).decrypt(ct1, ByteArray(0)),
+                ),
+        )
+        assertTrue(
+            pt
+                .contentEquals(
+                    m2.getPrivateKeysetHandle().getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java).decrypt(ct2, ByteArray(0)),
+                ),
+        )
 
         // Cross-decrypt must fail: manager A cannot decrypt manager B's ciphertext
         var crossFailed = false
         try {
-            m1.getPrivateKeysetHandle().getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+            m1
+                .getPrivateKeysetHandle()
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
                 .decrypt(ct2, ByteArray(0))
         } catch (_: Exception) {
             crossFailed = true
@@ -189,7 +212,11 @@ class DeviceKeysetManagerAdditionalTest {
         val pubB64 = manager.getPublicKeyBase64()
         val pubBytes = Base64.getDecoder().decode(pubB64)
         val privStream = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(manager.getPrivateKeysetHandle(), com.google.crypto.tink.JsonKeysetWriter.withOutputStream(privStream))
+        CleartextKeysetHandle.write(
+            manager.getPrivateKeysetHandle(),
+            com.google.crypto.tink.JsonKeysetWriter
+                .withOutputStream(privStream),
+        )
         val privBytes = privStream.toByteArray()
         assertTrue(pubBytes.isNotEmpty())
         assertTrue(privBytes.isNotEmpty())

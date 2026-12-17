@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.crypto.CryptoModule
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
+import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -13,8 +14,8 @@ import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.network.TransportManager
-import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.core.network.WifiStateCheckerImpl
+import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.repository.IChatRepository
 import com.p2p.meshify.domain.repository.IFileManager
@@ -26,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+
 /**
  * DI graph smoke: runs every @Provides method in the order Hilt resolves them,
  * against a real Robolectric Context. Catches regressions that Dagger's
@@ -39,13 +41,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class DiGraphSmokeTest {
-
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test
     fun `all provider methods construct non-null instances`() {
         // ---- Crypto chain (core:crypto) ----
-        val keysetManager = CryptoModule.provideDeviceKeysetManager(context)
+        val keysetManager = CryptoModule.provideDeviceKeysetManager(context, KeysetSource.IN_MEMORY)
         val peerPublicKeyStore = CryptoModule.providePeerPublicKeyStore()
         val messageCipher: MessageCipher =
             CryptoModule.provideMessageCipher(keysetManager, peerPublicKeyStore)
@@ -68,15 +69,25 @@ class DiGraphSmokeTest {
         assertNotNull(wifiStateChecker)
 
         // ---- NetworkModule ----
-        val bleTransport: BleTransportImpl = NetworkModule.provideBleTransport(
-            context, settingsRepository, peerIdProvider, peerPublicKeyStore, messageCipher
-        )
+        val bleTransport: BleTransportImpl =
+            NetworkModule.provideBleTransport(
+                context,
+                settingsRepository,
+                peerIdProvider,
+                peerPublicKeyStore,
+                messageCipher,
+            )
         assertNotNull(bleTransport)
 
         // ---- TransportManager (AppModule) — depends on the crypto chain ----
-        val transportManager: TransportManager = AppModule.provideTransportManager(
-            context, settingsRepository, peerIdProvider, messageCipher, peerPublicKeyStore
-        )
+        val transportManager: TransportManager =
+            AppModule.provideTransportManager(
+                context,
+                settingsRepository,
+                peerIdProvider,
+                messageCipher,
+                peerPublicKeyStore,
+            )
         assertNotNull(transportManager)
 
         // ---- RepositoryModule DAOs ----
@@ -88,18 +99,20 @@ class DiGraphSmokeTest {
         assertNotNull(pendingMessageDao)
 
         // ---- ChatRepositoryImpl (heaviest node: wires the whole graph) ----
-        val chatRepository: ChatRepositoryImpl = RepositoryModule.provideChatRepository(
-            context = context,
-            database = database,
-            chatDao = chatDao,
-            messageDao = messageDao,
-            pendingMessageDao = pendingMessageDao,
-            transportManager = transportManager,
-            fileManager = fileManager,
-            notificationHelper = notificationHelper,
-            settingsRepository = settingsRepository,
-            messageCipher = messageCipher
-        )
+        val chatRepository: ChatRepositoryImpl =
+            RepositoryModule.provideChatRepository(
+                context = context,
+                database = database,
+                chatDao = chatDao,
+                messageDao = messageDao,
+                pendingMessageDao = pendingMessageDao,
+                transportManager = transportManager,
+                fileManager = fileManager,
+                notificationHelper = notificationHelper,
+                settingsRepository = settingsRepository,
+                messageCipher = messageCipher,
+                peerPublicKeyStore = peerPublicKeyStore,
+            )
         val iChatRepository: IChatRepository =
             RepositoryModule.provideChatRepositoryAsInterface(chatRepository)
         assertNotNull(chatRepository)

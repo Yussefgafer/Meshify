@@ -41,7 +41,11 @@ class TinkMessageCipher(
             val nonce = ByteArray(NONCE_LENGTH_BYTES).also(secureRandom::nextBytes)
             val signature = signer.sign(DOMAIN + context + nonce + hybridCiphertext)
             EncryptResult.Success(frameCiphertext(nonce, signature, hybridCiphertext))
-        } catch (e: Throwable) {
+        } catch (e: KeystoreUnavailableException) {
+            // The local identity cannot be loaded; preserve the type so the UI
+            // can explain that this device is at fault, not the peer.
+            throw e
+        } catch (e: GeneralSecurityException) {
             throw CryptoException("Failed to encrypt message for peer $recipientId", e)
         }
     }

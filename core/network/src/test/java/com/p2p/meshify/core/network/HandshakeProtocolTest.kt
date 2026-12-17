@@ -9,6 +9,7 @@ import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.google.crypto.tink.signature.SignatureConfig
 import com.google.crypto.tink.signature.SignatureKeyTemplates
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
+import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerKeyEvent
 import com.p2p.meshify.core.crypto.PeerKeyStoreResult
@@ -76,12 +77,12 @@ class HandshakeProtocolTest {
 
     private fun realPublicKey(): String {
         val context = RuntimeEnvironment.getApplication() as Context
-        return DeviceKeysetManager(context).getPublicKeyBase64()
+        return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getPublicKeyBase64()
     }
 
     private fun realSigningPublicKey(): String {
         val context = RuntimeEnvironment.getApplication() as Context
-        return DeviceKeysetManager(context).getSigningPublicKeyBase64()
+        return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getSigningPublicKeyBase64()
     }
 
     /** A second, independent public key without depending on Keystore failure. */

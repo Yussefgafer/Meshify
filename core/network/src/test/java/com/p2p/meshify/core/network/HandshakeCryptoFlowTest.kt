@@ -3,6 +3,7 @@ package com.p2p.meshify.core.network
 import android.content.Context
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.EncryptResult
+import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.TinkMessageCipher
 import com.p2p.meshify.domain.model.Payload
@@ -43,7 +44,7 @@ class HandshakeCryptoFlowTest {
                 }
             val context = mockk<Context>(relaxed = true)
             every { context.getFilesDir() } returns dir
-            keysetManager = DeviceKeysetManager(context)
+            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
             cipher = TinkMessageCipher(keysetManager, store)
         }
     }

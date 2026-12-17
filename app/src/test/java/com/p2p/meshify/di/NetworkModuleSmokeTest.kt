@@ -3,6 +3,7 @@ package com.p2p.meshify.di
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.crypto.CryptoModule
+import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -24,11 +25,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class NetworkModuleSmokeTest {
-
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     private fun messageCipher(store: com.p2p.meshify.core.crypto.PeerPublicKeyStore): com.p2p.meshify.core.crypto.MessageCipher =
-        CryptoModule.provideMessageCipher(CryptoModule.provideDeviceKeysetManager(context), store)
+        CryptoModule.provideMessageCipher(CryptoModule.provideDeviceKeysetManager(context, KeysetSource.IN_MEMORY), store)
 
     @Test
     fun `NetworkModule has dagger Module annotation`() {
@@ -42,23 +42,29 @@ class NetworkModuleSmokeTest {
         val peerIds = AppModule.providePeerIdProvider(context)
         val store = CryptoModule.providePeerPublicKeyStore()
 
-        val ble: BleTransportImpl = NetworkModule.provideBleTransport(
-            context, settings, peerIds, store, messageCipher(store)
-        )
+        val ble: BleTransportImpl =
+            NetworkModule.provideBleTransport(
+                context,
+                settings,
+                peerIds,
+                store,
+                messageCipher(store),
+            )
         assertNotNull(ble)
         assertEquals("ble", ble.transportName)
     }
 
     @Test
     fun `provideBleTransport is not singleton scoped - each call creates new instance`() {
-        val m = NetworkModule::class.java.getDeclaredMethod(
-            "provideBleTransport",
-            Context::class.java,
-            com.p2p.meshify.domain.repository.ISettingsRepository::class.java,
-            com.p2p.meshify.core.common.security.SimplePeerIdProvider::class.java,
-            com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
-            com.p2p.meshify.core.crypto.MessageCipher::class.java
-        )
+        val m =
+            NetworkModule::class.java.getDeclaredMethod(
+                "provideBleTransport",
+                Context::class.java,
+                com.p2p.meshify.domain.repository.ISettingsRepository::class.java,
+                com.p2p.meshify.core.common.security.SimplePeerIdProvider::class.java,
+                com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
+                com.p2p.meshify.core.crypto.MessageCipher::class.java,
+            )
         // NetworkModule intentionally does NOT use @Singleton for BLE — lifecycle is
         // managed by MeshifyApp (register/unregister). Assert the absence.
         assertNull("provideBleTransport must NOT be @Singleton", m.getAnnotation(javax.inject.Singleton::class.java))

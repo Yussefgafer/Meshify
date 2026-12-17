@@ -3,6 +3,7 @@ package com.p2p.meshify.core.data.repository
 import android.content.Context
 import androidx.room.withTransaction
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
+import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.TinkMessageCipher
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -120,7 +121,7 @@ class EncryptedMessageFlowIntegrationTest {
             every { context.getFilesDir() } returns
                 File.createTempFile("meshify_flow_${id}_", "_${UUID.randomUUID()}").apply { delete() }
 
-            keysetManager = DeviceKeysetManager(context)
+            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
             cipher = TinkMessageCipher(keysetManager, store)
 
             every { settings.notificationsEnabled } returns flowOf(false)

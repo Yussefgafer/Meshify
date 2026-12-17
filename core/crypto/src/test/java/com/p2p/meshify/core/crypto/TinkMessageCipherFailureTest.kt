@@ -38,7 +38,7 @@ class TinkMessageCipherFailureTest {
     fun encryptFor_whenPrimitiveThrows_wrapsCauseAndNamesPeer() =
         runTest {
             val peerId = "peer-with-bad-key"
-            val cause = IllegalStateException("primitive exploded")
+            val cause = java.security.GeneralSecurityException("primitive exploded")
 
             val badHandle = mockk<KeysetHandle>()
             every { badHandle.getPrimitive(HybridEncrypt::class.java) } throws cause

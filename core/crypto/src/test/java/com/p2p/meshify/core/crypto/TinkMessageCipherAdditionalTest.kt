@@ -50,7 +50,7 @@ class TinkMessageCipherAdditionalTest {
             }
         val ctx = mockk<Context>(relaxed = true)
         every { ctx.getFilesDir() } returns testDir
-        deviceManager = DeviceKeysetManager(ctx)
+        deviceManager = DeviceKeysetManager(ctx, KeysetSource.IN_MEMORY)
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 300L)
         cipher = TinkMessageCipher(deviceManager, store)
     }

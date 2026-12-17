@@ -48,7 +48,7 @@ class SenderAuthenticationTest {
                 }
             val context = mockk<Context>(relaxed = true)
             every { context.getFilesDir() } returns dir
-            keysetManager = DeviceKeysetManager(context)
+            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
             cipher = TinkMessageCipher(keysetManager, store)
         }
 
