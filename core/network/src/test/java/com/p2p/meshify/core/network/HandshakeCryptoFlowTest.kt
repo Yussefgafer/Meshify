@@ -83,13 +83,19 @@ class HandshakeCryptoFlowTest {
             assertTrue(alice.store.hasKnownKey(bob.id))
 
             val aliceText = "hello bob".toByteArray()
-            val aliceResult = alice.cipher.encryptFor(bob.id, aliceText)
+            val aliceResult = alice.cipher.encryptFor(bob.id, alice.id, "alice-to-bob", aliceText)
             assertTrue(aliceResult is EncryptResult.Success)
-            assertArrayEquals(aliceText, bob.cipher.decrypt((aliceResult as EncryptResult.Success).ciphertext))
+            assertArrayEquals(
+                aliceText,
+                bob.cipher.decrypt((aliceResult as EncryptResult.Success).ciphertext, alice.id, bob.id, "alice-to-bob"),
+            )
 
             val bobText = "hello alice".toByteArray()
-            val bobResult = bob.cipher.encryptFor(alice.id, bobText)
+            val bobResult = bob.cipher.encryptFor(alice.id, bob.id, "bob-to-alice", bobText)
             assertTrue(bobResult is EncryptResult.Success)
-            assertArrayEquals(bobText, alice.cipher.decrypt((bobResult as EncryptResult.Success).ciphertext))
+            assertArrayEquals(
+                bobText,
+                alice.cipher.decrypt((bobResult as EncryptResult.Success).ciphertext, bob.id, alice.id, "bob-to-alice"),
+            )
         }
 }

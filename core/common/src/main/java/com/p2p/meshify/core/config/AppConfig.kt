@@ -169,13 +169,6 @@ object AppConfig {
     // key never blocks the send path indefinitely.
     const val PEER_KEY_WAIT_TIMEOUT_MS: Long = 4_000L
 
-    // How long a connected BLE peer may stay silent before it is treated as a
-    // pre-encryption build (no handshake support). Longer than the send-path key
-    // wait so a normally-arriving handshake always wins the race; after this the
-    // cipher reports PeerDoesNotSupportEncryption and the UI asks for explicit
-    // plaintext consent instead of failing forever with "key pending".
-    const val PEER_UNSUPPORTED_GRACE_MS: Long = 10_000L
-
     // Handshake replies are written on a background coroutine: SocketManager may
     // spend ~5s opening a fresh TCP connection, and the LAN ingress collector is
     // serial for every peer. One bounded retry recovers a transient failure.

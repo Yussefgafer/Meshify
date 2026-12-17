@@ -144,7 +144,17 @@ class ChatRepositorySendPathTest {
     fun `sendMessage — success path sends encrypted payload and updates status to SENT`() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success("cipher".toByteArray())
+            val senderSlot = slot<String>()
+            val recipientSlot = slot<String>()
+            val messageSlot = slot<String>()
+            coEvery {
+                cipher.encryptFor(
+                    recipientId = capture(recipientSlot),
+                    senderId = capture(senderSlot),
+                    messageId = capture(messageSlot),
+                    plaintext = any(),
+                )
+            } returns EncryptResult.Success("cipher".toByteArray())
 
             val captured = mutableListOf<Payload>()
             coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
@@ -156,6 +166,9 @@ class ChatRepositorySendPathTest {
             assertTrue("expected exactly one wire payload", captured.size == 1)
             assertTrue(captured.single().isEncrypted)
             assertTrue(captured.single().data.contentEquals("cipher".toByteArray()))
+            assertEquals("self-id", senderSlot.captured)
+            assertEquals("peer-a", recipientSlot.captured)
+            assertEquals(captured.single().id, messageSlot.captured)
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENDING) }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
             coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
@@ -172,7 +185,7 @@ class ChatRepositorySendPathTest {
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
             val cancellation = CancellationException("send cancelled")
-            coEvery { cipher.encryptFor("peer-a", any()) } throws cancellation
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } throws cancellation
 
             val repo = newRepo(cipher)
             val thrown = runCatching { repo.sendMessage("peer-a", "Alice", "hello", null) }.exceptionOrNull()
@@ -192,7 +205,7 @@ class ChatRepositorySendPathTest {
     fun `sendMessage — first failure queues pending message and marks FAILED`() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success("cipher".toByteArray())
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success("cipher".toByteArray())
             coEvery { transport.sendPayload(any(), any()) } returns Result.failure(RuntimeException("down"))
 
             val repo = newRepo(cipher)
@@ -214,7 +227,7 @@ class ChatRepositorySendPathTest {
     fun `retry failed message — key unavailable never replays stale ciphertext`() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.PublicKeyUnavailable
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.PublicKeyUnavailable
             val repo = newRepo(cipher)
             val messageId = "m-key-pending"
             coEvery { pendingMessageDao.getById(messageId) } returns
@@ -256,7 +269,7 @@ class ChatRepositorySendPathTest {
     fun `sendMessageUnencrypted — explicit opt-in sends plaintext envelope`() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success("cipher".toByteArray())
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success("cipher".toByteArray())
 
             val captured = mutableListOf<Payload>()
             coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
@@ -269,7 +282,7 @@ class ChatRepositorySendPathTest {
             assertFalse(captured.single().isEncrypted)
             // The plaintext MessageEnvelope (not the 6-byte cipher stub) is on the wire.
             assertEnvelopeHeader(captured.single().data)
-            coVerify(exactly = 0) { cipher.encryptFor(any(), any()) }
+            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
         }
 
@@ -283,7 +296,8 @@ class ChatRepositorySendPathTest {
             // The stored ciphertext may be stale (peer key rotated since enqueue),
             // so the retry re-encrypts with the current key — supply one.
             val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success("fresh-retry-payload".toByteArray())
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns
+                EncryptResult.Success("fresh-retry-payload".toByteArray())
             val repo = newRepo(cipher)
             val messageId = "m-1"
             coEvery { pendingMessageDao.getById(messageId) } returns

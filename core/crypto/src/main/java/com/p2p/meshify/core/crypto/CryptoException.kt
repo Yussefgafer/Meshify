@@ -1,8 +1,20 @@
 package com.p2p.meshify.core.crypto
 
-open class CryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class CryptoException(
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
-class CryptoDecryptionException(message: String, cause: Throwable? = null) : CryptoException(message, cause)
+open class CryptoDecryptionException(
+    message: String,
+    cause: Throwable? = null,
+) : CryptoException(message, cause)
+
+/** The message signature is missing, malformed, or does not verify. */
+class CryptoVerificationException(
+    message: String,
+    cause: Throwable? = null,
+) : CryptoException(message, cause)
 
 /**
  * Thrown when a peer's handshake explicitly signaled it does not support
@@ -12,7 +24,7 @@ class CryptoDecryptionException(message: String, cause: Throwable? = null) : Cry
  */
 class PeerUnsupportedEncryptionException(
     val peerId: String,
-    message: String = "Peer $peerId does not support encryption"
+    message: String = "Peer $peerId does not support encryption",
 ) : CryptoException(message)
 
 /**
@@ -24,5 +36,5 @@ class PeerUnsupportedEncryptionException(
  */
 class PeerPublicKeyUnavailableException(
     val peerId: String,
-    message: String = "Encryption key for peer $peerId is not yet available"
+    message: String = "Encryption key for peer $peerId is not yet available",
 ) : CryptoException(message)

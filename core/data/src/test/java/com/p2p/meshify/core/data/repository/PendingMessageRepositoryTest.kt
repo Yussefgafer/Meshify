@@ -68,13 +68,13 @@ class PendingMessageRepositoryTest {
         val sendResult: Result<Unit> = Result.success(Unit),
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
-        private val _online = MutableStateFlow<Set<String>>(emptySet())
-        private val _typing = MutableStateFlow<Set<String>>(emptySet())
-        private val _runtime = MutableStateFlow(false)
+        private val onlineState = MutableStateFlow<Set<String>>(emptySet())
+        private val typingState = MutableStateFlow<Set<String>>(emptySet())
+        private val runtimeState = MutableStateFlow(false)
         override val events = eventsFlow
-        override val onlinePeers = _online
-        override val typingPeers = _typing
-        override val runtimeActive = _runtime
+        override val onlinePeers = onlineState
+        override val typingPeers = typingState
+        override val runtimeActive = runtimeState
         val sentPayloads = mutableListOf<Payload>()
 
         override suspend fun start() {}
@@ -106,7 +106,14 @@ class PendingMessageRepositoryTest {
         transport: FakeTransport?,
         pendingList: List<PendingMessageEntity> = emptyList(),
         messagesById: Map<String, MessageEntity> = emptyMap(),
-        textReencryptor: (suspend (peerId: String, envelope: ByteArray) -> ByteArray?)? = null,
+        textReencryptor: (
+            suspend (
+                senderId: String,
+                recipientId: String,
+                messageId: String,
+                envelope: ByteArray,
+            ) -> ByteArray?
+        )? = null,
     ): TestSetup {
         val pendingDao = mockk<PendingMessageDao>(relaxed = true)
         coEvery { pendingDao.getAll() } returns pendingList
@@ -301,7 +308,12 @@ class PendingMessageRepositoryTest {
                     lan,
                     pendingList = listOf(pm),
                     messagesById = mapOf(msg.id to msg),
-                    textReencryptor = { _, _ -> "FRESH-CIPHERTEXT".toByteArray() },
+                    textReencryptor = { senderId, recipientId, messageId, _ ->
+                        assertEquals("me", senderId)
+                        assertEquals("peerA", recipientId)
+                        assertEquals("msg1", messageId)
+                        "FRESH-CIPHERTEXT".toByteArray()
+                    },
                 )
 
             val result = s.repo.retryPendingMessages("peerA")
@@ -329,7 +341,7 @@ class PendingMessageRepositoryTest {
                     lan,
                     pendingList = listOf(pm),
                     messagesById = mapOf(msg.id to msg),
-                    textReencryptor = { _, _ -> null },
+                    textReencryptor = { _, _, _, _ -> null },
                 )
 
             val result = s.repo.retryPendingMessages("peerA")

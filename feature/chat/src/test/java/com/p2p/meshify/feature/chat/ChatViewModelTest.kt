@@ -1215,6 +1215,79 @@ class ChatViewModelTest {
         }
 
     @Test
+    fun `PEER_KEY_CHANGED event surfaces localized error without a retry target`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.sendError)
+
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_peer_key_changed}",
+                vm.uiState.value.sendError,
+            )
+            assertNull(vm.uiState.value.failedMessageId)
+        }
+
+    @Test
+    fun `SIGNATURE_VERIFICATION_FAILED event uses its own message and no retry target`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent.signatureVerificationFailed("msg-1", "peer-1", "signature verification failed"),
+            )
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_signature_verification_failed}",
+                vm.uiState.value.sendError,
+            )
+            assertNull(vm.uiState.value.failedMessageId)
+        }
+
+    @Test
+    fun `PEER_KEY_CHANGED for another peer does not surface in this chat`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-2", "peer key conflict"))
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `PEER_KEY_CHANGED clears a stale retry target`() =
+        runTest {
+            val failed = messageEntity(id = "msg-failed", isFromMe = true, status = MessageStatus.FAILED)
+            latestMessagesFlow.value = listOf(failed)
+            coEvery {
+                repository.sendMessage(any(), any(), any(), any())
+            } returns Result.failure(RuntimeException("boom"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.onInputChanged("will-fail")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertEquals("msg-failed", vm.uiState.value.failedMessageId)
+
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.failedMessageId)
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_peer_key_changed}",
+                vm.uiState.value.sendError,
+            )
+        }
+
+    @Test
     fun `onlinePeers collector — flips isOnline when peer id is present`() =
         runTest {
             val vm = newVm()

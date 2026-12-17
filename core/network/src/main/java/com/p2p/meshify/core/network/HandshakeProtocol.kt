@@ -1,6 +1,7 @@
 package com.p2p.meshify.core.network
 
 import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.Handshake
@@ -12,7 +13,7 @@ import kotlinx.serialization.json.Json
  * shared by every transport.
  *
  * Why this exists: LAN used to only answer a handshake when the peer was not
- * already in `peerMap` — but the inbound collector registers the sender before
+ * already in `peerMap`, but the inbound collector registers the sender before
  * dispatching, so the reply was never sent and the initiating peer stayed
  * without a public key (messages then failed with PublicKeyUnavailable and were
  * rolled back). BLE had no handshake-with-key path at all and marked every
@@ -20,13 +21,19 @@ import kotlinx.serialization.json.Json
  *
  *  - a fresh handshake is ALWAYS answered exactly once;
  *  - the answer carries our public key and is tagged as a reply via `version`;
- *  - a handshake without a key marks the peer as legacy (no encryption);
- *  - malformed input changes NO key state — it must never wipe a working key.
+ *  - the first key seen for a peer is pinned; a later handshake carrying a
+ *    different key for that peer is rejected and the pinned key is kept;
+ *  - both the encryption key and the ED25519 verification key are pinned on
+ *    first sight, so messages can be authenticated before they are decrypted;
+ *  - a handshake without a key marks the peer as legacy only when no key is
+ *    pinned; a pinned key is never removed by a keyless handshake;
+ *  - malformed input changes NO key state. It must never wipe a working key.
  *
- * The reply marker lives in the existing `version` Int, not in a new JSON field:
- * v1.1.5 peers decode `Handshake` with a strict `Json`, so an extra `isReply`
- * key would throw, be treated as a keyless handshake, and delete the peer's
- * stored key.
+ * The reply marker lives in the existing `version` Int. The `signingPublicKeyBase64`
+ * field is a deliberate wire-format addition for sender authentication: builds
+ * before it decoded `Handshake` with a strict `Json` and would reject an unknown
+ * field. There are no released users, so no compatibility path is kept; both
+ * keys are exchanged only by builds that understand this schema.
  */
 object HandshakeProtocol {
     const val VERSION_FRESH: Int = 4
@@ -78,7 +85,8 @@ object HandshakeProtocol {
     /**
      * Applies an incoming handshake to the shared key store, keyed by the
      * transport peer id (the same id the cipher is later asked to encrypt for).
-     * A failed key decode leaves the previous state intact — no downgrade.
+     * The first key for a peer is pinned. A failed decode or a differing key
+     * leaves the previous state intact, so neither can replace a pinned key.
      */
     fun absorb(
         store: PeerPublicKeyStore?,
@@ -91,9 +99,27 @@ object HandshakeProtocol {
         }
         val key = handshake.publicKeyBase64
         if (key != null) {
-            store.store(senderId, key)
+            val keyResult = store.store(senderId, key)
+            if (keyResult == PeerKeyStoreResult.Conflict) {
+                Logger.e(
+                    "Handshake -> Peer $senderId advertised a differing key; rejected it and kept the pinned key",
+                    tag = "Handshake",
+                )
+            }
             if (!store.hasKnownKey(senderId)) {
                 Logger.w("Handshake -> Peer $senderId advertised an unusable public key; keeping prior state", tag = "Handshake")
+            }
+            val signingKey = handshake.signingPublicKeyBase64
+            if (signingKey != null &&
+                (keyResult == PeerKeyStoreResult.Stored || keyResult == PeerKeyStoreResult.AlreadyPinned)
+            ) {
+                val signingResult = store.storeSigningKey(senderId, signingKey)
+                if (signingResult != PeerKeyStoreResult.Stored && signingResult != PeerKeyStoreResult.AlreadyPinned) {
+                    Logger.e(
+                        "Handshake -> Peer $senderId advertised an unusable or conflicting signing key; left verification state untouched",
+                        tag = "Handshake",
+                    )
+                }
             }
         } else {
             store.markPeerAsUnsupported(senderId)
@@ -119,8 +145,12 @@ object HandshakeProtocol {
     ): Payload? {
         val publicKey = if (cipher == null) null else runCatching { cipher.getPublicKeyBase64() }.getOrNull()
         if (cipher != null && publicKey == null) {
-            Logger.w("Handshake -> Cannot read our public key; skipping handshake", tag = "Handshake")
+            Logger.e("Handshake -> Cannot read our public key; skipping handshake", tag = "Handshake")
             return null
+        }
+        val signingKey = if (cipher == null) null else runCatching { cipher.getSigningPublicKeyBase64() }.getOrNull()
+        if (cipher != null && signingKey == null) {
+            Logger.e("Handshake -> Cannot read our signing key; peers will reject our messages until it is available", tag = "Handshake")
         }
         val handshake =
             Handshake(
@@ -128,6 +158,7 @@ object HandshakeProtocol {
                 name = name,
                 avatarHash = avatarHash,
                 publicKeyBase64 = publicKey,
+                signingPublicKeyBase64 = signingKey,
             )
         return Payload(
             senderId = senderId,

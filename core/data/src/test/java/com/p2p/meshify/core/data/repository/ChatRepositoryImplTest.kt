@@ -1,8 +1,11 @@
 package com.p2p.meshify.core.data.repository
 
 import android.content.Context
+import app.cash.turbine.test
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerKeyEvent
+import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -17,7 +20,7 @@ import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
-import java.nio.ByteBuffer
+import com.p2p.meshify.domain.security.model.SecurityEvent
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -38,6 +41,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.nio.ByteBuffer
 
 /**
  * Tests for [ChatRepositoryImpl.handleIncomingPayload] — the ingestion entry
@@ -72,7 +76,6 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryImplTest {
-
     private lateinit var context: Context
     private lateinit var database: MeshifyDatabase
     private lateinit var chatDao: ChatDao
@@ -145,136 +148,171 @@ class ChatRepositoryImplTest {
         unmockkStatic(android.util.Log::class)
     }
 
-    private fun newRepo(messageCipher: MessageCipher? = null): ChatRepositoryImpl = ChatRepositoryImpl(
-        context = context,
-        database = database,
-        chatDao = chatDao,
-        messageDao = messageDao,
-        pendingMessageDao = pendingMessageDao,
-        transportManager = transportManager,
-        fileManager = fileManager,
-        notificationHelper = notificationHelper,
-        settingsRepository = settingsRepository,
-        messageCipher = messageCipher,
-        transactionRunner = object : TransactionRunner {
-            override suspend fun <T> run(block: suspend () -> T): T = block()
+    private fun newRepo(
+        messageCipher: MessageCipher? = null,
+        peerPublicKeyStore: PeerPublicKeyStore = PeerPublicKeyStore(),
+    ): ChatRepositoryImpl =
+        ChatRepositoryImpl(
+            context = context,
+            database = database,
+            chatDao = chatDao,
+            messageDao = messageDao,
+            pendingMessageDao = pendingMessageDao,
+            transportManager = transportManager,
+            fileManager = fileManager,
+            notificationHelper = notificationHelper,
+            settingsRepository = settingsRepository,
+            messageCipher = messageCipher,
+            peerPublicKeyStore = peerPublicKeyStore,
+            transactionRunner =
+                object : TransactionRunner {
+                    override suspend fun <T> run(block: suspend () -> T): T = block()
+                },
+        )
+
+    @Test
+    fun `peer key conflict is forwarded as a security event`() =
+        runTest {
+            val keyEvents = MutableSharedFlow<PeerKeyEvent>()
+            val keyStore = mockk<PeerPublicKeyStore>(relaxed = true)
+            every { keyStore.keyEvents } returns keyEvents
+            val repo = newRepo(peerPublicKeyStore = keyStore)
+
+            repo.securityEvents.test {
+                keyEvents.emit(PeerKeyEvent.ConflictRejected("peer-x"))
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.PEER_KEY_CHANGED, event.type)
+                assertEquals("peer-x", event.peerId)
+                cancelAndIgnoreRemainingEvents()
+            }
+            repo.close()
         }
-    )
 
     @Test
-    fun `handleIncomingPayload — duplicate payload id is dropped before any DAO call`() = runTest {
-        val repo = newRepo()
-        val ackPayload = Payload(
-            id = "ack-1",
-            senderId = "peer-a",
-            type = Payload.PayloadType.SYSTEM_CONTROL,
-            data = "ACK_msg-1".toByteArray()
-        )
+    fun `handleIncomingPayload — duplicate payload id is dropped before any DAO call`() =
+        runTest {
+            val repo = newRepo()
+            val ackPayload =
+                Payload(
+                    id = "ack-1",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "ACK_msg-1".toByteArray(),
+                )
 
-        // First delivery: ACK path runs updateMessageStatus.
-        repo.handleIncomingPayload("peer-a", ackPayload)
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
+            // First delivery: ACK path runs updateMessageStatus.
+            repo.handleIncomingPayload("peer-a", ackPayload)
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
 
-        // Re-delivery with the same payload id: must NOT touch the DAO again.
-        repo.handleIncomingPayload("peer-a", ackPayload)
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
-    }
+            // Re-delivery with the same payload id: must NOT touch the DAO again.
+            repo.handleIncomingPayload("peer-a", ackPayload)
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
+        }
 
     @Test
-    fun `handleIncomingPayload — different ids both processed`() = runTest {
-        val repo = newRepo()
+    fun `handleIncomingPayload — different ids both processed`() =
+        runTest {
+            val repo = newRepo()
 
-        repo.handleIncomingPayload(
-            "peer-a",
-            Payload(
-                id = "ack-1",
-                senderId = "peer-a",
-                type = Payload.PayloadType.SYSTEM_CONTROL,
-                data = "ACK_msg-1".toByteArray()
+            repo.handleIncomingPayload(
+                "peer-a",
+                Payload(
+                    id = "ack-1",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "ACK_msg-1".toByteArray(),
+                ),
             )
-        )
-        repo.handleIncomingPayload(
-            "peer-a",
-            Payload(
-                id = "ack-2",
-                senderId = "peer-a",
-                type = Payload.PayloadType.SYSTEM_CONTROL,
-                data = "ACK_msg-2".toByteArray()
+            repo.handleIncomingPayload(
+                "peer-a",
+                Payload(
+                    id = "ack-2",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "ACK_msg-2".toByteArray(),
+                ),
             )
-        )
 
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-2", MessageStatus.DELIVERED) }
-    }
-
-    @Test
-    fun `handleIncomingPayload — SYSTEM_CONTROL without ACK prefix does not touch DAO`() = runTest {
-        val repo = newRepo()
-        val nonAck = Payload(
-            id = "ctrl-1",
-            senderId = "peer-a",
-            type = Payload.PayloadType.SYSTEM_CONTROL,
-            data = "PING".toByteArray() // does NOT start with "ACK_"
-        )
-
-        repo.handleIncomingPayload("peer-a", nonAck)
-
-        coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), any()) }
-    }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-1", MessageStatus.DELIVERED) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-2", MessageStatus.DELIVERED) }
+        }
 
     @Test
-    fun `handleIncomingPayload — unknown payload type does not touch DAO`() = runTest {
-        val repo = newRepo()
-        // AVATAR_REQUEST is routed to handleAvatarRequest which only logs.
-        val unknown = Payload(
-            id = "avatar-req-1",
-            senderId = "peer-a",
-            type = Payload.PayloadType.AVATAR_REQUEST,
-            data = byteArrayOf()
-        )
+    fun `handleIncomingPayload — SYSTEM_CONTROL without ACK prefix does not touch DAO`() =
+        runTest {
+            val repo = newRepo()
+            val nonAck =
+                Payload(
+                    id = "ctrl-1",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "PING".toByteArray(), // does NOT start with "ACK_"
+                )
 
-        repo.handleIncomingPayload("peer-a", unknown)
+            repo.handleIncomingPayload("peer-a", nonAck)
 
-        coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), any()) }
-        coVerify(exactly = 0) { messageDao.insertMessage(any()) }
-        coVerify(exactly = 0) { chatDao.insertChat(any<ChatEntity>()) }
-    }
-
-    @Test
-    fun `handleIncomingPayload — SYSTEM_CONTROL ACK triggers transport reply for sender`() = runTest {
-        val repo = newRepo()
-        val ackPayload = Payload(
-            id = "ack-xyz",
-            senderId = "peer-b",
-            type = Payload.PayloadType.SYSTEM_CONTROL,
-            data = "ACK_orig-7".toByteArray()
-        )
-
-        repo.handleIncomingPayload("peer-b", ackPayload)
-
-        // ACK_ path updates local delivery status…
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("orig-7", MessageStatus.DELIVERED) }
-        // …and SYSTEM_CONTROL is the one branch that does NOT auto-send an ACK
-        // back (that would loop). Verify no outbound payload was generated.
-        coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
-    }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), any()) }
+        }
 
     @Test
-    fun `handleIncomingPayload — duplicate ACK does not cascade into multiple updates`() = runTest {
-        val repo = newRepo()
-        val payload = Payload(
-            id = "ack-dup",
-            senderId = "peer-a",
-            type = Payload.PayloadType.SYSTEM_CONTROL,
-            data = "ACK_msg-x".toByteArray()
-        )
+    fun `handleIncomingPayload — unknown payload type does not touch DAO`() =
+        runTest {
+            val repo = newRepo()
+            // AVATAR_REQUEST is routed to handleAvatarRequest which only logs.
+            val unknown =
+                Payload(
+                    id = "avatar-req-1",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.AVATAR_REQUEST,
+                    data = byteArrayOf(),
+                )
 
-        // Hammer 5x with the same id.
-        repeat(5) { repo.handleIncomingPayload("peer-a", payload) }
+            repo.handleIncomingPayload("peer-a", unknown)
 
-        // Still exactly one updateMessageStatus call.
-        coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-x", MessageStatus.DELIVERED) }
-    }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), any()) }
+            coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { chatDao.insertChat(any<ChatEntity>()) }
+        }
+
+    @Test
+    fun `handleIncomingPayload — SYSTEM_CONTROL ACK triggers transport reply for sender`() =
+        runTest {
+            val repo = newRepo()
+            val ackPayload =
+                Payload(
+                    id = "ack-xyz",
+                    senderId = "peer-b",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "ACK_orig-7".toByteArray(),
+                )
+
+            repo.handleIncomingPayload("peer-b", ackPayload)
+
+            // ACK_ path updates local delivery status…
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("orig-7", MessageStatus.DELIVERED) }
+            // …and SYSTEM_CONTROL is the one branch that does NOT auto-send an ACK
+            // back (that would loop). Verify no outbound payload was generated.
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun `handleIncomingPayload — duplicate ACK does not cascade into multiple updates`() =
+        runTest {
+            val repo = newRepo()
+            val payload =
+                Payload(
+                    id = "ack-dup",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.SYSTEM_CONTROL,
+                    data = "ACK_msg-x".toByteArray(),
+                )
+
+            // Hammer 5x with the same id.
+            repeat(5) { repo.handleIncomingPayload("peer-a", payload) }
+
+            // Still exactly one updateMessageStatus call.
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("msg-x", MessageStatus.DELIVERED) }
+        }
 
     @Test
     fun `ChatRepositoryImpl — construction succeeds with mocked dependencies`() {
@@ -291,23 +329,25 @@ class ChatRepositoryImplTest {
      * one message row lands.
      */
     @Test
-    fun `handleIncomingPayload — MULTI_PATH same payload id over two transports stores ONE message`() = runTest {
-        val repo = newRepo()
-        val payload = Payload(
-            id = "multi-path-1",
-            senderId = "peer-a",
-            type = Payload.PayloadType.TEXT,
-            data = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L)
-        )
+    fun `handleIncomingPayload — MULTI_PATH same payload id over two transports stores ONE message`() =
+        runTest {
+            val repo = newRepo()
+            val payload =
+                Payload(
+                    id = "multi-path-1",
+                    senderId = "peer-a",
+                    type = Payload.PayloadType.TEXT,
+                    data = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L),
+                )
 
-        // First delivery (simulated LAN) writes the message.
-        repo.handleIncomingPayload("peer-a", payload)
-        // Second delivery (simulated BLE) carries the same id — must be dropped.
-        repo.handleIncomingPayload("peer-a", payload)
+            // First delivery (simulated LAN) writes the message.
+            repo.handleIncomingPayload("peer-a", payload)
+            // Second delivery (simulated BLE) carries the same id — must be dropped.
+            repo.handleIncomingPayload("peer-a", payload)
 
-        // Exactly one message row was persisted across both transports.
-        coVerify(exactly = 1) { messageDao.insertMessage(any()) }
-    }
+            // Exactly one message row was persisted across both transports.
+            coVerify(exactly = 1) { messageDao.insertMessage(any()) }
+        }
 
     /**
      * Mirror of [com.p2p.meshify.core.data.repository.serializeMessageEnvelope]
@@ -320,20 +360,25 @@ class ChatRepositoryImplTest {
         senderId: String,
         recipientId: String,
         text: String,
-        timestamp: Long
+        timestamp: Long,
     ): ByteArray {
         val s = senderId.toByteArray(Charsets.UTF_8)
         val r = recipientId.toByteArray(Charsets.UTF_8)
         val t = text.toByteArray(Charsets.UTF_8)
         val ty = "text".toByteArray(Charsets.UTF_8)
-        val buf = ByteBuffer.allocate(
-            2 + s.size + 2 + r.size + 4 + t.size + 8 + 2 + ty.size
-        )
-        buf.putShort(s.size.toShort()); buf.put(s)
-        buf.putShort(r.size.toShort()); buf.put(r)
-        buf.putInt(t.size); buf.put(t)
+        val buf =
+            ByteBuffer.allocate(
+                2 + s.size + 2 + r.size + 4 + t.size + 8 + 2 + ty.size,
+            )
+        buf.putShort(s.size.toShort())
+        buf.put(s)
+        buf.putShort(r.size.toShort())
+        buf.put(r)
+        buf.putInt(t.size)
+        buf.put(t)
         buf.putLong(timestamp)
-        buf.putShort(ty.size.toShort()); buf.put(ty)
+        buf.putShort(ty.size.toShort())
+        buf.put(ty)
         return buf.array()
     }
 
@@ -346,29 +391,30 @@ class ChatRepositoryImplTest {
      * message row, then surfaces the typed exception so the UI can prompt.
      */
     @Test
-    fun `sendMessage — unsupported peer throws and drops placeholder row`() = runTest {
-        val cipher = mockk<MessageCipher>(relaxed = true)
-        coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.PeerDoesNotSupportEncryption
+    fun `sendMessage — unsupported peer throws and drops placeholder row`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.PeerDoesNotSupportEncryption
 
-        coEvery { chatDao.getChatById("peer-a") } returns null
-        coEvery { pendingMessageDao.getById(any()) } returns null
+            coEvery { chatDao.getChatById("peer-a") } returns null
+            coEvery { pendingMessageDao.getById(any()) } returns null
 
-        val repo = newRepo(cipher)
-        val result = repo.sendMessage("peer-a", "Alice", "hello", null)
+            val repo = newRepo(cipher)
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
 
-        // Typed exception, NOT a generic failure — the UI keys off this type.
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is PeerUnsupportedEncryptionException)
-        val ex = result.exceptionOrNull() as PeerUnsupportedEncryptionException
-        assertEquals("peer-a", ex.peerId)
+            // Typed exception, NOT a generic failure — the UI keys off this type.
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is PeerUnsupportedEncryptionException)
+            val ex = result.exceptionOrNull() as PeerUnsupportedEncryptionException
+            assertEquals("peer-a", ex.peerId)
 
-        // encryptOrRollback rolls back as a second transaction: the placeholder
-        // message is deleted and — because no prior chat existed — the chat row
-        // is deleted so the conversation list stays clean.
-        coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
-        coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), MessageStatus.FAILED) }
-        coVerify { chatDao.deleteChatById("peer-a") }
-    }
+            // encryptOrRollback rolls back as a second transaction: the placeholder
+            // message is deleted and — because no prior chat existed — the chat row
+            // is deleted so the conversation list stays clean.
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), MessageStatus.FAILED) }
+            coVerify { chatDao.deleteChatById("peer-a") }
+        }
 
     /**
      * When the peer's public key hasn't arrived yet (handshake in flight or
@@ -378,25 +424,26 @@ class ChatRepositoryImplTest {
      * exception so the VM can render a "Encryption key pending — Retry" UI.
      */
     @Test
-    fun `sendMessage — unavailable peer key throws and drops placeholder row`() = runTest {
-        val cipher = mockk<MessageCipher>(relaxed = true)
-        coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.PublicKeyUnavailable
+    fun `sendMessage — unavailable peer key throws and drops placeholder row`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.PublicKeyUnavailable
 
-        coEvery { chatDao.getChatById("peer-a") } returns null
-        coEvery { pendingMessageDao.getById(any()) } returns null
+            coEvery { chatDao.getChatById("peer-a") } returns null
+            coEvery { pendingMessageDao.getById(any()) } returns null
 
-        val repo = newRepo(cipher)
-        val result = repo.sendMessage("peer-a", "Alice", "hello", null)
+            val repo = newRepo(cipher)
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
 
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is PeerPublicKeyUnavailableException)
-        val ex = result.exceptionOrNull() as PeerPublicKeyUnavailableException
-        assertEquals("peer-a", ex.peerId)
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is PeerPublicKeyUnavailableException)
+            val ex = result.exceptionOrNull() as PeerPublicKeyUnavailableException
+            assertEquals("peer-a", ex.peerId)
 
-        coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
-        coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), MessageStatus.FAILED) }
-        coVerify { chatDao.deleteChatById("peer-a") }
-    }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), MessageStatus.FAILED) }
+            coVerify { chatDao.deleteChatById("peer-a") }
+        }
 
     /**
      * When the peer's key is unavailable but a prior chat row already exists
@@ -405,24 +452,25 @@ class ChatRepositoryImplTest {
      * shows the previous last message, not the unsent placeholder.
      */
     @Test
-    fun `sendMessage — unavailable key with existing chat restores prior chat row`() = runTest {
-        val cipher = mockk<MessageCipher>(relaxed = true)
-        coEvery { cipher.encryptFor("peer-b", any()) } returns EncryptResult.PublicKeyUnavailable
+    fun `sendMessage — unavailable key with existing chat restores prior chat row`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-b"), any(), any(), any()) } returns EncryptResult.PublicKeyUnavailable
 
-        val priorChat = ChatEntity(peerId = "peer-b", peerName = "Bob", lastMessage = "prev", lastTimestamp = 100L)
-        coEvery { chatDao.getChatById("peer-b") } returns priorChat
-        coEvery { pendingMessageDao.getById(any()) } returns null
+            val priorChat = ChatEntity(peerId = "peer-b", peerName = "Bob", lastMessage = "prev", lastTimestamp = 100L)
+            coEvery { chatDao.getChatById("peer-b") } returns priorChat
+            coEvery { pendingMessageDao.getById(any()) } returns null
 
-        val repo = newRepo(cipher)
-        val result = repo.sendMessage("peer-b", "Bob", "new msg", null)
+            val repo = newRepo(cipher)
+            val result = repo.sendMessage("peer-b", "Bob", "new msg", null)
 
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is PeerPublicKeyUnavailableException)
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is PeerPublicKeyUnavailableException)
 
-        // The prior chat is restored, not deleted.
-        coVerify(exactly = 0) { chatDao.deleteChatById("peer-b") }
-        coVerify { chatDao.insertChat(priorChat) }
-    }
+            // The prior chat is restored, not deleted.
+            coVerify(exactly = 0) { chatDao.deleteChatById("peer-b") }
+            coVerify { chatDao.insertChat(priorChat) }
+        }
 
     /**
      * The explicit opt-in path bypasses encryption entirely: when the user
@@ -430,23 +478,24 @@ class ChatRepositoryImplTest {
      * a peer marked unsupported (no throw, no dialog re-prompt).
      */
     @Test
-    fun `sendMessageUnencrypted — explicit opt-in sends plaintext for unsupported peer`() = runTest {
-        val cipher = mockk<MessageCipher>(relaxed = true)
-        coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.PeerDoesNotSupportEncryption
-        coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
+    fun `sendMessageUnencrypted — explicit opt-in sends plaintext for unsupported peer`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.PeerDoesNotSupportEncryption
+            coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
 
-        val captured = mutableListOf<Payload>()
-        coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
+            val captured = mutableListOf<Payload>()
+            coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
 
-        val repo = newRepo(cipher)
-        val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
+            val repo = newRepo(cipher)
+            val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
 
-        assertTrue(result.isSuccess)
-        assertTrue("expected exactly one wire payload", captured.size == 1)
-        assertEnvelopeHeader(captured.single().data)
-        // Encryption was never attempted for the unsupported peer.
-        coVerify(exactly = 0) { cipher.encryptFor(any(), any()) }
-    }
+            assertTrue(result.isSuccess)
+            assertTrue("expected exactly one wire payload", captured.size == 1)
+            assertEnvelopeHeader(captured.single().data)
+            // Encryption was never attempted for the unsupported peer.
+            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
+        }
 
     /**
      * sendMessageUnencrypted on an *encryption-capable* peer must still send
@@ -454,23 +503,24 @@ class ChatRepositoryImplTest {
      * chose to bypass after being warned.
      */
     @Test
-    fun `sendMessageUnencrypted — opt-in still bypasses encryption for supported peer`() = runTest {
-        val cipher = mockk<MessageCipher>(relaxed = true)
-        coEvery { cipher.encryptFor("peer-a", any()) } returns EncryptResult.Success(byteArrayOf(1, 2, 3))
-        coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
+    fun `sendMessageUnencrypted — opt-in still bypasses encryption for supported peer`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success(byteArrayOf(1, 2, 3))
+            coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
 
-        val captured = mutableListOf<Payload>()
-        coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
+            val captured = mutableListOf<Payload>()
+            coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
 
-        val repo = newRepo(cipher)
-        val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
+            val repo = newRepo(cipher)
+            val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
 
-        assertTrue(result.isSuccess)
-        assertTrue("expected exactly one wire payload", captured.size == 1)
-        // Plaintext envelope on the wire, never the 3-byte ciphertext stub.
-        assertEnvelopeHeader(captured.single().data)
-        coVerify(exactly = 0) { cipher.encryptFor(any(), any()) }
-    }
+            assertTrue(result.isSuccess)
+            assertTrue("expected exactly one wire payload", captured.size == 1)
+            // Plaintext envelope on the wire, never the 3-byte ciphertext stub.
+            assertEnvelopeHeader(captured.single().data)
+            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
+        }
 
     /**
      * A serialized MessageEnvelope begins [short senderLen][sender bytes]...
@@ -484,10 +534,13 @@ class ChatRepositoryImplTest {
         assertTrue("sender length must be sane (< 2048), was $senderLen", senderLen in 1..2048)
         val recipientIndex = 2 + senderLen
         if (data.size < recipientIndex + 2) {
-            throw AssertionError("Envelope too short for recipient length field at index $recipientIndex; size=${data.size}, senderLen=$senderLen")
+            throw AssertionError(
+                "Envelope too short for recipient length field at index $recipientIndex; size=${data.size}, senderLen=$senderLen",
+            )
         }
-        val recipientLen = ((data[recipientIndex].toInt() and 0xFF) shl 8) or
-            (data[recipientIndex + 1].toInt() and 0xFF)
+        val recipientLen =
+            ((data[recipientIndex].toInt() and 0xFF) shl 8) or
+                (data[recipientIndex + 1].toInt() and 0xFF)
         assertTrue("recipient length must be sane (< 2048), was $recipientLen", recipientLen in 1..2048)
     }
 }

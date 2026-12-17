@@ -6,13 +6,13 @@ import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.local.entity.PendingMessageEntity
+import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.security.model.MessageEnvelope
-import com.p2p.meshify.core.network.TransportManager
-import com.p2p.meshify.core.network.base.IMeshTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,9 +45,15 @@ class PendingMessageRepository(
      * available right now and the retry attempt must fail instead of riding
      * stale bytes.
      */
-    private val textReencryptor: (suspend (peerId: String, envelope: ByteArray) -> ByteArray?)? = null
+    private val textReencryptor: (
+        suspend (
+            senderId: String,
+            recipientId: String,
+            messageId: String,
+            envelope: ByteArray,
+        ) -> ByteArray?
+    )? = null,
 ) {
-
     // Observable pending count — allows UI to show badge/notification
     private val _pendingCount = MutableStateFlow(0)
     val pendingCount: StateFlow<Int> = _pendingCount.asStateFlow()
@@ -71,52 +77,54 @@ class PendingMessageRepository(
     /**
      * Retry all pending messages for a peer with exponential backoff.
      */
-    suspend fun retryPendingMessages(peerId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val pending = pendingMessageDao.getByRecipient(peerId)
+    suspend fun retryPendingMessages(peerId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val pending = pendingMessageDao.getByRecipient(peerId)
 
-        if (pending.isEmpty()) {
-            return@withContext Result.success(Unit)
-        }
+            if (pending.isEmpty()) {
+                return@withContext Result.success(Unit)
+            }
 
-        Logger.i("PendingMessageRepository -> Retrying ${pending.size} pending messages for $peerId")
+            Logger.i("PendingMessageRepository -> Retrying ${pending.size} pending messages for $peerId")
 
-        // Batch fetch with chunking to avoid SQLite 999 parameter limit
-        val messageIds = pending.map { it.id }.distinct()
-        val messages = messageIds
-            .chunked(999)
-            .flatMap { chunk -> messageDao.getMessagesByIds(chunk) }
-            .associateBy { it.id }
+            // Batch fetch with chunking to avoid SQLite 999 parameter limit
+            val messageIds = pending.map { it.id }.distinct()
+            val messages =
+                messageIds
+                    .chunked(999)
+                    .flatMap { chunk -> messageDao.getMessagesByIds(chunk) }
+                    .associateBy { it.id }
 
-        var successCount = 0
-        var failureCount = 0
+            var successCount = 0
+            var failureCount = 0
 
-        pending.forEach { pm ->
-            val msg = messages[pm.id]
-            if (msg != null) {
-                val result = sendMessageWithBackoff(pm, msg)
-                if (result.isSuccess) {
-                    successCount++
+            pending.forEach { pm ->
+                val msg = messages[pm.id]
+                if (msg != null) {
+                    val result = sendMessageWithBackoff(pm, msg)
+                    if (result.isSuccess) {
+                        successCount++
+                    } else {
+                        failureCount++
+                    }
                 } else {
+                    Logger.w("PendingMessageRepository -> Pending message ${pm.id} not found in DB, removing")
+                    pendingMessageDao.deleteById(pm.id)
                     failureCount++
                 }
+            }
+
+            // Refresh pending state after retry batch completes
+            refreshPendingState()
+
+            Logger.i("PendingMessageRepository -> Retry complete for $peerId: $successCount success, $failureCount failed")
+
+            if (failureCount == 0) {
+                Result.success(Unit)
             } else {
-                Logger.w("PendingMessageRepository -> Pending message ${pm.id} not found in DB, removing")
-                pendingMessageDao.deleteById(pm.id)
-                failureCount++
+                Result.failure(Exception("$failureCount messages failed to send"))
             }
         }
-
-        // Refresh pending state after retry batch completes
-        refreshPendingState()
-
-        Logger.i("PendingMessageRepository -> Retry complete for $peerId: $successCount success, $failureCount failed")
-
-        if (failureCount == 0) {
-            Result.success(Unit)
-        } else {
-            Result.failure(Exception("$failureCount messages failed to send"))
-        }
-    }
 
     /**
      * Retries a single message by id with ONE send attempt (no backoff loop,
@@ -124,15 +132,18 @@ class PendingMessageRepository(
      * a failed attempt must keep the FAILED row, the pending queue entry and
      * any staged media intact so the user can tap Retry again later.
      */
-    suspend fun retrySingleMessage(messageId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val pm = pendingMessageDao.getById(messageId)
-            ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
-        val msg = messageDao.getMessageById(messageId)
-            ?: return@withContext Result.failure(Exception("Message $messageId not found"))
-        val result = sendMessageWithBackoff(pm, msg, maxAttempts = 1, cleanupOnGiveUp = false)
-        refreshPendingState()
-        result
-    }
+    suspend fun retrySingleMessage(messageId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val pm =
+                pendingMessageDao.getById(messageId)
+                    ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
+            val msg =
+                messageDao.getMessageById(messageId)
+                    ?: return@withContext Result.failure(Exception("Message $messageId not found"))
+            val result = sendMessageWithBackoff(pm, msg, maxAttempts = 1, cleanupOnGiveUp = false)
+            refreshPendingState()
+            result
+        }
 
     /**
      * Sends a single pending message with exponential backoff retry logic.
@@ -141,81 +152,100 @@ class PendingMessageRepository(
         pm: PendingMessageEntity,
         msg: MessageEntity,
         maxAttempts: Int = AppConfig.PENDING_RETRY_MAX_ATTEMPTS,
-        cleanupOnGiveUp: Boolean = true
+        cleanupOnGiveUp: Boolean = true,
     ): Result<Unit> {
         var lastException: Exception? = null
         val hasEncryptedPayload = pm.encryptedPayload != null
 
         for (attempt in 1..maxAttempts) {
             try {
-                val data: ByteArray = when {
-                    hasEncryptedPayload && msg.type == MessageType.TEXT && textReencryptor != null -> {
-                        // Never replay a stored ciphertext: re-encrypt the
-                        // plaintext envelope with the current peer key so a
-                        // rotated key on the other side still decrypts.
-                        val fresh = textReencryptor.invoke(pm.recipientId, buildTextEnvelope(msg, pm.recipientId))
-                            ?: throw com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException(pm.recipientId)
-                        fresh
-                    }
-                    hasEncryptedPayload -> pm.encryptedPayload
-                    msg.type == MessageType.TEXT -> {
-                        // Must match the live-send wire format: the receiver
-                        // deserializes TEXT payloads as MessageEnvelope.
-                        buildTextEnvelope(msg, pm.recipientId)
-                    }
-                    else -> when (msg.type) {
-                        MessageType.IMAGE, MessageType.VIDEO, MessageType.FILE,
-                        MessageType.AUDIO, MessageType.DOCUMENT, MessageType.ARCHIVE,
-                        MessageType.APK -> {
-                            val path = msg.mediaPath
-                            if (path != null) {
-                                // Check file existence before reading
-                                val file = File(path)
-                                if (!file.exists()) {
-                                    Logger.e("PendingMessageRepository -> Media file not found for retry: $path")
-                                    return Result.failure(Exception("Media file not found: $path"))
-                                }
-                                // Use streaming read with 8KB buffer instead of file.readBytes()
-                                // to avoid loading the entire file into memory at once.
-                                val outputStream = java.io.ByteArrayOutputStream(file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                                java.io.BufferedInputStream(java.io.FileInputStream(file)).use { inputStream ->
-                                    val buffer = ByteArray(8192)
-                                    var bytesRead: Int
-                                    while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                                        outputStream.write(buffer, 0, bytesRead)
+                val data: ByteArray =
+                    when {
+                        hasEncryptedPayload && msg.type == MessageType.TEXT && textReencryptor != null -> {
+                            // Never replay a stored ciphertext: re-encrypt the
+                            // plaintext envelope with the current peer key so a
+                            // rotated key on the other side still decrypts.
+                            val fresh =
+                                textReencryptor.invoke(
+                                    msg.senderId,
+                                    pm.recipientId,
+                                    pm.id,
+                                    buildTextEnvelope(msg, pm.recipientId),
+                                )
+                                    ?: throw com.p2p.meshify.core.crypto
+                                        .PeerPublicKeyUnavailableException(pm.recipientId)
+                            fresh
+                        }
+
+                        hasEncryptedPayload -> {
+                            pm.encryptedPayload
+                        }
+
+                        msg.type == MessageType.TEXT -> {
+                            // Must match the live-send wire format: the receiver
+                            // deserializes TEXT payloads as MessageEnvelope.
+                            buildTextEnvelope(msg, pm.recipientId)
+                        }
+
+                        else -> {
+                            when (msg.type) {
+                                MessageType.IMAGE, MessageType.VIDEO, MessageType.FILE,
+                                MessageType.AUDIO, MessageType.DOCUMENT, MessageType.ARCHIVE,
+                                MessageType.APK,
+                                -> {
+                                    val path = msg.mediaPath
+                                    if (path != null) {
+                                        // Check file existence before reading
+                                        val file = File(path)
+                                        if (!file.exists()) {
+                                            Logger.e("PendingMessageRepository -> Media file not found for retry: $path")
+                                            return Result.failure(Exception("Media file not found: $path"))
+                                        }
+                                        // Use streaming read with 8KB buffer instead of file.readBytes()
+                                        // to avoid loading the entire file into memory at once.
+                                        val outputStream =
+                                            java.io.ByteArrayOutputStream(file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                                        java.io.BufferedInputStream(java.io.FileInputStream(file)).use { inputStream ->
+                                            val buffer = ByteArray(8192)
+                                            var bytesRead: Int
+                                            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                                                outputStream.write(buffer, 0, bytesRead)
+                                            }
+                                        }
+                                        outputStream.toByteArray()
+                                    } else {
+                                        // Without a recoverable file reference we must never
+                                        // send an empty FILE payload (it would be marked SENT).
+                                        Logger.e("PendingMessageRepository -> No media path for queued message ${msg.id}, cannot retry")
+                                        messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
+                                        pendingMessageDao.deleteById(pm.id)
+                                        return Result.failure(Exception("No media path for message ${msg.id}"))
                                     }
                                 }
-                                outputStream.toByteArray()
-                            } else {
-                                // Without a recoverable file reference we must never
-                                // send an empty FILE payload (it would be marked SENT).
-                                Logger.e("PendingMessageRepository -> No media path for queued message ${msg.id}, cannot retry")
-                                messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
-                                pendingMessageDao.deleteById(pm.id)
-                                return Result.failure(Exception("No media path for message ${msg.id}"))
                             }
                         }
                     }
-                }
 
-                val payloadType = when (msg.type) {
-                    MessageType.TEXT -> Payload.PayloadType.TEXT
-                    MessageType.VIDEO -> Payload.PayloadType.VIDEO
-                    else -> Payload.PayloadType.FILE
-                }
+                val payloadType =
+                    when (msg.type) {
+                        MessageType.TEXT -> Payload.PayloadType.TEXT
+                        MessageType.VIDEO -> Payload.PayloadType.VIDEO
+                        else -> Payload.PayloadType.FILE
+                    }
 
-                val payload = Payload(
-                    id = msg.id,
-                    senderId = msg.senderId,
-                    timestamp = msg.timestamp,
-                    type = payloadType,
-                    data = data,
-                    isEncrypted = hasEncryptedPayload,
-                    // Keep the real media type on the wire for retries too, so a queued image
-                    // is restored as IMAGE instead of a generic FILE.
-                    mediaType = if (payloadType == Payload.PayloadType.TEXT) null else msg.type.name,
-                    fileName = null
-                )
+                val payload =
+                    Payload(
+                        id = msg.id,
+                        senderId = msg.senderId,
+                        timestamp = msg.timestamp,
+                        type = payloadType,
+                        data = data,
+                        isEncrypted = hasEncryptedPayload,
+                        // Keep the real media type on the wire for retries too, so a queued image
+                        // is restored as IMAGE instead of a generic FILE.
+                        mediaType = if (payloadType == Payload.PayloadType.TEXT) null else msg.type.name,
+                        fileName = null,
+                    )
 
                 // Never mark SENT with an empty payload — an empty byte array
                 // means the content was lost and the send would be a silent no-op
@@ -237,7 +267,6 @@ class PendingMessageRepository(
                 } else {
                     lastException = result.exceptionOrNull() as? Exception ?: Exception("Send failed")
                 }
-
             } catch (e: Exception) {
                 Logger.e("PendingMessageRepository -> Send attempt $attempt failed for message ${msg.id}", e)
                 lastException = e
@@ -267,7 +296,10 @@ class PendingMessageRepository(
      * at a staging copy, promote it to permanent local media (so the sender
      * keeps a viewable file) and delete the temporary staged file.
      */
-    private suspend fun finalizeSent(msg: MessageEntity, data: ByteArray) {
+    private suspend fun finalizeSent(
+        msg: MessageEntity,
+        data: ByteArray,
+    ) {
         val path = msg.mediaPath
         if (path != null && isStagedFile(path)) {
             val extension = path.substringAfterLast('.', "bin")
@@ -286,8 +318,7 @@ class PendingMessageRepository(
         pendingMessageDao.deleteById(msg.id)
     }
 
-    private fun isStagedFile(path: String): Boolean =
-        File(path).parentFile?.name == IFileManager.STAGING_DIR_NAME
+    private fun isStagedFile(path: String): Boolean = File(path).parentFile?.name == IFileManager.STAGING_DIR_NAME
 
     private fun deleteStagedFile(path: String?) {
         if (path == null || !isStagedFile(path)) return
@@ -299,26 +330,29 @@ class PendingMessageRepository(
     /**
      * Select best transport for sending.
      */
-    private fun selectBestTransport(peerId: String): IMeshTransport {
-        return transportManager.selectBestTransport(peerId).firstOrNull()
+    private fun selectBestTransport(peerId: String): IMeshTransport =
+        transportManager.selectBestTransport(peerId).firstOrNull()
             ?: throw IllegalStateException("No available transport for peer: $peerId")
-    }
 
     /**
      * Calculates exponential backoff delay with jitter.
      * Formula: min(baseDelay * 2^attempt, maxDelay) + random jitter
      */
-    private fun buildTextEnvelope(msg: MessageEntity, recipientId: String): ByteArray {
-        val text = msg.text
-            ?: throw Exception("Null text for queued message ${msg.id}")
+    private fun buildTextEnvelope(
+        msg: MessageEntity,
+        recipientId: String,
+    ): ByteArray {
+        val text =
+            msg.text
+                ?: throw Exception("Null text for queued message ${msg.id}")
         return serializeMessageEnvelope(
             MessageEnvelope(
                 senderId = msg.senderId,
                 recipientId = recipientId,
                 text = text,
                 timestamp = msg.timestamp,
-                messageType = "text"
-            )
+                messageType = "text",
+            ),
         )
     }
 
@@ -331,5 +365,4 @@ class PendingMessageRepository(
 
         return (cappedDelay + jitter).coerceAtLeast(AppConfig.PENDING_RETRY_BASE_DELAY_MS)
     }
-
 }

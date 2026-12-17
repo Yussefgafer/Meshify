@@ -1,40 +1,72 @@
 package com.p2p.meshify.core.network
 
 import android.content.Context
+import com.google.crypto.tink.CleartextKeysetHandle
+import com.google.crypto.tink.JsonKeysetWriter
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.hybrid.HybridConfig
+import com.google.crypto.tink.hybrid.HybridKeyTemplates
+import com.google.crypto.tink.signature.SignatureConfig
+import com.google.crypto.tink.signature.SignatureKeyTemplates
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerKeyEvent
+import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.domain.model.Handshake
 import com.p2p.meshify.domain.model.Payload
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 
 /**
  * Contract tests for the shared handshake protocol. These pin the rules the
  * LAN and BLE transports rely on:
  *  - a fresh handshake must be answered, a reply must not be answered again;
- *  - the reply marker stays inside the old `version` field so v1.1.5 can parse;
- *  - a key-bearing handshake makes the peer encryptable, a keyless one marks
- *    the peer legacy, and malformed input changes NO key state.
+ *  - the reply marker stays inside the `version` field;
+ *  - a key-bearing handshake pins the peer's encryption key and verification
+ *    key on first sight, a keyless one marks an unpinned peer legacy but never
+ *    deletes a pinned key, and malformed input changes NO key state.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class HandshakeProtocolTest {
-    /** Exact v1.1.5 `Handshake` shape — note: no `isReply` field. */
+    /** The current `Handshake` shape, decoded with strict unknown-key handling. */
     @Serializable
-    private data class LegacyHandshake(
+    private data class CurrentHandshake(
+        val version: Int = 4,
+        val name: String,
+        val avatarHash: String? = null,
+        val timestamp: Long = System.currentTimeMillis(),
+        val publicKeyBase64: String? = null,
+        val signingPublicKeyBase64: String? = null,
+    )
+
+    /** The previous schema, kept to pin the deliberate wire-format break. */
+    @Serializable
+    private data class PreviousHandshake(
         val version: Int = 4,
         val name: String,
         val avatarHash: String? = null,
@@ -45,6 +77,33 @@ class HandshakeProtocolTest {
     private fun realPublicKey(): String {
         val context = RuntimeEnvironment.getApplication() as Context
         return DeviceKeysetManager(context).getPublicKeyBase64()
+    }
+
+    private fun realSigningPublicKey(): String {
+        val context = RuntimeEnvironment.getApplication() as Context
+        return DeviceKeysetManager(context).getSigningPublicKeyBase64()
+    }
+
+    /** A second, independent public key without depending on Keystore failure. */
+    private fun otherDevicePublicKey(): String {
+        HybridConfig.register()
+        val output = ByteArrayOutputStream()
+        CleartextKeysetHandle.write(
+            KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM).publicKeysetHandle,
+            JsonKeysetWriter.withOutputStream(output),
+        )
+        return Base64.getEncoder().encodeToString(output.toByteArray())
+    }
+
+    /** A distinct verification key for conflict tests. */
+    private fun otherDeviceSigningPublicKey(): String {
+        SignatureConfig.register()
+        val output = ByteArrayOutputStream()
+        CleartextKeysetHandle.write(
+            KeysetHandle.generateNew(SignatureKeyTemplates.ED25519).publicKeysetHandle,
+            JsonKeysetWriter.withOutputStream(output),
+        )
+        return Base64.getEncoder().encodeToString(output.toByteArray())
     }
 
     private fun valid(raw: String): Handshake {
@@ -106,19 +165,33 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun outgoingHandshake_isStrictlyDecodableByV15() {
+    fun outgoingHandshake_isStrictlyDecodableByCurrentSchema() {
         val cipher = mockk<MessageCipher>()
         every { cipher.getPublicKeyBase64() } returns "our-public-key"
+        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
 
         val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, cipher, isReply = true))
         val strictJson = Json { ignoreUnknownKeys = false }
 
-        // Would throw SerializationException if a new JSON field were added to
-        // Handshake — v1.1.5's strict decoder then wipes the peer's stored key.
-        val legacy = strictJson.decodeFromString<LegacyHandshake>(String(payload.data))
-        assertEquals("Alice", legacy.name)
-        assertEquals(HandshakeProtocol.VERSION_REPLY, legacy.version)
-        assertEquals("our-public-key", legacy.publicKeyBase64)
+        val decoded = strictJson.decodeFromString<CurrentHandshake>(String(payload.data))
+        assertEquals("Alice", decoded.name)
+        assertEquals(HandshakeProtocol.VERSION_REPLY, decoded.version)
+        assertEquals("our-public-key", decoded.publicKeyBase64)
+        assertEquals("our-signing-key", decoded.signingPublicKeyBase64)
+    }
+
+    @Test
+    fun outgoingHandshake_isIntentionallyNotDecodableByPreviousSchema() {
+        val cipher = mockk<MessageCipher>()
+        every { cipher.getPublicKeyBase64() } returns "our-public-key"
+        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
+
+        val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, cipher, isReply = false))
+        val strictPreviousJson = Json { ignoreUnknownKeys = false }
+
+        assertThrows(SerializationException::class.java) {
+            strictPreviousJson.decodeFromString<PreviousHandshake>(String(payload.data))
+        }
     }
 
     @Test
@@ -131,6 +204,79 @@ class HandshakeProtocolTest {
         assertTrue(store.hasKnownKey("peerBob"))
         assertFalse(store.isKnownUnsupported("peerBob"))
     }
+
+    @Test
+    fun absorb_keyBearingHandshake_pinsSigningKeyAlongsideEncryptionKey() {
+        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+        val handshake =
+            Handshake(
+                name = "Bob",
+                publicKeyBase64 = realPublicKey(),
+                signingPublicKeyBase64 = realSigningPublicKey(),
+            )
+
+        HandshakeProtocol.absorb(store, "peerBob", handshake)
+
+        assertTrue(store.hasKnownKey("peerBob"))
+        assertNotNull(store.getSigningKeyIfKnown("peerBob"))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun absorb_differingSigningKeyForKnownPeer_keepsPinnedKeyAndReportsRejection() =
+        runTest {
+            val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+            val encryptionKey = realPublicKey()
+            val pinnedSigningKey = realSigningPublicKey()
+            val differingSigningKey = otherDeviceSigningPublicKey()
+            assertEquals(PeerKeyStoreResult.Stored, store.store("peerBob", encryptionKey))
+            assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("peerBob", pinnedSigningKey))
+            val pinned = store.getSigningKeyIfKnown("peerBob")
+            assertNotNull(pinned)
+
+            val events = mutableListOf<PeerKeyEvent>()
+            val collector = launch { store.keyEvents.collect { events += it } }
+            runCurrent()
+
+            HandshakeProtocol.absorb(
+                store,
+                "peerBob",
+                Handshake(
+                    name = "Bob",
+                    publicKeyBase64 = encryptionKey,
+                    signingPublicKeyBase64 = differingSigningKey,
+                ),
+            )
+
+            advanceUntilIdle()
+            collector.cancel()
+            assertSame(pinned, store.getSigningKeyIfKnown("peerBob"))
+            assertEquals(listOf(PeerKeyEvent.ConflictRejected("peerBob")), events)
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun absorb_differentKeyForKnownPeer_keepsPinnedKeyAndReportsRejection() =
+        runTest {
+            val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+            val pinnedKey = realPublicKey()
+            val differingKey = otherDevicePublicKey()
+            assertNotEquals("Two device instances must advertise different keys", pinnedKey, differingKey)
+            assertEquals(PeerKeyStoreResult.Stored, store.store("peerBob", pinnedKey))
+
+            val events = mutableListOf<PeerKeyEvent>()
+            val collector = launch { store.keyEvents.collect { events += it } }
+            runCurrent() // subscribe before the emit; replay is zero
+
+            HandshakeProtocol.absorb(store, "peerBob", Handshake(name = "Bob", publicKeyBase64 = differingKey))
+
+            advanceUntilIdle()
+            collector.cancel()
+            assertTrue(store.hasKnownKey("peerBob"))
+            // The pinned key is still on file: offering it again is idempotent.
+            assertEquals(PeerKeyStoreResult.AlreadyPinned, store.store("peerBob", pinnedKey))
+            assertEquals(listOf(PeerKeyEvent.ConflictRejected("peerBob")), events)
+        }
 
     @Test
     fun absorb_keylessHandshake_marksPeerAsLegacy() {
@@ -158,6 +304,7 @@ class HandshakeProtocolTest {
     fun buildPayload_roundTripsThroughParse() {
         val cipher = mockk<MessageCipher>()
         every { cipher.getPublicKeyBase64() } returns "our-public-key"
+        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
 
         val payload =
             checkNotNull(
@@ -176,6 +323,7 @@ class HandshakeProtocolTest {
         assertEquals("Alice", parsed.name)
         assertEquals("avatar-hash", parsed.avatarHash)
         assertEquals("our-public-key", parsed.publicKeyBase64)
+        assertEquals("our-signing-key", parsed.signingPublicKeyBase64)
         assertEquals(HandshakeProtocol.VERSION_REPLY, parsed.version)
     }
 

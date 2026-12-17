@@ -6,8 +6,11 @@ import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.common.util.PeerNameParser
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
+import com.p2p.meshify.core.crypto.CryptoVerificationException
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerKeyEvent
+import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -38,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -62,11 +66,17 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/** Stable, non-user-facing reason attached to a rejected-key security event. */
+private const val PEER_KEY_CONFLICT_REASON = "peer key conflict"
+
+/** Reason attached when an incoming message fails sender authentication. */
+private const val SIGNATURE_VERIFICATION_FAILED_REASON = "signature verification failed"
+
 /**
  * ChatRepositoryImpl - Facade pattern for chat operations.
  *
- * After Phase 3 security simplification, all messages are sent as plaintext.
- * This facade delegates to specialized repositories for different operations.
+ * This facade delegates to specialized repositories for different operations,
+ * and forwards rejected peer keys as security events.
  */
 class ChatRepositoryImpl(
     private val context: android.content.Context,
@@ -85,6 +95,7 @@ class ChatRepositoryImpl(
         },
     private val deleteUndoWindowMs: Long = AppConfig.ChatUi.DELETE_UNDO_WINDOW_MS,
     private val typingExpiryMs: Long = AppConfig.ChatUi.TYPING_EXPIRY_MS,
+    private val peerPublicKeyStore: PeerPublicKeyStore = PeerPublicKeyStore(),
 ) : IChatRepository,
     Closeable {
     private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
@@ -124,8 +135,17 @@ class ChatRepositoryImpl(
             // changed since the message was queued. Re-encrypt the plaintext
             // envelope with the current key; null means the key is unavailable and
             // the retry must fail (never silently downgrade to plaintext).
-            textReencryptor = { peerId, envelope ->
-                when (val result = messageCipher?.encryptFor(peerId, envelope)) {
+            textReencryptor = { senderId, recipientId, messageId, envelope ->
+                when (
+                    val result =
+                        messageCipher
+                            ?.encryptFor(
+                                recipientId = recipientId,
+                                senderId = senderId,
+                                messageId = messageId,
+                                plaintext = envelope,
+                            )
+                ) {
                     is com.p2p.meshify.core.crypto.EncryptResult.Success -> result.ciphertext
                     else -> null
                 }
@@ -147,6 +167,16 @@ class ChatRepositoryImpl(
 
     private val repositoryJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + repositoryJob)
+
+    // Replay one event so a conflict detected while no chat screen is open is
+    // still delivered when a screen subscribes. Consumers scope by peer id.
+    private val _securityEvents =
+        MutableSharedFlow<SecurityEvent>(
+            replay = 1,
+            extraBufferCapacity = 16,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val securityEvents: SharedFlow<SecurityEvent> = _securityEvents.asSharedFlow()
 
     /**
      * Media files whose owning message is soft-deleted but still undoable. The
@@ -194,6 +224,18 @@ class ChatRepositoryImpl(
                     }
                 }
             }.launchIn(scope)
+
+        peerPublicKeyStore.keyEvents
+            .onEach { event ->
+                if (event is PeerKeyEvent.ConflictRejected) {
+                    _securityEvents.emit(
+                        SecurityEvent.peerKeyChanged(
+                            peerId = event.peerId,
+                            reason = PEER_KEY_CONFLICT_REASON,
+                        ),
+                    )
+                }
+            }.launchIn(scope)
     }
 
     /**
@@ -221,8 +263,9 @@ class ChatRepositoryImpl(
     // side-effects don't fire twice (the DB insert is already idempotent via REPLACE).
     private val processedPayloadIds = ConcurrentHashMap.newKeySet<String>()
 
-    private val _securityEvents = MutableSharedFlow<SecurityEvent>(replay = 0)
-    override val securityEvents: SharedFlow<SecurityEvent> = _securityEvents.asSharedFlow()
+    // A rejected frame is not ACKed, so the sender may redeliver it. Report the
+    // security event once per payload instead of repeating the same alert.
+    private val rejectedSignaturePayloadIds = ConcurrentHashMap.newKeySet<String>()
 
     fun getAllChats(): Flow<List<ChatEntity>> = chatManagementRepository.getAllChats()
 
@@ -686,11 +729,34 @@ class ChatRepositoryImpl(
             val envelopeData: ByteArray =
                 if (payload.isEncrypted && messageCipher != null) {
                     try {
-                        messageCipher.decrypt(payload.data)
+                        val recipientId = settingsRepository.getDeviceId()
+                        messageCipher.decrypt(
+                            ciphertext = payload.data,
+                            senderId = payload.senderId,
+                            recipientId = recipientId,
+                            messageId = payload.id,
+                        )
+                    } catch (e: CryptoVerificationException) {
+                        Logger.e(
+                            "Signature verification failed for incoming payload ${payload.id} from ${payload.senderId}; dropping message without ACK",
+                            e,
+                            tag = "ChatRepository",
+                        )
+                        if (rejectedSignaturePayloadIds.add(payload.id)) {
+                            _securityEvents.emit(
+                                SecurityEvent.signatureVerificationFailed(
+                                    messageId = payload.id,
+                                    peerId = payload.senderId,
+                                    reason = SIGNATURE_VERIFICATION_FAILED_REASON,
+                                ),
+                            )
+                        }
+                        return false
                     } catch (e: CryptoDecryptionException) {
                         Logger.e(
-                            "Decryption failed for incoming payload ${payload.id} from $peerId; storing visible placeholder instead of silently re-parsing ciphertext as envelope. " +
-                                "This usually means the sender's keyset is out of sync with ours (e.g. cold-restart keyset regen).",
+                            "Decryption failed for incoming payload ${payload.id} from $peerId; " +
+                                "storing a visible placeholder instead of re-parsing ciphertext as an envelope. " +
+                                "This usually means the sender's keyset is out of sync with ours.",
                             e,
                             tag = "ChatRepository",
                         )
@@ -1085,6 +1151,7 @@ class ChatRepositoryImpl(
         val txResult =
             encryptOrRollback(
                 peerId = peerId,
+                senderId = myId,
                 cleanName = cleanName,
                 message = message,
                 envelopeData = envelopeData,
@@ -1191,6 +1258,7 @@ class ChatRepositoryImpl(
      */
     private suspend fun encryptOrRollback(
         peerId: String,
+        senderId: String,
         cleanName: String,
         message: MessageEntity,
         envelopeData: ByteArray,
@@ -1212,7 +1280,15 @@ class ChatRepositoryImpl(
             val payloadBytes =
                 when {
                     messageCipher != null && !forceUnencrypted -> {
-                        when (val encryptResult = messageCipher.encryptFor(peerId, envelopeData)) {
+                        when (
+                            val encryptResult =
+                                messageCipher.encryptFor(
+                                    recipientId = peerId,
+                                    senderId = senderId,
+                                    messageId = message.id,
+                                    plaintext = envelopeData,
+                                )
+                        ) {
                             is EncryptResult.Success -> encryptResult.ciphertext
                             EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(peerId)
                             EncryptResult.PublicKeyUnavailable -> throw PeerPublicKeyUnavailableException(peerId)

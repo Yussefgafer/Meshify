@@ -47,7 +47,10 @@ class TinkMessageCipherFailureTest {
             every { store.isKnownUnsupported(peerId) } returns false
             coEvery { store.awaitKey(peerId) } returns badHandle
 
-            val result = runCatching { TinkMessageCipher(deviceManager, store).encryptFor(peerId, "secret".toByteArray()) }
+            val result =
+                runCatching {
+                    TinkMessageCipher(deviceManager, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                }
 
             assertTrue("encryptFor must throw when the primitive fails", result.isFailure)
             val ex = result.exceptionOrNull()
@@ -71,7 +74,10 @@ class TinkMessageCipherFailureTest {
             val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
             store.store(peerId, encoded)
 
-            val result = runCatching { TinkMessageCipher(deviceManager, store).encryptFor(peerId, "secret".toByteArray()) }
+            val result =
+                runCatching {
+                    TinkMessageCipher(deviceManager, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                }
 
             assertTrue("encryptFor must throw for a non-hybrid key", result.isFailure)
             val ex = result.exceptionOrNull()

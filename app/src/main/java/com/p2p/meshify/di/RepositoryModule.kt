@@ -2,6 +2,7 @@ package com.p2p.meshify.di
 
 import android.content.Context
 import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
@@ -22,7 +23,6 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 object RepositoryModule {
-
     @Provides
     @Singleton
     fun provideChatDao(database: MeshifyDatabase): ChatDao = database.chatDao()
@@ -47,9 +47,10 @@ object RepositoryModule {
         fileManager: IFileManager,
         notificationHelper: NotificationHelper,
         settingsRepository: ISettingsRepository,
-        messageCipher: MessageCipher?
-    ): ChatRepositoryImpl {
-        return ChatRepositoryImpl(
+        messageCipher: MessageCipher?,
+        peerPublicKeyStore: PeerPublicKeyStore,
+    ): ChatRepositoryImpl =
+        ChatRepositoryImpl(
             context = context,
             database = database,
             chatDao = chatDao,
@@ -59,9 +60,9 @@ object RepositoryModule {
             fileManager = fileManager,
             notificationHelper = notificationHelper,
             settingsRepository = settingsRepository,
-            messageCipher = messageCipher
+            messageCipher = messageCipher,
+            peerPublicKeyStore = peerPublicKeyStore,
         )
-    }
 
     @Provides
     @Singleton

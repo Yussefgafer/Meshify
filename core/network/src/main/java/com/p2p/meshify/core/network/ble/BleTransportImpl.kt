@@ -18,11 +18,33 @@ import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.Handshake
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.ISettingsRepository
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -44,8 +66,7 @@ class BleTransportImpl(
     private val settingsRepository: ISettingsRepository,
     private val peerId: String,
     // Injected from Hilt; the same singleton the cipher reads. Used to absorb
-    // public keys from inbound handshakes and to fall back to the explicit
-    // "Send Unencrypted" consent path for peers that predate encryption.
+    // public keys from inbound handshakes.
     private val peerPublicKeyStore: PeerPublicKeyStore? = null,
     // Injected from Hilt. Supplies our public key for outbound handshakes.
     private val messageCipher: MessageCipher? = null,
@@ -78,8 +99,8 @@ class BleTransportImpl(
     // Real BLE runtime state — true only after the GATT server came up and advertising
     // started. Distinct from the bleEnabled user preference, which can be true while BLE
     // actually failed to start (permissions, adapter off, service-add failure).
-    private val _bleRuntimeActive = MutableStateFlow(false)
-    override val runtimeActive: StateFlow<Boolean> = _bleRuntimeActive.asStateFlow()
+    private val bleRuntimeState = MutableStateFlow(false)
+    override val runtimeActive: StateFlow<Boolean> = bleRuntimeState.asStateFlow()
 
     // BLE components
     private var bleAdvertiser: BleAdvertiser? = null
@@ -263,7 +284,7 @@ class BleTransportImpl(
             bleAdvertiser?.startAdvertising()
 
             isStarted = true
-            _bleRuntimeActive.value = true
+            bleRuntimeState.value = true
             bleWantedOn = true
             registerBluetoothStateReceiver()
             Logger.d("BLE Transport started successfully", tag = TAG)
@@ -341,7 +362,7 @@ class BleTransportImpl(
 
         isStarted = false
         isDiscovering = false
-        _bleRuntimeActive.value = false
+        bleRuntimeState.value = false
         _onlinePeers.value = emptySet()
         _typingPeers.value = emptySet()
         macByMeshId.clear()
@@ -674,24 +695,20 @@ class BleTransportImpl(
         // so one increment here counts every live GATT link regardless of its side
         incLink(address)
 
-        // Unknown alias means no mesh UUID to key the event with yet —
+        // Unknown alias means no mesh UUID to key the event with yet -
         // ConnectionEstablished is deferred to the first inbound payload.
-        // The legacy-encryption fallback still starts: if no payload ever
-        // resolves the alias there is nothing to encrypt for anyway.
+        // The peer stays keyless until a handshake resolves the alias.
         val meshId = meshIdForMac(address)
         if (meshId == null) {
             pendingLinkMacs.add(address)
-            scheduleEncryptionFallback(address)
             return
         }
         pendingLinkMacs.remove(address)
         _onlinePeers.update { it + meshId }
 
-        // Exchange public keys while the link is hot. BLE used to mark every
-        // connected peer as encryption-unsupported here, which forced all BLE
-        // traffic onto the plaintext consent path.
+        // Exchange public keys while the link is hot. A peer that has not
+        // handshaked stays keyless; sending to it fails with a key error.
         scope?.launch { sendHandshakeOnce(meshId, address, isReply = false) }
-        scheduleEncryptionFallback(address)
 
         establishedMacs.add(address)
         _events.emit(TransportEvent.ConnectionEstablished(meshId))
@@ -744,29 +761,6 @@ class BleTransportImpl(
                 "BLE handshake (reply=$isReply) to $meshId ($mac) failed: ${result.exceptionOrNull()?.message}",
                 tag = TAG,
             )
-        }
-    }
-
-    /**
-     * Legacy fallback: a peer that never completes a handshake within the grace
-     * window cannot decrypt our messages, so record it as unsupported and let
-     * the cipher route the user through the explicit plaintext consent dialog
-     * instead of failing forever with a key that never arrives.
-     * A handshake arriving later overwrites this (PeerPublicKeyStore.store
-     * clears the unsupported flag).
-     */
-    private fun scheduleEncryptionFallback(mac: String) {
-        val store = peerPublicKeyStore ?: return
-        scope?.launch {
-            delay(AppConfig.PEER_UNSUPPORTED_GRACE_MS)
-            if (!activeLinkCounts.containsKey(mac)) return@launch
-            val currentMeshId = meshIdForMac(mac) ?: return@launch
-            // Atomic check-and-mark: a handshake landing between a plain
-            // hasKnownKey() and markPeerAsUnsupported() would otherwise have
-            // its freshly stored key wiped, permanently downgrading the peer.
-            if (store.markUnsupportedIfNoKey(currentMeshId)) {
-                Logger.d("BLE peer $currentMeshId never handshaked; treating as legacy (no encryption)", tag = TAG)
-            }
         }
     }
 

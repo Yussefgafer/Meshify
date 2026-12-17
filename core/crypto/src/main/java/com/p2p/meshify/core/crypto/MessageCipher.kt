@@ -1,7 +1,9 @@
 package com.p2p.meshify.core.crypto
 
 sealed class EncryptResult {
-    data class Success(val ciphertext: ByteArray) : EncryptResult() {
+    data class Success(
+        val ciphertext: ByteArray,
+    ) : EncryptResult() {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Success) return false
@@ -25,12 +27,34 @@ sealed class EncryptResult {
 }
 
 interface MessageCipher {
-    /** Encrypts plaintext intended for a specific peer using their public key */
-    suspend fun encryptFor(peerId: String, plaintext: ByteArray): EncryptResult
+    /**
+     * Encrypts plaintext for [recipientId] and binds the ciphertext to
+     * [senderId], [recipientId], [messageId] and the protocol version. The
+     * receiving side must supply the same ids or verification and decryption
+     * both fail.
+     */
+    suspend fun encryptFor(
+        recipientId: String,
+        senderId: String,
+        messageId: String,
+        plaintext: ByteArray,
+    ): EncryptResult
 
-    /** Decrypts incoming ciphertext intended for this device using our private key */
-    fun decrypt(ciphertext: ByteArray): ByteArray
+    /**
+     * Verifies the sender's signature before decrypting with our private key.
+     * [senderId] selects the verification key pinned for that peer and, together
+     * with [recipientId] and [messageId], must match the context used to encrypt.
+     */
+    fun decrypt(
+        ciphertext: ByteArray,
+        senderId: String,
+        recipientId: String,
+        messageId: String,
+    ): ByteArray
 
     /** Returns this device's public key as a Base64-encoded JSON string, for sharing in Handshake */
     fun getPublicKeyBase64(): String
+
+    /** Returns this device's verification key as a Base64-encoded JSON string, for sharing in Handshake */
+    fun getSigningPublicKeyBase64(): String?
 }

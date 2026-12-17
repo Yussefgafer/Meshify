@@ -30,7 +30,28 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -145,10 +166,10 @@ class ChatViewModel
         private val initialDraft: String? = savedStateHandle.get<String>("draftText")
 
         // Resolves current transport type from app-level state for outgoing messages
-        private var _transportTypeProvider: (() -> TransportType)? = null
+        private var transportTypeProvider: (() -> TransportType)? = null
 
         fun setTransportTypeProvider(provider: () -> TransportType) {
-            _transportTypeProvider = provider
+            transportTypeProvider = provider
         }
 
         // Helper to access repository methods that are only available on ChatRepositoryImpl
@@ -298,18 +319,44 @@ class ChatViewModel
                     }
                 }
 
-                // Collect security events from repository
-                // SharedFlow is hot and never terminates — errors are handled in repository before emit
+                // Collect security events from repository.
+                // SharedFlow is hot and never terminates; errors are handled in repository before emit.
                 viewModelScope.launch {
                     repository.securityEvents.collect { event ->
-                        if (event.type == SecurityEvent.EventType.MESSAGE_SEND_FAILED) {
-                            _uiState.update {
-                                it.copy(
-                                    sendError = context.getString(R.string.error_message_send_failed, event.reason),
-                                    failedMessageId = event.messageId.ifBlank { null },
-                                )
+                        // Key conflicts arrive from every transport, not just this chat.
+                        if (event.peerId.isNotBlank() && event.peerId != peerId) return@collect
+                        when (event.type) {
+                            SecurityEvent.EventType.MESSAGE_SEND_FAILED -> {
+                                _uiState.update {
+                                    it.copy(
+                                        sendError = context.getString(R.string.error_message_send_failed, event.reason),
+                                        failedMessageId = event.messageId.ifBlank { null },
+                                    )
+                                }
+                                Logger.e("ChatViewModel -> Message send failed: ${event.messageId}")
                             }
-                            Logger.e("ChatViewModel -> Message send failed: ${event.messageId}")
+
+                            SecurityEvent.EventType.PEER_KEY_CHANGED -> {
+                                _uiState.update {
+                                    it.copy(
+                                        sendError = context.getString(R.string.error_peer_key_changed),
+                                        failedMessageId = null,
+                                        pendingKeyRetry = null,
+                                    )
+                                }
+                                Logger.w("ChatViewModel -> Rejected a differing peer key; the pinned key was kept")
+                            }
+
+                            SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED -> {
+                                _uiState.update {
+                                    it.copy(
+                                        sendError = context.getString(R.string.error_signature_verification_failed),
+                                        failedMessageId = null,
+                                        pendingKeyRetry = null,
+                                    )
+                                }
+                                Logger.e("ChatViewModel -> Rejected an unverified message: ${event.messageId}")
+                            }
                         }
                     }
                 }
@@ -453,8 +500,10 @@ class ChatViewModel
             val hasAttachments = state.stagedAttachments.isNotEmpty()
 
             if (!hasText && !hasAttachments) return
-            if (state.isSending) return // Concurrent-send guard only — no wall-clock debounce so a deliberate Retry tap is never swallowed
-            if (state.pendingUnencryptedSend != null) return // Consent dialog up: the user must confirm/dismiss before another send can fire
+            // Concurrent-send guard only. No wall-clock debounce: a deliberate Retry tap is never swallowed.
+            if (state.isSending) return
+            // Consent dialog up: the user must confirm or dismiss before another send can fire.
+            if (state.pendingUnencryptedSend != null) return
             typingIdleJob?.cancel()
             notifyTyping(false)
             _uiState.update {
@@ -468,7 +517,7 @@ class ChatViewModel
             viewModelScope.launch {
                 try {
                     // Capture transport type before sending — race-free, no delay needed
-                    val transportType = _transportTypeProvider?.invoke() ?: TransportType.LAN
+                    val transportType = transportTypeProvider?.invoke() ?: TransportType.LAN
 
                     if (hasAttachments) {
                         // Send grouped message with attachments
@@ -564,7 +613,7 @@ class ChatViewModel
                     }
                 } catch (e: Exception) {
                     Logger.e("ChatViewModel -> Failed to send message", e)
-                    // P0-02: Show error message and restore text on failure
+                    // Surface the send error and restore the draft text on failure
                     val errorMessage =
                         when {
                             e.message?.contains("offline", ignoreCase = true) == true -> {
@@ -1146,7 +1195,7 @@ class ChatViewModel
         }
 
         /**
-         * P0-02: Clear the send error message.
+         * Clears the send error message.
          */
         fun clearError() {
             _uiState.update { it.copy(sendError = null, pendingKeyRetry = null) }

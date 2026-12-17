@@ -8,32 +8,56 @@ import org.junit.Test
 /**
  * Unit tests for [SecurityEvent].
  *
- * After Phase 4 simplification only `MESSAGE_SEND_FAILED` remains in
- * [SecurityEvent.EventType]; the encryption-related event types were removed.
- * This suite pins the state set, the default field values, the factory, and
- * equality semantics.
+ * The event set contains send failures, rejected peer-key changes, and failed
+ * sender-signature checks. This suite pins the event types, the default field
+ * values, the factories, and equality semantics.
  */
 class SecurityEventTest {
-
     @Test
-    fun `event type set contains only message-send-failed`() {
-        val types = SecurityEvent.EventType.values()
-        assertEquals(1, types.size)
-        assertEquals(SecurityEvent.EventType.MESSAGE_SEND_FAILED, types[0])
-        assertEquals("MESSAGE_SEND_FAILED", types[0].name)
+    fun `event type set contains send failures, key changes and verification failures`() {
+        val types = SecurityEvent.EventType.values().toSet()
+        assertTrue(SecurityEvent.EventType.MESSAGE_SEND_FAILED in types)
+        assertTrue(SecurityEvent.EventType.PEER_KEY_CHANGED in types)
+        assertTrue(SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED in types)
     }
 
     @Test
     fun `factory messageSendFailed populates all fields`() {
-        val event = SecurityEvent.messageSendFailed(
-            messageId = "msg-1",
-            peerId = "peer-9",
-            reason = "socket closed"
-        )
+        val event =
+            SecurityEvent.messageSendFailed(
+                messageId = "msg-1",
+                peerId = "peer-9",
+                reason = "socket closed",
+            )
         assertEquals(SecurityEvent.EventType.MESSAGE_SEND_FAILED, event.type)
         assertEquals("msg-1", event.messageId)
         assertEquals("peer-9", event.peerId)
         assertEquals("socket closed", event.reason)
+    }
+
+    @Test
+    fun `factory peerKeyChanged populates peerId and reason`() {
+        val event = SecurityEvent.peerKeyChanged(peerId = "peer-9", reason = "peer key conflict")
+
+        assertEquals(SecurityEvent.EventType.PEER_KEY_CHANGED, event.type)
+        assertEquals("peer-9", event.peerId)
+        assertEquals("peer key conflict", event.reason)
+        assertEquals("", event.messageId)
+    }
+
+    @Test
+    fun `factory signatureVerificationFailed populates messageId peerId and reason`() {
+        val event =
+            SecurityEvent.signatureVerificationFailed(
+                messageId = "msg-1",
+                peerId = "peer-9",
+                reason = "signature verification failed",
+            )
+
+        assertEquals(SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED, event.type)
+        assertEquals("msg-1", event.messageId)
+        assertEquals("peer-9", event.peerId)
+        assertEquals("signature verification failed", event.reason)
     }
 
     @Test
@@ -80,12 +104,13 @@ class SecurityEventTest {
 
     @Test
     fun `empty strings are valid field values`() {
-        val event = SecurityEvent(
-            type = SecurityEvent.EventType.MESSAGE_SEND_FAILED,
-            messageId = "",
-            peerId = "",
-            reason = ""
-        )
+        val event =
+            SecurityEvent(
+                type = SecurityEvent.EventType.MESSAGE_SEND_FAILED,
+                messageId = "",
+                peerId = "",
+                reason = "",
+            )
         assertTrue(event.messageId.isEmpty())
         assertTrue(event.peerId.isEmpty())
         assertTrue(event.reason.isEmpty())

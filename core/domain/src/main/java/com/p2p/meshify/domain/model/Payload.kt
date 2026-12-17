@@ -1,7 +1,7 @@
 package com.p2p.meshify.domain.model
 
-import java.util.UUID
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 /**
  * Data disk sent across the mesh network.
@@ -21,7 +21,7 @@ data class Payload(
      */
     val mediaType: String? = null,
     /** Original file name on the sender. Null on peers predating this field. */
-    val fileName: String? = null
+    val fileName: String? = null,
 ) {
     // ByteArray forces manual equals/hashCode — data class would use reference equality
     override fun equals(other: Any?): Boolean {
@@ -41,7 +41,7 @@ data class Payload(
         REACTION,
         AVATAR_REQUEST,
         AVATAR_RESPONSE,
-        VIDEO
+        VIDEO,
     }
 }
 
@@ -57,13 +57,15 @@ data class Handshake(
     val name: String,
     val avatarHash: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
-    val publicKeyBase64: String? = null
+    val publicKeyBase64: String? = null,
+    /** ED25519 verification key, pinned with [publicKeyBase64] on first sight. */
+    val signingPublicKeyBase64: String? = null,
 )
 
 @Serializable
 enum class DeleteType {
     DELETE_FOR_ME,
-    DELETE_FOR_EVERYONE
+    DELETE_FOR_EVERYONE,
 }
 
 @Serializable
@@ -71,13 +73,12 @@ data class DeleteRequest(
     val messageId: String,
     val deleteType: DeleteType,
     val deletedBy: String,
-    val deletedAt: Long = System.currentTimeMillis()
+    val deletedAt: Long = System.currentTimeMillis(),
 )
 
 @Serializable
 data class ReactionUpdate(
     val messageId: String,
     val reaction: String?,
-    val senderId: String
+    val senderId: String,
 )
-

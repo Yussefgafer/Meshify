@@ -1,8 +1,10 @@
 package com.p2p.meshify.core.data.repository
 
 import android.content.Context
+import app.cash.turbine.test
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
+import com.p2p.meshify.core.crypto.CryptoVerificationException
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
@@ -16,6 +18,7 @@ import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.security.model.MessageEnvelope
+import com.p2p.meshify.domain.security.model.SecurityEvent
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -145,7 +148,7 @@ class ChatRepositoryEncryptedIngestionTest {
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
             val ciphertext = "cipher-bytes".toByteArray()
-            every { cipher.decrypt(ciphertext) } returns envelopeBytes("decrypted hello")
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-ok") } returns envelopeBytes("decrypted hello")
             val repo = newRepo(cipher)
             val payload =
                 Payload(
@@ -158,7 +161,7 @@ class ChatRepositoryEncryptedIngestionTest {
 
             repo.handleIncomingPayload("peer-a", payload)
 
-            verify(exactly = 1) { cipher.decrypt(ciphertext) }
+            verify(exactly = 1) { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-ok") }
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
             assertEquals("decrypted hello", saved.captured.text)
@@ -178,7 +181,7 @@ class ChatRepositoryEncryptedIngestionTest {
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
             val ciphertext = "bad-cipher".toByteArray()
-            every { cipher.decrypt(ciphertext) } throws CryptoDecryptionException("bad key")
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-fail") } throws CryptoDecryptionException("bad key")
             val repo = newRepo(cipher)
             val payload =
                 Payload(
@@ -198,6 +201,62 @@ class ChatRepositoryEncryptedIngestionTest {
         }
 
     @Test
+    fun encryptedPayload_failsSignatureVerification_emitsSecurityEventAndStoresNothing() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "forged-cipher".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-forged") } throws CryptoVerificationException("bad signature")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-forged",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                    isEncrypted = true,
+                )
+
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED, event.type)
+                assertEquals("wire-sender", event.peerId)
+                assertEquals("enc-forged", event.messageId)
+                assertEquals("signature verification failed", event.reason)
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun encryptedPayload_redeliveredForgedFrame_emitsVerificationEventOnce() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "forged-cipher".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-forged-repeat") } throws
+                CryptoVerificationException("bad signature")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-forged-repeat",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                    isEncrypted = true,
+                )
+
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                assertEquals(SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED, awaitItem().type)
+                repo.handleIncomingPayload("peer-a", payload)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
     fun plaintextPayload_withCipherWired_skipsDecryptAndSavesDirectly() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
@@ -213,7 +272,7 @@ class ChatRepositoryEncryptedIngestionTest {
 
             repo.handleIncomingPayload("peer-a", payload)
 
-            verify(exactly = 0) { cipher.decrypt(any()) }
+            verify(exactly = 0) { cipher.decrypt(any(), any(), any(), any()) }
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
             assertEquals("plaintext hello", saved.captured.text)
