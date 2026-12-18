@@ -3,7 +3,6 @@ package com.p2p.meshify.core.crypto
 import com.google.crypto.tink.HybridEncrypt
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadKeyTemplates
-import com.google.crypto.tink.hybrid.HybridConfig
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -26,7 +25,7 @@ class TinkMessageCipherFailureTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         deviceManager = mockk(relaxed = true)
     }
 

@@ -4,9 +4,7 @@ import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
-import com.google.crypto.tink.signature.SignatureConfig
 import com.google.crypto.tink.signature.SignatureKeyTemplates
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.KeysetSource
@@ -14,6 +12,7 @@ import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerKeyEvent
 import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.domain.model.Handshake
 import com.p2p.meshify.domain.model.Payload
 import io.mockk.every
@@ -76,18 +75,20 @@ class HandshakeProtocolTest {
     )
 
     private fun realPublicKey(): String {
+        TinkRegistration.register()
         val context = RuntimeEnvironment.getApplication() as Context
         return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getPublicKeyBase64()
     }
 
     private fun realSigningPublicKey(): String {
+        TinkRegistration.register()
         val context = RuntimeEnvironment.getApplication() as Context
         return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getSigningPublicKeyBase64()
     }
 
     /** A second, independent public key without depending on Keystore failure. */
     private fun otherDevicePublicKey(): String {
-        HybridConfig.register()
+        TinkRegistration.register()
         val output = ByteArrayOutputStream()
         CleartextKeysetHandle.write(
             KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM).publicKeysetHandle,
@@ -98,7 +99,7 @@ class HandshakeProtocolTest {
 
     /** A distinct verification key for conflict tests. */
     private fun otherDeviceSigningPublicKey(): String {
-        SignatureConfig.register()
+        TinkRegistration.register()
         val output = ByteArrayOutputStream()
         CleartextKeysetHandle.write(
             KeysetHandle.generateNew(SignatureKeyTemplates.ED25519).publicKeysetHandle,

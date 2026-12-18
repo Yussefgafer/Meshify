@@ -5,7 +5,6 @@ import app.cash.turbine.test
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
@@ -14,6 +13,7 @@ import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
@@ -197,7 +197,7 @@ class ChatRepositoryImplTest {
         }
 
     private fun exportPublicKeyBase64(): String {
-        HybridConfig.register()
+        TinkRegistration.register()
         val handle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
         val output = ByteArrayOutputStream()
         CleartextKeysetHandle.write(handle.publicKeysetHandle, JsonKeysetWriter.withOutputStream(output))

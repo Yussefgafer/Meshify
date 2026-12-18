@@ -3,7 +3,6 @@ package com.p2p.meshify.core.crypto
 import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetReader
-import com.google.crypto.tink.hybrid.HybridConfig
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
@@ -23,7 +22,7 @@ class DeviceKeysetManagerAdditionalTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         testDir =
             File.createTempFile("meshify_crypto_add_", "_${UUID.randomUUID()}").apply {
                 deleteOnExit()
@@ -136,11 +135,11 @@ class DeviceKeysetManagerAdditionalTest {
     }
 
     @Test
-    fun hybridConfigRegister_repeatedCallDoesNotBreakInMemoryKeyGeneration() {
-        // The in-memory source generates its keys with Tink directly, so repeated
-        // HybridConfig.register() calls must still leave both keys usable.
-        HybridConfig.register()
-        HybridConfig.register()
+    fun tinkRegistration_repeatedCallDoesNotBreakInMemoryKeyGeneration() {
+        // Registration is idempotent: repeated calls must still leave both
+        // keys usable when the in-memory source generates them with Tink.
+        TinkRegistration.register()
+        TinkRegistration.register()
         val manager = createManager()
         assertTrue(manager.getPublicKeyBase64().isNotEmpty())
         val manager2 = createManager()

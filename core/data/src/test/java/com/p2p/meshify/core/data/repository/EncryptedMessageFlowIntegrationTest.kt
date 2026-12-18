@@ -6,6 +6,7 @@ import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.TinkMessageCipher
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
@@ -177,6 +178,7 @@ class EncryptedMessageFlowIntegrationTest {
 
     @Before
     fun setUp() {
+        TinkRegistration.register()
         Dispatchers.setMain(UnconfinedTestDispatcher())
         mockkStatic(android.util.Log::class)
         every { android.util.Log.e(any<String>(), any<String>()) } returns 0

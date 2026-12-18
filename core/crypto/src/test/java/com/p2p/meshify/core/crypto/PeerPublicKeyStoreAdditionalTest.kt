@@ -4,7 +4,6 @@ import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadKeyTemplates
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -36,7 +35,7 @@ class PeerPublicKeyStoreAdditionalTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
     }
 

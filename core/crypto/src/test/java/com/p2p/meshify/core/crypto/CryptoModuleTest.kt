@@ -3,7 +3,6 @@ package com.p2p.meshify.core.crypto
 import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import io.mockk.every
@@ -33,7 +32,7 @@ class DeviceKeysetManagerTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         testDir =
             File.createTempFile("meshify_crypto_", "_${UUID.randomUUID()}").apply {
                 deleteOnExit()
@@ -88,7 +87,7 @@ class PeerPublicKeyStoreTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
     }
 
@@ -254,7 +253,7 @@ class TinkMessageCipherTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         testDir =
             File.createTempFile("meshify_crypto_", "_${UUID.randomUUID()}").apply {
                 deleteOnExit()
@@ -395,7 +394,7 @@ class TwoDeviceCryptoHandshakeTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
     }
 
     @Test

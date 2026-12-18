@@ -13,6 +13,7 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
@@ -133,6 +134,9 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
     }
 
     override fun onCreate() {
+        // Tink primitives must be registered before any keyset operation; keeping
+        // the call here keeps class loading side-effect free.
+        TinkRegistration.register()
         instance = this
         super.onCreate()
         Logger.init(this)

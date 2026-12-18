@@ -6,6 +6,7 @@ import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.TinkMessageCipher
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.domain.model.Payload
 import io.mockk.every
 import io.mockk.mockk
@@ -14,6 +15,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +49,11 @@ class HandshakeCryptoFlowTest {
             keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
             cipher = TinkMessageCipher(keysetManager, store)
         }
+    }
+
+    @Before
+    fun setUp() {
+        TinkRegistration.register()
     }
 
     private fun absorb(

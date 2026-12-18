@@ -4,8 +4,6 @@ import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridConfig
-import com.google.crypto.tink.signature.SignatureConfig
 import com.google.crypto.tink.signature.SignatureKeyTemplates
 import io.mockk.every
 import io.mockk.mockk
@@ -84,8 +82,7 @@ class SenderAuthenticationTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
-        SignatureConfig.register()
+        TinkRegistration.register()
     }
 
     @Test

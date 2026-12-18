@@ -3,7 +3,6 @@ package com.p2p.meshify.core.crypto
 import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
-import com.google.crypto.tink.hybrid.HybridConfig
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -22,7 +21,7 @@ class CryptoModuleProvideTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         testDir =
             File.createTempFile("meshify_crypto_module_", "_${UUID.randomUUID()}").apply {
                 deleteOnExit()

@@ -4,6 +4,7 @@ import android.content.Context
 import com.p2p.meshify.core.crypto.DeviceKeysetManager
 import com.p2p.meshify.core.crypto.KeysetSource
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
+import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.domain.model.Handshake
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,6 +23,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class HandshakeProtocolEdgeTest {
     private fun validPublicKey(): String {
+        TinkRegistration.register()
         val context = RuntimeEnvironment.getApplication() as Context
         return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getPublicKeyBase64()
     }

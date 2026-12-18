@@ -4,11 +4,9 @@ import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import com.google.crypto.tink.proto.KeyTemplate
-import com.google.crypto.tink.signature.SignatureConfig
 import com.google.crypto.tink.signature.SignatureKeyTemplates
 import com.p2p.meshify.core.util.Logger
 import java.io.ByteArrayOutputStream
@@ -35,11 +33,6 @@ class DeviceKeysetManager(
         private const val SIGNING_KEYSET_PREF_NAME = "meshify_device_signing_keyset"
         private const val SIGNING_KEYSET_PREF_KEY = "device_signing_keyset"
         private const val SIGNING_MASTER_KEY_URI = "android-keystore://meshify_signing_keyset_master_key"
-
-        init {
-            HybridConfig.register()
-            SignatureConfig.register()
-        }
     }
 
     private val encryptionKeysetHandle: KeysetHandle by lazy {

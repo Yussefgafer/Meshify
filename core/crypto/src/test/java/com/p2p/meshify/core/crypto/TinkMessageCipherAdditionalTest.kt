@@ -7,7 +7,6 @@ import com.google.crypto.tink.JsonKeysetReader
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.PublicKeySign
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import io.mockk.every
 import io.mockk.mockk
@@ -42,7 +41,7 @@ class TinkMessageCipherAdditionalTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
+        TinkRegistration.register()
         testDir =
             File.createTempFile("meshify_tink_add_", "_${UUID.randomUUID()}").apply {
                 deleteOnExit()

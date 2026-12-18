@@ -3,9 +3,7 @@ package com.p2p.meshify.core.crypto
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
-import com.google.crypto.tink.signature.SignatureConfig
 import com.google.crypto.tink.signature.SignatureKeyTemplates
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -35,8 +33,7 @@ class PeerKeyChangeAcceptTest {
 
     @Before
     fun setUp() {
-        HybridConfig.register()
-        SignatureConfig.register()
+        TinkRegistration.register()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
     }
 
