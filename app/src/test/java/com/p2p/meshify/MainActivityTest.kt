@@ -210,7 +210,6 @@ class MainActivityTest {
             Screen.Discovery,
             Screen.Settings,
             Screen.Developer,
-            Screen.RealDeviceTesting,
             Screen.Chat("p1")
         )
         assertEquals(all.size, all.toSet().size)

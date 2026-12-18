@@ -23,7 +23,6 @@ import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 fun DeveloperScreen(
     viewModel: DeveloperViewModel,
     onBackClick: () -> Unit,
-    onRealDeviceTestingClick: () -> Unit = {},
     onResetOnboardingClick: () -> Unit = {}
 ) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -112,18 +111,6 @@ fun DeveloperScreen(
                     onClick = {
                         viewModel.insertMockLongConversation { statusMessage = it }
                     },
-                )
-            }
-
-            Spacer(Modifier.height(DxSpacing.Lg))
-
-            // Testing Section
-            DxSettingsSection(title = stringResource(R.string.developer_testing_section)) {
-                DxSettingsItem(
-                    icon = Icons.Default.Build,
-                    title = stringResource(R.string.developer_real_device_testing_title),
-                    subtitle = stringResource(R.string.developer_real_device_testing_subtitle),
-                    onClick = onRealDeviceTestingClick,
                 )
             }
 

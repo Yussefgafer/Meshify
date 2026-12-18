@@ -28,7 +28,6 @@ class ScreenTest {
             Screen.Discovery,
             Screen.Settings,
             Screen.Developer,
-            Screen.RealDeviceTesting,
             Screen.Chat("p1")
         )
         val distinct = all.toSet()

@@ -102,22 +102,6 @@ class MeshifyNavHostTest {
         rule.onNodeWithText("DeveloperScreen").assertIsDisplayed()
     }
 
-    @Test fun `startDestination RealDeviceTesting renders route`() {
-        rule.setContent {
-            DxTestTheme(dynamicColor = false) {
-                val navController = TestNavHostController(androidx.compose.ui.platform.LocalContext.current).apply {
-                    navigatorProvider.addNavigator(ComposeNavigator())
-                }
-                MeshifyNavHost(
-                    navController = navController,
-                    startDestination = Screen.RealDeviceTesting,
-                    onRealDeviceTestingRoute = { Text("RealDeviceTestingScreen") }
-                )
-            }
-        }
-        rule.onNodeWithText("RealDeviceTestingScreen").assertIsDisplayed()
-    }
-
     @Test fun `Chat route extracts peerId and peerName`() {
         rule.setContent {
             DxTestTheme(dynamicColor = false) {

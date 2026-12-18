@@ -50,8 +50,7 @@ import org.junit.Test
  * run the caller's suspend block inline, so the real online/offline branching
  * and DAO side effects execute on the test dispatcher without a live SQLite
  * database. Limitations: there is no real transactional atomicity, and large
- * file streaming / MTU negotiation / BLE reassembly is covered by
- * feature:real-device-testing on real hardware.
+ * file streaming / MTU negotiation / BLE reassembly require real hardware.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageRepositoryTest {

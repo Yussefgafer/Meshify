@@ -350,9 +350,6 @@ class MainActivity : ComponentActivity() {
                                             DeveloperScreen(
                                                 viewModel = developerViewModel,
                                                 onBackClick = { navController.popBackStack() },
-                                                onRealDeviceTestingClick = {
-                                                    if (BuildConfig.DEBUG) navController.navigate(Screen.RealDeviceTesting)
-                                                },
                                                 onResetOnboardingClick = {
                                                     lifecycleScope.launch {
                                                         app.settingsRepository.resetOnboardingCompleted()
@@ -361,22 +358,6 @@ class MainActivity : ComponentActivity() {
                                                         popUpTo(Screen.Home) { inclusive = true }
                                                     }
                                                 }
-                                            )
-                                        }
-                                    },
-                                    onRealDeviceTestingRoute = {
-                                        if (BuildConfig.DEBUG) {
-                                            val vm: com.p2p.meshify.feature.realdevicetesting.ui.RealDeviceTestingViewModel =
-                                                androidx.lifecycle.viewmodel.compose.viewModel(
-                                                    factory = com.p2p.meshify.feature.realdevicetesting.ui.RealDeviceTestingViewModel.factory(
-                                                        context = context,
-                                                        chatRepository = app.chatRepository,
-                                                        database = database
-                                                    )
-                                                )
-                                            com.p2p.meshify.feature.realdevicetesting.ui.RealDeviceTestScreen(
-                                                viewModel = vm,
-                                                onNavigateBack = { navController.popBackStack() }
                                             )
                                         }
                                     },

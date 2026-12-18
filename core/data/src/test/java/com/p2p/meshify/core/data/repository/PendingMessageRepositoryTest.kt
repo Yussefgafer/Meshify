@@ -39,8 +39,7 @@ import org.junit.Test
  * PendingMessageRepositoryTest — Mocks PendingMessageDao, MessageDao,
  * TransportManager, and IFileManager. Limitations: this verifies the
  * repository's own queue/refresh/cleanup logic. Actual transport-level
- * retry/backoff behavior under partial failure is exercised end-to-end on
- * real hardware via feature:real-device-testing.
+ * retry/backoff behavior under partial failure requires real hardware.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PendingMessageRepositoryTest {

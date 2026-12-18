@@ -31,8 +31,8 @@ import org.junit.Test
  * ReactionRepositoryTest — Mocks the MessageDao, ISettingsRepository, and
  * TransportManager. Limitations: this verifies ReactionRepository's own wiring
  * (payload construction, transport selection, DB update), not the transport's
- * actual wire-format or peer reachability — on-device behavior is verified
- * via feature:real-device-testing on real hardware.
+ * actual wire-format or peer reachability — on-device behavior requires real
+ * hardware.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReactionRepositoryTest {

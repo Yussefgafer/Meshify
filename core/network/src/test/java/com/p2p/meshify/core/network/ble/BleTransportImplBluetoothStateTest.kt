@@ -40,8 +40,8 @@ import org.junit.Test
  *
  * What's deliberately NOT tested here:
  * - The full GATT up path (server service-add, advertising, scan filter
- *   registration). That requires a real Bluetooth adapter and is covered by
- *   `feature:real-device-testing`.
+ *   registration). That requires a real Bluetooth adapter and is not covered
+ *   by this test.
  * - The system-shade STATE_ON restart path when `bleWantedOn == true`. We
  *   can't flip that flag from outside the class without invoking start()
  *   first, and start() fails fast without a real BluetoothAdapter — so

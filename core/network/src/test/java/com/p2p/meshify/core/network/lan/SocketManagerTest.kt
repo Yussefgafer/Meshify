@@ -14,8 +14,7 @@ import org.junit.Test
  * (which blocks on ServerSocket.accept and cannot be unit-tested without
  * refactoring the accept loop into a coroutine-friendly design).
  *
- * Integration testing of the full listen→receive path is covered by
- * feature:real-device-testing on real hardware.
+ * Integration testing of the full listen→receive path requires real hardware.
  */
 class SocketManagerTest {
 

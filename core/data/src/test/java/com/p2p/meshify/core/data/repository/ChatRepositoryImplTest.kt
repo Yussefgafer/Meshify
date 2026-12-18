@@ -80,8 +80,7 @@ import java.util.Base64
  *
  * Limit of the test: this is a JVM unit test driven by mockk. It cannot
  * reproduce real LAN/BLE multi-transport races, MTU fragmentation, GATT
- * teardown timing, or transport-level reconnects. Those need two real devices
- * via `feature:real-device-testing`.
+ * teardown timing, or transport-level reconnects. Those need two real devices.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryImplTest {

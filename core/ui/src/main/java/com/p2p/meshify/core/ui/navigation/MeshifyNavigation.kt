@@ -33,8 +33,7 @@ fun MeshifyNavHost(
     onDiscoveryRoute: @Composable () -> Unit = { MissingComposable() },
     onChatRoute: @Composable (peerId: String, peerName: String?) -> Unit = { _, _ -> MissingComposable() },
     onSettingsRoute: @Composable () -> Unit = { MissingComposable() },
-    onDeveloperRoute: @Composable () -> Unit = { MissingComposable() },
-    onRealDeviceTestingRoute: @Composable () -> Unit = { MissingComposable() }
+    onDeveloperRoute: @Composable () -> Unit = { MissingComposable() }
 ) {
     // Predictive-back recipe: a plain slide with no animationSpec. Fading two
     // heavy screens at once (chat + previous list) kept both compositions alive
@@ -78,10 +77,6 @@ fun MeshifyNavHost(
 
         composable<Screen.Developer> {
             onDeveloperRoute()
-        }
-
-        composable<Screen.RealDeviceTesting> {
-            onRealDeviceTestingRoute()
         }
     }
 }

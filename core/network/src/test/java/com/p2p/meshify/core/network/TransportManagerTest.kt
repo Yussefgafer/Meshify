@@ -37,7 +37,7 @@ import org.junit.Test
  * Mocks IMeshTransport to simulate LAN/BLE peer discovery. Limitations:
  * this test verifies the TransportManager's own merging/fan-in logic, not the
  * real LAN or BLE transports — on-device transport behavior must still be
- * validated via feature:real-device-testing on real hardware.
+ * validated on real hardware.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransportManagerTest {
