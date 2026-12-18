@@ -34,7 +34,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -43,14 +42,13 @@ import java.nio.ByteBuffer
 /**
  * Focused send-path tests for [ChatRepositoryImpl].
  *
- * Mirrors the production flow `encryptOrRollback` → `sendPlaintextPayload`:
+ * Mirrors the production flow `encryptOrRollback` → `sendTextPayload`:
  * - `sendMessage` happy path: encrypted payload rides the wire, message marked SENT.
  * - first send failure: message marked FAILED and a pending-queue entry is written.
  * - `retryFailedMessage` (via `PendingMessageRepository.retrySingleMessage`):
  *   delivers the queued payload and clears the pending entry + SENT status.
- * - `sendMessageUnencrypted`: explicit user opt-in sends the plaintext envelope
- *   (no encryption attempted, even when a cipher is available).
- * - MULTI_PATH dedup: the same `payload.id` delivered twice inserts exactly one row.
+ * - MULTI_PATH dedup: the same `payload.id` delivered twice inserts exactly one row,
+ *   with a cipher wired so the TEXT frame is decrypted on ingestion.
  *
  * Wire-valid TEXT envelopes are built with [serializeEnvelope] (same layout as
  * `ChatRepositoryImplTest`), so the TEXT save path runs its real decode code.
@@ -96,7 +94,7 @@ class ChatRepositorySendPathTest {
         transport = mockk(relaxed = true)
 
         every { transportManager.getAllTransports() } returns listOf(transport)
-        // Both sendPlaintextPayload (ChatRepositoryImpl) and the pending-retry
+        // Both sendTextPayload (ChatRepositoryImpl) and the pending-retry
         // path (PendingMessageRepository) resolve the wire transport here.
         every { transportManager.selectBestTransport(any()) } returns listOf(transport)
         every { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
@@ -164,8 +162,7 @@ class ChatRepositorySendPathTest {
 
             assertTrue(result.isSuccess)
             assertTrue("expected exactly one wire payload", captured.size == 1)
-            assertTrue(captured.single().isEncrypted)
-            assertTrue(captured.single().data.contentEquals("cipher".toByteArray()))
+            assertTrue("ciphertext, not the envelope, must ride the wire", captured.single().data.contentEquals("cipher".toByteArray()))
             assertEquals("self-id", senderSlot.captured)
             assertEquals("peer-a", recipientSlot.captured)
             assertEquals(captured.single().id, messageSlot.captured)
@@ -260,33 +257,6 @@ class ChatRepositorySendPathTest {
         }
 
     /**
-     * Explicit user opt-in sends the plaintext envelope — never ciphertext,
-     * even when a cipher instance is available. (The security-event stream is
-     * intentionally NOT asserted here: `securityEvents` is currently never
-     * emitted in ChatRepositoryImpl — it is declared but unpopulated.)
-     */
-    @Test
-    fun `sendMessageUnencrypted — explicit opt-in sends plaintext envelope`() =
-        runTest {
-            val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success("cipher".toByteArray())
-
-            val captured = mutableListOf<Payload>()
-            coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
-
-            val repo = newRepo(cipher)
-            val result = repo.sendMessageUnencrypted("peer-a", "Alice", "plaintext-msg", null)
-
-            assertTrue(result.isSuccess)
-            assertTrue("expected exactly one wire payload", captured.size == 1)
-            assertFalse(captured.single().isEncrypted)
-            // The plaintext MessageEnvelope (not the 6-byte cipher stub) is on the wire.
-            assertEnvelopeHeader(captured.single().data)
-            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
-            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
-        }
-
-    /**
      * retryFailedMessage → retrySingleMessage delivers the queued encrypted
      * payload, marks the row SENT, and clears the pending entry.
      */
@@ -347,13 +317,16 @@ class ChatRepositorySendPathTest {
     @Test
     fun `handleIncomingPayload — MULTI_PATH duplicate payload id inserts only once`() =
         runTest {
-            val repo = newRepo()
+            val envelope = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L)
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            every { cipher.decrypt(envelope, "peer-a", "self-id", "multi-path-1") } returns envelope
+            val repo = newRepo(cipher)
             val payload =
                 Payload(
                     id = "multi-path-1",
                     senderId = "peer-a",
                     type = Payload.PayloadType.TEXT,
-                    data = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L),
+                    data = envelope,
                 )
 
             repo.handleIncomingPayload("peer-a", payload)
@@ -400,20 +373,13 @@ class ChatRepositorySendPathTest {
         runTest {
             every { transportManager.selectBestTransport(any()) } returns emptyList()
 
-            val repo = newRepo()
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success("cipher".toByteArray())
+            val repo = newRepo(cipher)
             val result = repo.sendMessage("peer-a", "Alice", "hi", null)
 
             assertTrue("send must report failure", result.isFailure)
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
             coVerify(exactly = 1) { pendingMessageDao.insert(any()) }
         }
-
-    /** A serialized MessageEnvelope starts [short senderLen][sender bytes]… ciphertext would not match. */
-    private fun assertEnvelopeHeader(data: ByteArray) {
-        if (data.size < 4) {
-            throw AssertionError("Expected a plaintext envelope, got ${data.size} bytes")
-        }
-        val senderLen = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
-        assertTrue("sender length must be sane (< 2048), was $senderLen", senderLen in 1..2048)
-    }
 }

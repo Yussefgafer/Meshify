@@ -161,30 +161,34 @@ class PendingMessageRepository(
             try {
                 val data: ByteArray =
                     when {
-                        hasEncryptedPayload && msg.type == MessageType.TEXT && textReencryptor != null -> {
-                            // Never replay a stored ciphertext: re-encrypt the
-                            // plaintext envelope with the current peer key so a
-                            // rotated key on the other side still decrypts.
-                            val fresh =
-                                textReencryptor.invoke(
+                        msg.type == MessageType.TEXT -> {
+                            // A queued TEXT row must always reach the wire as a
+                            // fresh ciphertext: the stored one may be stale (the
+                            // peer's key could have rotated since enqueue) and a
+                            // row without one (re-created by manual Retry) has no
+                            // bytes at all. The message text itself never goes on
+                            // the wire; without a usable key the attempt fails
+                            // instead of downgrading to plaintext. Replaying the
+                            // stored ciphertext happens only when no re-encryptor
+                            // is wired (tests).
+                            val reencryptor = textReencryptor
+                            if (reencryptor != null) {
+                                reencryptor.invoke(
                                     msg.senderId,
                                     pm.recipientId,
                                     pm.id,
                                     buildTextEnvelope(msg, pm.recipientId),
-                                )
+                                ) ?: throw com.p2p.meshify.core.crypto
+                                    .PeerPublicKeyUnavailableException(pm.recipientId)
+                            } else {
+                                pm.encryptedPayload
                                     ?: throw com.p2p.meshify.core.crypto
                                         .PeerPublicKeyUnavailableException(pm.recipientId)
-                            fresh
+                            }
                         }
 
                         hasEncryptedPayload -> {
                             pm.encryptedPayload
-                        }
-
-                        msg.type == MessageType.TEXT -> {
-                            // Must match the live-send wire format: the receiver
-                            // deserializes TEXT payloads as MessageEnvelope.
-                            buildTextEnvelope(msg, pm.recipientId)
                         }
 
                         else -> {
@@ -240,7 +244,6 @@ class PendingMessageRepository(
                         timestamp = msg.timestamp,
                         type = payloadType,
                         data = data,
-                        isEncrypted = hasEncryptedPayload,
                         // Keep the real media type on the wire for retries too, so a queued image
                         // is restored as IMAGE instead of a generic FILE.
                         mediaType = if (payloadType == Payload.PayloadType.TEXT) null else msg.type.name,

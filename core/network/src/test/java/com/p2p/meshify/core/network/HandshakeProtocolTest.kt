@@ -133,12 +133,10 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun parse_legacyHelo_hasNoKeyAndRequiresReply() {
-        val parsed = valid("HELO_LegacyName")
+    fun parse_legacyHelo_isMalformed() {
+        val parsed = HandshakeProtocol.parse("HELO_LegacyName")
 
-        assertEquals("LegacyName", parsed.name)
-        assertNull(parsed.publicKeyBase64)
-        assertTrue(HandshakeProtocol.requiresReply(parsed))
+        assertTrue(parsed is HandshakeProtocol.ParsedHandshake.Malformed)
     }
 
     @Test
@@ -357,7 +355,7 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun toDisplayPayload_keepsPayloadIdAndEmitsLegacyNameForm() {
+    fun toDisplayPayload_keepsPayloadIdAndEmitsJsonHandshake() {
         val original =
             Payload(
                 senderId = "bob-id",
@@ -365,9 +363,13 @@ class HandshakeProtocolTest {
                 data = "anything".toByteArray(),
             )
 
-        val display = HandshakeProtocol.toDisplayPayload(original, Handshake(name = "Bob"))
+        val display = HandshakeProtocol.toDisplayPayload(original, Handshake(name = "Bob", avatarHash = "avatar-hash"))
 
         assertEquals(original.id, display.id)
-        assertEquals("HELO_Bob", String(display.data))
+        val raw = String(display.data)
+        assertFalse("legacy name form must not be emitted", raw.startsWith("HELO_"))
+        val emitted = Json.decodeFromString<Handshake>(raw)
+        assertEquals("Bob", emitted.name)
+        assertEquals("avatar-hash", emitted.avatarHash)
     }
 }

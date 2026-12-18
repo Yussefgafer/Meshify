@@ -131,10 +131,13 @@ class ChatRepositoryImpl(
             messageDao = messageDao,
             transportManager = transportManager,
             fileManager = fileManager,
-            // Never replay a stored ciphertext on retry — the peer's key may have
-            // changed since the message was queued. Re-encrypt the plaintext
-            // envelope with the current key; null means the key is unavailable and
-            // the retry must fail (never silently downgrade to plaintext).
+            // With the re-encryptor wired (as it is in production) a stored
+            // ciphertext is never replayed on retry: the peer's key may have
+            // changed since the message was queued, so the plaintext envelope is
+            // re-encrypted with the current key. Null means the key is
+            // unavailable and the retry must fail (never silently downgrade to
+            // plaintext); an unsupported peer raises its typed exception so the
+            // UI can refuse with the localized message.
             textReencryptor = { senderId, recipientId, messageId, envelope ->
                 when (
                     val result =
@@ -146,7 +149,8 @@ class ChatRepositoryImpl(
                                 plaintext = envelope,
                             )
                 ) {
-                    is com.p2p.meshify.core.crypto.EncryptResult.Success -> result.ciphertext
+                    is EncryptResult.Success -> result.ciphertext
+                    EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(recipientId)
                     else -> null
                 }
             },
@@ -345,17 +349,7 @@ class ChatRepositoryImpl(
         replyToId: String?,
     ): Result<Unit> {
         val envelopeBytes = buildTextEnvelope(peerId, text)
-        return sendPlaintextPayload(text, peerId, peerName, envelopeBytes, replyToId, forceUnencrypted = false)
-    }
-
-    override suspend fun sendMessageUnencrypted(
-        peerId: String,
-        peerName: String,
-        text: String,
-        replyToId: String?,
-    ): Result<Unit> {
-        val envelopeBytes = buildTextEnvelope(peerId, text)
-        return sendPlaintextPayload(text, peerId, peerName, envelopeBytes, replyToId, forceUnencrypted = true)
+        return sendTextPayload(text, peerId, peerName, envelopeBytes, replyToId)
     }
 
     private suspend fun buildTextEnvelope(
@@ -619,7 +613,7 @@ class ChatRepositoryImpl(
                     }
 
                     Payload.PayloadType.TEXT -> {
-                        handlePlaintextMessage(peerId, payload)
+                        handleTextMessage(peerId, payload)
                     }
 
                     Payload.PayloadType.HANDSHAKE -> {
@@ -721,63 +715,67 @@ class ChatRepositoryImpl(
         return true
     }
 
-    private suspend fun handlePlaintextMessage(
+    private suspend fun handleTextMessage(
         peerId: String,
         payload: Payload,
     ): Boolean {
+        val cipher = messageCipher
+        if (cipher == null) {
+            // TEXT is never plaintext on the wire. Without a cipher the frame
+            // cannot be authenticated or decrypted, so it is dropped instead of
+            // being stored as a message.
+            Logger.e("ChatRepository -> Dropping TEXT payload ${payload.id} from $peerId: no cipher is wired")
+            return false
+        }
         try {
             val envelopeData: ByteArray =
-                if (payload.isEncrypted && messageCipher != null) {
-                    try {
-                        val recipientId = settingsRepository.getDeviceId()
-                        messageCipher.decrypt(
-                            ciphertext = payload.data,
+                try {
+                    val recipientId = settingsRepository.getDeviceId()
+                    cipher.decrypt(
+                        ciphertext = payload.data,
+                        senderId = payload.senderId,
+                        recipientId = recipientId,
+                        messageId = payload.id,
+                    )
+                } catch (e: CryptoVerificationException) {
+                    Logger.e(
+                        "Signature verification failed for incoming payload ${payload.id} from ${payload.senderId}; dropping message without ACK",
+                        e,
+                        tag = "ChatRepository",
+                    )
+                    if (rejectedSignaturePayloadIds.add(payload.id)) {
+                        _securityEvents.emit(
+                            SecurityEvent.signatureVerificationFailed(
+                                messageId = payload.id,
+                                peerId = payload.senderId,
+                                reason = SIGNATURE_VERIFICATION_FAILED_REASON,
+                            ),
+                        )
+                    }
+                    return false
+                } catch (e: CryptoDecryptionException) {
+                    Logger.e(
+                        "Decryption failed for incoming payload ${payload.id} from $peerId; " +
+                            "storing a visible placeholder instead of re-parsing ciphertext as an envelope. " +
+                            "This usually means the sender's keyset is out of sync with ours.",
+                        e,
+                        tag = "ChatRepository",
+                    )
+                    val placeholder = context.getString(R.string.error_decryption_failed)
+                    val saveResult =
+                        saveIncomingMessage(
+                            peerId = peerId,
                             senderId = payload.senderId,
-                            recipientId = recipientId,
+                            text = placeholder,
+                            mediaPath = null,
+                            type = MessageType.TEXT,
+                            timestamp = payload.timestamp,
                             messageId = payload.id,
                         )
-                    } catch (e: CryptoVerificationException) {
-                        Logger.e(
-                            "Signature verification failed for incoming payload ${payload.id} from ${payload.senderId}; dropping message without ACK",
-                            e,
-                            tag = "ChatRepository",
-                        )
-                        if (rejectedSignaturePayloadIds.add(payload.id)) {
-                            _securityEvents.emit(
-                                SecurityEvent.signatureVerificationFailed(
-                                    messageId = payload.id,
-                                    peerId = payload.senderId,
-                                    reason = SIGNATURE_VERIFICATION_FAILED_REASON,
-                                ),
-                            )
-                        }
-                        return false
-                    } catch (e: CryptoDecryptionException) {
-                        Logger.e(
-                            "Decryption failed for incoming payload ${payload.id} from $peerId; " +
-                                "storing a visible placeholder instead of re-parsing ciphertext as an envelope. " +
-                                "This usually means the sender's keyset is out of sync with ours.",
-                            e,
-                            tag = "ChatRepository",
-                        )
-                        val placeholder = context.getString(R.string.error_decryption_failed)
-                        val saveResult =
-                            saveIncomingMessage(
-                                peerId = peerId,
-                                senderId = payload.senderId,
-                                text = placeholder,
-                                mediaPath = null,
-                                type = MessageType.TEXT,
-                                timestamp = payload.timestamp,
-                                messageId = payload.id,
-                            )
-                        if (saveResult.isSuccess) {
-                            Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
-                        }
-                        return saveResult.isSuccess
+                    if (saveResult.isSuccess) {
+                        Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
                     }
-                } else {
-                    payload.data
+                    return saveResult.isSuccess
                 }
 
             val envelope = deserializeMessageEnvelope(envelopeData)
@@ -802,7 +800,7 @@ class ChatRepositoryImpl(
             }
             return saveResult.isSuccess
         } catch (e: Exception) {
-            Logger.e("Failed to process plaintext message from $peerId", e, "ChatRepository")
+            Logger.e("Failed to process TEXT message from $peerId", e, "ChatRepository")
             val placeholderResult =
                 saveIncomingMessage(
                     peerId = peerId,
@@ -828,12 +826,7 @@ class ChatRepositoryImpl(
         // entries up by the peer id they were queued under).
         return try {
             val rawData = String(payload.data)
-            val handshake =
-                if (rawData.startsWith("{")) {
-                    Json.decodeFromString<Handshake>(rawData)
-                } else {
-                    Handshake(name = rawData.removePrefix("HELO_"))
-                }
+            val handshake = Json.decodeFromString<Handshake>(rawData)
             updatePeerAvatarHash(peerId, handshake.avatarHash)
             val cleanName = parseName(handshake.name)
             val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
@@ -889,7 +882,7 @@ class ChatRepositoryImpl(
     ): Boolean {
         try {
             val fileBytes = payload.data
-            // The V5 metadata block carries the real media type; the wire type is only
+            // The V6 metadata block carries the real media type; the wire type is only
             // a coarse FILE/VIDEO hint, so metadata wins. An unknown value (or
             // TEXT, which a FILE payload must never map back to) falls back to
             // the wire-type chain.
@@ -1116,13 +1109,12 @@ class ChatRepositoryImpl(
             Result.failure(e)
         }
 
-    private suspend fun sendPlaintextPayload(
+    private suspend fun sendTextPayload(
         displayText: String,
         peerId: String,
         peerName: String,
         envelopeData: ByteArray,
         replyToId: String?,
-        forceUnencrypted: Boolean = false,
     ): Result<Unit> {
         val messageId = UUID.randomUUID().toString()
         val myId = settingsRepository.getDeviceId()
@@ -1155,7 +1147,6 @@ class ChatRepositoryImpl(
                 cleanName = cleanName,
                 message = message,
                 envelopeData = envelopeData,
-                forceUnencrypted = forceUnencrypted,
             )
         val payloadData: ByteArray = txResult.getOrElse { return Result.failure(it) }
 
@@ -1182,7 +1173,6 @@ class ChatRepositoryImpl(
                 timestamp = timestamp,
                 type = Payload.PayloadType.TEXT,
                 data = payloadData,
-                isEncrypted = messageCipher != null && !forceUnencrypted,
             )
 
         return try {
@@ -1235,7 +1225,7 @@ class ChatRepositoryImpl(
             }
         } catch (e: Exception) {
             messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-            Logger.e("ChatRepository -> Exception sending plaintext message", e)
+            Logger.e("ChatRepository -> Exception sending TEXT message", e)
             Result.failure(e)
         }
     }
@@ -1262,7 +1252,6 @@ class ChatRepositoryImpl(
         cleanName: String,
         message: MessageEntity,
         envelopeData: ByteArray,
-        forceUnencrypted: Boolean = false,
     ): Result<ByteArray> {
         // Capture the chat row before our insert so a failed encryption can
         // restore the conversation list exactly: new peers have their chat row
@@ -1275,29 +1264,26 @@ class ChatRepositoryImpl(
             messageDao.insertMessage(message)
         }
 
-        // Phase 2: Encrypt outside transaction (may wait for peer key up to 4s)
+        // Phase 2: Encrypt outside transaction (may wait for peer key up to 4s).
+        // TEXT is never put on the wire as a plaintext envelope; no cipher means
+        // the send fails closed and the placeholder rows are rolled back.
         return try {
+            val cipher =
+                messageCipher
+                    ?: throw PeerPublicKeyUnavailableException("local", "No message cipher is available; TEXT cannot be sent as plaintext")
             val payloadBytes =
-                when {
-                    messageCipher != null && !forceUnencrypted -> {
-                        when (
-                            val encryptResult =
-                                messageCipher.encryptFor(
-                                    recipientId = peerId,
-                                    senderId = senderId,
-                                    messageId = message.id,
-                                    plaintext = envelopeData,
-                                )
-                        ) {
-                            is EncryptResult.Success -> encryptResult.ciphertext
-                            EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(peerId)
-                            EncryptResult.PublicKeyUnavailable -> throw PeerPublicKeyUnavailableException(peerId)
-                        }
-                    }
-
-                    else -> {
-                        envelopeData
-                    }
+                when (
+                    val encryptResult =
+                        cipher.encryptFor(
+                            recipientId = peerId,
+                            senderId = senderId,
+                            messageId = message.id,
+                            plaintext = envelopeData,
+                        )
+                ) {
+                    is EncryptResult.Success -> encryptResult.ciphertext
+                    EncryptResult.PeerDoesNotSupportEncryption -> throw PeerUnsupportedEncryptionException(peerId)
+                    EncryptResult.PublicKeyUnavailable -> throw PeerPublicKeyUnavailableException(peerId)
                 }
             Result.success(payloadBytes)
         } catch (e: kotlinx.coroutines.CancellationException) {

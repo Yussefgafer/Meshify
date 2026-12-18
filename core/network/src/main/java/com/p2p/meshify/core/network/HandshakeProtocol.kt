@@ -40,8 +40,6 @@ object HandshakeProtocol {
     const val VERSION_REPLY: Int = 5
     const val UNKNOWN_NAME: String = "Unknown"
 
-    private const val LEGACY_PREFIX = "HELO_"
-
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -58,24 +56,16 @@ object HandshakeProtocol {
     }
 
     /**
-     * Parses the current JSON handshake or the legacy `HELO_<name>` plaintext
-     * form. Corrupt/unrecognised input is reported as [ParsedHandshake.Malformed]
-     * instead of being misread as a legacy peer (which would delete its key).
+     * Parses the JSON handshake. Any other frame, including the old
+     * `HELO_<name>` form, is [ParsedHandshake.Malformed]: treating it as a
+     * keyless peer would mark an encryption-capable peer as unsupported.
      */
     fun parse(raw: String): ParsedHandshake =
         try {
-            when {
-                raw.trimStart().startsWith("{") -> {
-                    ParsedHandshake.Valid(json.decodeFromString<Handshake>(raw))
-                }
-
-                raw.startsWith(LEGACY_PREFIX) -> {
-                    ParsedHandshake.Valid(Handshake(name = raw.removePrefix(LEGACY_PREFIX)))
-                }
-
-                else -> {
-                    ParsedHandshake.Malformed
-                }
+            if (raw.trimStart().startsWith("{")) {
+                ParsedHandshake.Valid(json.decodeFromString<Handshake>(raw))
+            } else {
+                ParsedHandshake.Malformed
             }
         } catch (e: Exception) {
             Logger.e("Handshake -> Malformed handshake, leaving peer key state untouched", e, tag = "Handshake")
@@ -188,11 +178,12 @@ object HandshakeProtocol {
     }
 
     /**
-     * Name-only form re-emitted to the ingestion layer, preserving the legacy
-     * `HELO_<name>` contract the repository's handshake handler expects for UI.
+     * Re-emits the parsed handshake as JSON so the ingestion layer reads the
+     * same format [parse] accepts, including the peer's avatar hash when it was
+     * advertised. The payload id and sender are preserved.
      */
     fun toDisplayPayload(
         payload: Payload,
         handshake: Handshake,
-    ): Payload = payload.copy(data = "$LEGACY_PREFIX${handshake.name}".toByteArray())
+    ): Payload = payload.copy(data = json.encodeToString(Handshake.serializer(), handshake).toByteArray())
 }

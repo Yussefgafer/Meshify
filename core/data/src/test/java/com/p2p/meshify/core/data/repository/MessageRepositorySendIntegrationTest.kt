@@ -213,7 +213,10 @@ class MessageRepositorySendIntegrationTest {
         return SendHarness(repo, messageDao, pendingDao, lan, ble)
     }
 
-    private fun setupIngest(scheduler: TestCoroutineScheduler): IngestHarness {
+    private fun setupIngest(
+        scheduler: TestCoroutineScheduler,
+        messageCipher: com.p2p.meshify.core.crypto.MessageCipher? = null,
+    ): IngestHarness {
         val lan = FakeTransport("lan")
         val ble = FakeTransport("ble")
         val messageDao = mockk<MessageDao>(relaxed = true)
@@ -229,7 +232,7 @@ class MessageRepositorySendIntegrationTest {
                 fileManager = mockk<IFileManager>(relaxed = true),
                 notificationHelper = mockk<NotificationHelper>(relaxed = true),
                 settingsRepository = newSettings(),
-                messageCipher = null,
+                messageCipher = messageCipher,
                 transactionRunner =
                     object : TransactionRunner {
                         override suspend fun <T> run(block: suspend () -> T): T = block()
@@ -376,7 +379,10 @@ class MessageRepositorySendIntegrationTest {
     @Test
     fun multiPath_duplicatePayloadOverLanAndBle_storesOneMessage() =
         runTest {
-            val h = setupIngest(testScheduler)
+            val envelope = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L)
+            val cipher = mockk<com.p2p.meshify.core.crypto.MessageCipher>(relaxed = true)
+            every { cipher.decrypt(envelope, "peer-a", "self-id", "multi-path-1") } returns envelope
+            val h = setupIngest(testScheduler, cipher)
             var forwarded = 0
             val forwarder =
                 h.manager
@@ -394,7 +400,7 @@ class MessageRepositorySendIntegrationTest {
                     id = "multi-path-1",
                     senderId = "peer-a",
                     type = Payload.PayloadType.TEXT,
-                    data = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L),
+                    data = envelope,
                 )
             h.lan.emit(TransportEvent.PayloadReceived("peer-a", payload))
             h.ble.emit(TransportEvent.PayloadReceived("peer-a", payload))

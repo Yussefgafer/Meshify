@@ -497,7 +497,9 @@ class LanTransportImplTest {
             assertTrue(payloadEvents.isNotEmpty())
             val last = payloadEvents.last()
             assertEquals("peerAlice", last.deviceId)
-            assertTrue(String(last.payload.data).startsWith("HELO_"))
+            val display = Json.decodeFromString<Handshake>(String(last.payload.data))
+            assertEquals("Alice", display.name)
+            assertEquals(null, display.avatarHash)
             verify { peerPublicKeyStore.markPeerAsUnsupported("peerAlice") }
             collector.cancel()
             t.stop()
@@ -522,7 +524,7 @@ class LanTransportImplTest {
         }
 
     @Test
-    fun handshake_legacyHeloFormat_parsed() =
+    fun handshake_legacyHeloFormat_isMalformedAndDoesNotTouchKeyState() =
         runBlocking {
             val t = newTransport()
             t.start()
@@ -535,7 +537,15 @@ class LanTransportImplTest {
             withTimeout(3000) {
                 while (received.filterIsInstance<TransportEvent.PayloadReceived>().none { it.deviceId == "legacyPeer" }) delay(50)
             }
-            assertTrue(received.filterIsInstance<TransportEvent.PayloadReceived>().any { it.deviceId == "legacyPeer" })
+            val display =
+                received
+                    .filterIsInstance<TransportEvent.PayloadReceived>()
+                    .first { it.deviceId == "legacyPeer" }
+                    .payload
+            val parsed = Json.decodeFromString<Handshake>(String(display.data))
+            assertEquals(HandshakeProtocol.UNKNOWN_NAME, parsed.name)
+            verify(exactly = 0) { peerPublicKeyStore.store(any(), any()) }
+            verify(exactly = 0) { peerPublicKeyStore.markPeerAsUnsupported(any()) }
             collector.cancel()
             t.stop()
             delay(100)

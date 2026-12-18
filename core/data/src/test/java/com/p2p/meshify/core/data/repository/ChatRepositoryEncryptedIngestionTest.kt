@@ -39,14 +39,13 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 /**
  * Inbound encryption path of [ChatRepositoryImpl.handleIncomingPayload].
- * The other ingestion suites wire no cipher, so neither the successful decrypt
- * nor the decryption-failure placeholder branch was ever exercised.
+ * The decrypt, verification and failure branches need a wired cipher; one test
+ * also pins that a TEXT frame is dropped when no cipher is available.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryEncryptedIngestionTest {
@@ -156,7 +155,6 @@ class ChatRepositoryEncryptedIngestionTest {
                     senderId = "wire-sender",
                     type = Payload.PayloadType.TEXT,
                     data = ciphertext,
-                    isEncrypted = true,
                 )
 
             repo.handleIncomingPayload("peer-a", payload)
@@ -189,7 +187,6 @@ class ChatRepositoryEncryptedIngestionTest {
                     senderId = "wire-sender",
                     type = Payload.PayloadType.TEXT,
                     data = ciphertext,
-                    isEncrypted = true,
                 )
 
             repo.handleIncomingPayload("peer-a", payload)
@@ -213,7 +210,6 @@ class ChatRepositoryEncryptedIngestionTest {
                     senderId = "wire-sender",
                     type = Payload.PayloadType.TEXT,
                     data = ciphertext,
-                    isEncrypted = true,
                 )
 
             repo.securityEvents.test {
@@ -244,7 +240,6 @@ class ChatRepositoryEncryptedIngestionTest {
                     senderId = "wire-sender",
                     type = Payload.PayloadType.TEXT,
                     data = ciphertext,
-                    isEncrypted = true,
                 )
 
             repo.securityEvents.test {
@@ -257,26 +252,61 @@ class ChatRepositoryEncryptedIngestionTest {
         }
 
     @Test
-    fun plaintextPayload_withCipherWired_skipsDecryptAndSavesDirectly() =
+    fun plaintextPayload_withCipherWired_isDecryptedNeverStoredAsRawText() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
+            val rawEnvelope = envelopeBytes("plaintext hello")
+            every { cipher.decrypt(rawEnvelope, "wire-sender", "self-id", "plain-ok") } throws CryptoDecryptionException("not ciphertext")
             val repo = newRepo(cipher)
             val payload =
                 Payload(
                     id = "plain-ok",
                     senderId = "wire-sender",
                     type = Payload.PayloadType.TEXT,
-                    data = envelopeBytes("plaintext hello"),
-                    isEncrypted = false,
+                    data = rawEnvelope,
                 )
 
             repo.handleIncomingPayload("peer-a", payload)
 
-            verify(exactly = 0) { cipher.decrypt(any(), any(), any(), any()) }
+            // No bypass: the cipher is always asked to authenticate/decrypt TEXT.
+            verify(exactly = 1) { cipher.decrypt(rawEnvelope, "wire-sender", "self-id", "plain-ok") }
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
-            assertEquals("plaintext hello", saved.captured.text)
+            assertEquals("Decryption failed", saved.captured.text)
             assertFalse(saved.captured.isFromMe)
-            assertTrue(saved.captured.senderId == "wire-sender")
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun textPayload_withoutCipher_isDroppedWithoutSaving() =
+        runTest {
+            val repo =
+                ChatRepositoryImpl(
+                    context = context,
+                    database = database,
+                    chatDao = chatDao,
+                    messageDao = messageDao,
+                    pendingMessageDao = pendingMessageDao,
+                    transportManager = transportManager,
+                    fileManager = fileManager,
+                    notificationHelper = notificationHelper,
+                    settingsRepository = settingsRepository,
+                    transactionRunner =
+                        object : TransactionRunner {
+                            override suspend fun <T> run(block: suspend () -> T): T = block()
+                        },
+                ).also { repoUnderTest = it }
+            val payload =
+                Payload(
+                    id = "no-cipher",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = envelopeBytes("plaintext hello"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
         }
 }

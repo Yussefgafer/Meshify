@@ -41,13 +41,14 @@ Built with Clean Architecture, Jetpack Compose, and Material 3, Meshify delivers
 
 **working on encryption rn**
 
-Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are exchanged in the handshake over both LAN and BLE; peers running a build without the key exchange are shown an explicit "send unencrypted?" consent dialog instead of silently downgrading.
+Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are exchanged in the handshake over both LAN and BLE; a send that cannot be encrypted (no local cipher or no peer key) fails and keeps the draft instead of silently downgrading to plaintext.
 
 ---
 
 ## Key Features
 
 ### Rich Messaging
+
 - 1-on-1 messaging with threaded replies
 - File attachments - images, videos, documents
 - Message reactions, delete, and forward
@@ -55,6 +56,7 @@ Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are
 - Offline storage with Room database and pagination
 
 ### Peer Discovery & Transport
+
 - mDNS/NSD automatic peer discovery on local networks
 - BLE transport (Beta) (optional) - proximity-based messaging via Bluetooth Low Energy
 - Real-time presence - instant online/offline status indicators
@@ -62,6 +64,7 @@ Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are
 - UUID-based peer identification (no phone numbers, no accounts)
 
 ### Modern UI/UX
+
 - Material 3 Expressive (trying) design system with dynamic colors
 - Light / Dark / System theme support + custom seed color picker
 - Full Arabic & English localization with RTL layout support

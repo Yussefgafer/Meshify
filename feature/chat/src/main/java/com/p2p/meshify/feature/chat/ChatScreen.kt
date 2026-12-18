@@ -79,7 +79,6 @@ import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.ui.components.FullImageViewer
-import com.p2p.meshify.core.ui.components.MeshifyDialogCard
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.hooks.HapticPattern
@@ -418,7 +417,6 @@ fun ChatScreen(
             menuMessage != null ||
             selectedFullImage != null ||
             reactionPickerFor != null ||
-            uiState.pendingUnencryptedSend != null ||
             showBackConfirmationDialog
     BackHandler(enabled = !hasOverlay) {
         when {
@@ -819,23 +817,6 @@ fun ChatScreen(
             },
             hapticTick = { haptics.perform(HapticPattern.Tick) },
         )
-    }
-
-    // Unencrypted-send consent dialog: the peer's handshake signaled no
-    // encryption support, and the crypto contract forbids auto-sending.
-    if (uiState.pendingUnencryptedSend != null) {
-        MeshifyDialogCard(
-            title = stringResource(R.string.dialog_unsupported_peer_title),
-            onDismiss = viewModel::dismissUnencryptedPrompt,
-            icon = Icons.Default.Error,
-            iconTint = MaterialTheme.colorScheme.error,
-            confirmLabel = stringResource(R.string.btn_send_unencrypted),
-            onConfirm = viewModel::confirmSendUnencrypted,
-            confirmDestructive = true,
-            dismissLabel = stringResource(R.string.dialog_btn_cancel),
-        ) {
-            Text(stringResource(R.string.dialog_unsupported_peer_message))
-        }
     }
 }
 

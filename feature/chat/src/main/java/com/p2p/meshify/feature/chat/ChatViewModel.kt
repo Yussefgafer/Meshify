@@ -113,9 +113,6 @@ data class ChatUiState(
     /** Live message-window observation failed; shown with a retry action.
      *  Kept separate from sendError whose retry replays a failed message. */
     val messagesError: String? = null,
-    /** Set when the peer's handshake signaled no encryption support; the send
-     *  is blocked until the user explicitly confirms "send unencrypted". */
-    val pendingUnencryptedSend: PendingUnencryptedSend? = null,
     /** A send rolled back because the peer key had not arrived. Its text and
      *  reply target are kept so the Snackbar's Retry actually re-sends it. */
     val pendingKeyRetry: PendingKeyRetry? = null,
@@ -136,12 +133,6 @@ data class PendingUndoDelete(
     val token: Long,
     val messageIds: Set<String>,
     val count: Int,
-)
-
-/** Holds the text of a send that was blocked waiting for unencrypted consent. */
-data class PendingUnencryptedSend(
-    val text: String,
-    val replyToId: String?,
 )
 
 /** Holds a send whose encryption was rolled back while waiting for a peer key. */
@@ -503,8 +494,6 @@ class ChatViewModel
             if (!hasText && !hasAttachments) return
             // Concurrent-send guard only. No wall-clock debounce: a deliberate Retry tap is never swallowed.
             if (state.isSending) return
-            // Consent dialog up: the user must confirm or dismiss before another send can fire.
-            if (state.pendingUnencryptedSend != null) return
             typingIdleJob?.cancel()
             notifyTyping(false)
             _uiState.update {
@@ -558,19 +547,18 @@ class ChatViewModel
                                 }
                                 return@launch
                             }
-                            // Peer's handshake signaled no encryption support: the crypto
-                            // contract forbids auto-sending. Ask for explicit consent.
+                            // A peer that advertised no key cannot receive an
+                            // encrypted message. The send is refused; there is no
+                            // plaintext fallback to offer.
                             if (result.exceptionOrNull() is PeerUnsupportedEncryptionException) {
                                 _uiState.update {
                                     it.copy(
                                         isSending = false,
-                                        sendError = null,
+                                        sendError = context.getString(R.string.error_peer_encryption_unsupported),
                                         failedMessageId = null,
-                                        pendingUnencryptedSend =
-                                            PendingUnencryptedSend(
-                                                text = state.inputText,
-                                                replyToId = state.replyTo?.id,
-                                            ),
+                                        inputText = state.inputText,
+                                        draftText = state.inputText,
+                                        replyTo = state.replyTo,
                                     )
                                 }
                                 return@launch
@@ -676,11 +664,19 @@ class ChatViewModel
                 try {
                     val result = chatRepo.retryFailedMessage(messageId, peerName)
                     if (result.isFailure) {
+                        val cause = result.exceptionOrNull()
+                        // A peer that advertised no key cannot receive an encrypted
+                        // message; refuse with the localized message instead of the
+                        // internal exception text.
                         val errorMessage =
-                            context.getString(
-                                R.string.error_message_send_failed,
-                                result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                            )
+                            if (cause is PeerUnsupportedEncryptionException) {
+                                context.getString(R.string.error_peer_encryption_unsupported)
+                            } else {
+                                context.getString(
+                                    R.string.error_message_send_failed,
+                                    cause?.message ?: context.getString(R.string.error_unknown),
+                                )
+                            }
                         _uiState.update {
                             it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
                         }
@@ -714,59 +710,6 @@ class ChatViewModel
                 .first()
                 .firstOrNull { it.isFromMe && it.status == MessageStatus.FAILED } // window is DESC — newest first
                 ?.id
-
-        /**
-         * User explicitly confirmed "Send unencrypted" after the peer's handshake
-         * signaled no encryption support. Replays the blocked text through
-         * [IChatRepository.sendMessageUnencrypted]; the message row that the
-         * blocked attempt dropped is re-created by the repository.
-         */
-        fun confirmSendUnencrypted() {
-            val pending = _uiState.value.pendingUnencryptedSend ?: return
-            if (_uiState.value.isSending) return
-
-            // Clear the prompt immediately so the dialog closes; a repeat failure
-            // (rare) would re-prompt via the same exception path.
-            _uiState.update { it.copy(pendingUnencryptedSend = null, isSending = true) }
-
-            viewModelScope.launch {
-                try {
-                    val result = repository.sendMessageUnencrypted(peerId, peerName, pending.text, pending.replyToId)
-                    if (result.isFailure) {
-                        val errorMessage =
-                            context
-                                .getString(
-                                    R.string.error_message_send_failed,
-                                    result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                                )
-                        _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
-                    } else {
-                        _uiState.update { it.copy(isSending = false, inputText = "", draftText = "", replyTo = null) }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.e("ChatViewModel -> Unencrypted send failed", e)
-                    val errorMessage =
-                        when {
-                            e.message?.contains("offline", ignoreCase = true) == true -> {
-                                context.getString(R.string.error_peer_offline_message_saved)
-                            }
-
-                            else -> {
-                                context
-                                    .getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
-                            }
-                        }
-                    _uiState.update { it.copy(isSending = false, sendError = errorMessage) }
-                }
-            }
-        }
-
-        /** User declined the unencrypted send — drop the blocked draft prompt. */
-        fun dismissUnencryptedPrompt() {
-            _uiState.update { it.copy(pendingUnencryptedSend = null) }
-        }
 
         fun stageAttachment(
             uri: Uri,

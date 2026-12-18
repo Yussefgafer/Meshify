@@ -134,7 +134,10 @@ class ChatRepositoryImplIngestionTest {
 
     private var repoUnderTest: ChatRepositoryImpl? = null
 
-    private fun newRepo(typingExpiryMs: Long = com.p2p.meshify.core.config.AppConfig.ChatUi.TYPING_EXPIRY_MS): ChatRepositoryImpl =
+    private fun newRepo(
+        typingExpiryMs: Long = com.p2p.meshify.core.config.AppConfig.ChatUi.TYPING_EXPIRY_MS,
+        messageCipher: com.p2p.meshify.core.crypto.MessageCipher? = null,
+    ): ChatRepositoryImpl =
         ChatRepositoryImpl(
             context = context,
             database = database,
@@ -145,7 +148,7 @@ class ChatRepositoryImplIngestionTest {
             fileManager = fileManager,
             notificationHelper = notificationHelper,
             settingsRepository = settingsRepository,
-            messageCipher = null,
+            messageCipher = messageCipher,
             transactionRunner =
                 object : TransactionRunner {
                     override suspend fun <T> run(block: suspend () -> T): T = block()
@@ -359,14 +362,17 @@ class ChatRepositoryImplIngestionTest {
     @Test
     fun `handleIncomingPayload — TEXT stores the wire senderId on the message row`() =
         runTest {
-            val repo = newRepo()
+            val envelope = serializeEnvelope("uuid-alice", "self-id", "hello", 1_700_000_000_000L)
+            val cipher = mockk<com.p2p.meshify.core.crypto.MessageCipher>(relaxed = true)
+            every { cipher.decrypt(envelope, "uuid-alice", "self-id", "txt-1") } returns envelope
+            val repo = newRepo(messageCipher = cipher)
 
             val payload =
                 Payload(
                     id = "txt-1",
                     senderId = "uuid-alice",
                     type = Payload.PayloadType.TEXT,
-                    data = serializeEnvelope("uuid-alice", "self-id", "hello", 1_700_000_000_000L),
+                    data = envelope,
                 )
 
             repo.handleIncomingPayload("peer-a", payload)

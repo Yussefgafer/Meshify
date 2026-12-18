@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -143,7 +144,17 @@ class PendingMessageRetryIntegrationTest {
             manager.registerTransport("lan", transport)
         }
 
-        val repo = PendingMessageRepository(pendingDao, messageDao, manager, mockk<IFileManager>(relaxed = true))
+        val repo =
+            PendingMessageRepository(
+                pendingMessageDao = pendingDao,
+                messageDao = messageDao,
+                transportManager = manager,
+                fileManager = mockk<IFileManager>(relaxed = true),
+                // Queued TEXT rows carry no stored ciphertext in these tests, so
+                // the retry must encrypt here: the transport tests then exercise
+                // the real encrypted payload path instead of a plaintext envelope.
+                textReencryptor = { _, _, _, _ -> "CIPHERTEXT".toByteArray() },
+            )
         return TestSetup(repo, pendingDao, messageDao)
     }
 
@@ -204,6 +215,8 @@ class PendingMessageRetryIntegrationTest {
             assertTrue("the recovered attempt must succeed", secondAttempt.isSuccess)
             assertEquals(2, lan.sentPayloads.size)
             assertEquals(Payload.PayloadType.TEXT, lan.sentPayloads.last().type)
+            // The wire payload is the re-encrypted ciphertext, never the text.
+            assertArrayEquals("CIPHERTEXT".toByteArray(), lan.sentPayloads.last().data)
             coVerify(exactly = 1) { s.messageDao.updateMessageStatus("msg1", MessageStatus.SENT) }
             coVerify(exactly = 0) { s.messageDao.updateMessageStatus("msg1", MessageStatus.FAILED) }
             coVerify(exactly = 1) { s.pendingDao.deleteById("msg1") }

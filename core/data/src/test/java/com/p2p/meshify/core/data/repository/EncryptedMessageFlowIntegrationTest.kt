@@ -225,7 +225,6 @@ class EncryptedMessageFlowIntegrationTest {
                 alice.transport.sent
                     .single { it.second.type == Payload.PayloadType.TEXT }
                     .second
-            assertTrue("wire payload must be flagged encrypted", firstWire.isEncrypted)
             assertFalse("ciphertext must not equal the plaintext", firstWire.data.contentEquals(firstText.toByteArray()))
 
             bob.repo.handleIncomingPayload(ALICE_ID, firstWire)
@@ -249,7 +248,7 @@ class EncryptedMessageFlowIntegrationTest {
                 bob.transport.sent
                     .single { it.second.type == Payload.PayloadType.TEXT }
                     .second
-            assertTrue(replyWire.isEncrypted)
+            assertFalse("ciphertext must not equal the plaintext", replyWire.data.contentEquals(replyText.toByteArray()))
 
             alice.repo.handleIncomingPayload(BOB_ID, replyWire)
             // Alice's DAO also holds her own outgoing placeholder; the last
@@ -316,7 +315,6 @@ class EncryptedMessageFlowIntegrationTest {
                 assertEquals(media.type.name, wire.mediaType)
                 assertEquals(file.name, wire.fileName)
                 assertArrayEquals(media.bytes, wire.data)
-                assertFalse("attachments are not encrypted in this build", wire.isEncrypted)
 
                 bob.repo.handleIncomingPayload(ALICE_ID, wire)
                 val inserted = mutableListOf<MessageEntity>()

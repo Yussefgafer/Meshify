@@ -418,6 +418,28 @@ class ChatViewModelTest {
             assertNotNull(vm.uiState.value.sendError)
         }
 
+    @Test
+    fun `retryFailedMessage — unsupported peer surfaces a localized error and keeps the failed row`() =
+        runTest {
+            coEvery { repository.retryFailedMessage(any(), any()) } returns
+                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { repository.retryFailedMessage("msg-y", "Alice") }
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_peer_encryption_unsupported}",
+                vm.uiState.value.sendError,
+            )
+            // The row stays FAILED so the user can retry once the peer advertises a key.
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
+            assertFalse(vm.uiState.value.isSending)
+        }
+
     // ===== deleteMessage / deleteSelectedMessages =====
 
     @Test
@@ -1303,10 +1325,10 @@ class ChatViewModelTest {
             assertFalse(vm.uiState.value.isOnline)
         }
 
-    // ===== unencrypted-send consent flow =====
+    // ===== unsupported peer =====
 
     @Test
-    fun `sendMessage — unsupported peer opens the consent dialog instead of an error`() =
+    fun `sendMessage — unsupported peer surfaces a localized error with no plaintext replay`() =
         runTest {
             val vm = newVm()
             advanceUntilIdle()
@@ -1318,87 +1340,15 @@ class ChatViewModelTest {
             vm.sendMessage()
             advanceUntilIdle()
 
-            // No generic error — the dialog state is populated with the blocked text.
-            assertNull(vm.uiState.value.sendError)
-            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
             assertEquals(
-                "secret hello",
-                vm.uiState.value.pendingUnencryptedSend!!
-                    .text,
+                "str_${com.p2p.meshify.core.common.R.string.error_peer_encryption_unsupported}",
+                vm.uiState.value.sendError,
             )
-            // The input text is NOT cleared while waiting for consent.
-            assertEquals("secret hello", vm.uiState.value.inputText)
-            // Send state reset so the dialog's confirm path can proceed.
+            assertNull(vm.uiState.value.failedMessageId)
             assertFalse(vm.uiState.value.isSending)
-        }
-
-    @Test
-    fun `confirmSendUnencrypted — confirmed consent replays plaintext and clears input`() =
-        runTest {
-            val vm = newVm()
-            advanceUntilIdle()
-
-            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
-            coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns Result.success(Unit)
-
-            vm.onInputChanged("secret hello")
-            vm.sendMessage()
-            advanceUntilIdle()
-            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
-
-            vm.confirmSendUnencrypted()
-            advanceUntilIdle()
-
-            // Explicit opt-in replayed the same text, unencrypted, with the reply target.
-            coVerify(exactly = 1) { repository.sendMessageUnencrypted("peer-1", "Alice", "secret hello", null) }
-            // Dialog closed, input cleared.
-            assertNull(vm.uiState.value.pendingUnencryptedSend)
-            assertEquals("", vm.uiState.value.inputText)
-            assertNull(vm.uiState.value.sendError)
-        }
-
-    @Test
-    fun `confirmSendUnencrypted — failure surfaces error but keeps no dialog`() =
-        runTest {
-            val vm = newVm()
-            advanceUntilIdle()
-
-            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
-            coEvery { repository.sendMessageUnencrypted(any(), any(), any(), any()) } returns
-                Result.failure(RuntimeException("offline"))
-
-            vm.onInputChanged("hello again")
-            vm.sendMessage()
-            advanceUntilIdle()
-            vm.confirmSendUnencrypted()
-            advanceUntilIdle()
-
-            assertNull(vm.uiState.value.pendingUnencryptedSend)
-            assertNotNull(vm.uiState.value.sendError)
-        }
-
-    @Test
-    fun `dismissUnencryptedPrompt — declines the send and keeps the draft`() =
-        runTest {
-            val vm = newVm()
-            advanceUntilIdle()
-
-            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
-                Result.failure(PeerUnsupportedEncryptionException("peer-1"))
-
-            vm.onInputChanged("draft kept")
-            vm.sendMessage()
-            advanceUntilIdle()
-            assertNotNull(vm.uiState.value.pendingUnencryptedSend)
-
-            vm.dismissUnencryptedPrompt()
-
-            assertNull(vm.uiState.value.pendingUnencryptedSend)
-            // The draft is preserved so the user can edit/retry later.
-            assertEquals("draft kept", vm.uiState.value.inputText)
-            coVerify(exactly = 0) { repository.sendMessageUnencrypted(any(), any(), any(), any()) }
+            // The draft is kept and the ordinary send path is the only one used.
+            assertEquals("secret hello", vm.uiState.value.inputText)
+            coVerify(exactly = 1) { repository.sendMessage("peer-1", "Alice", "secret hello", null) }
         }
 
     @Test

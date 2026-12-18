@@ -331,13 +331,16 @@ class ChatRepositoryImplTest {
     @Test
     fun `handleIncomingPayload — MULTI_PATH same payload id over two transports stores ONE message`() =
         runTest {
-            val repo = newRepo()
+            val envelope = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L)
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            every { cipher.decrypt(envelope, "peer-a", "self-id", "multi-path-1") } returns envelope
+            val repo = newRepo(cipher)
             val payload =
                 Payload(
                     id = "multi-path-1",
                     senderId = "peer-a",
                     type = Payload.PayloadType.TEXT,
-                    data = serializeEnvelope("peer-a", "self-id", "hello over mesh", 1_700_000_000_000L),
+                    data = envelope,
                 )
 
             // First delivery (simulated LAN) writes the message.
@@ -382,13 +385,13 @@ class ChatRepositoryImplTest {
         return buf.array()
     }
 
-    // ==================== Unencrypted-send flow (PeerUnsupportedEncryptionException) ====================
+    // ==================== Unsupported peer ====================
 
     /**
      * When the peer's handshake signaled no encryption support, a normal
-     * [ChatRepositoryImpl.sendMessage] must NOT auto-send; per the crypto
-     * contract it demands explicit user action. The repo drops the placeholder
-     * message row, then surfaces the typed exception so the UI can prompt.
+     * [ChatRepositoryImpl.sendMessage] must NOT auto-send a plaintext fallback.
+     * The repo drops the placeholder message row and surfaces the typed
+     * exception so the UI can show a localized refusal.
      */
     @Test
     fun `sendMessage — unsupported peer throws and drops placeholder row`() =
@@ -473,74 +476,25 @@ class ChatRepositoryImplTest {
         }
 
     /**
-     * The explicit opt-in path bypasses encryption entirely: when the user
-     * confirmed "send unencrypted", the message goes out as plaintext even for
-     * a peer marked unsupported (no throw, no dialog re-prompt).
+     * A TEXT send with no cipher must fail closed: the placeholder rows are
+     * rolled back and no plaintext envelope ever reaches the transport or the
+     * pending queue.
      */
     @Test
-    fun `sendMessageUnencrypted — explicit opt-in sends plaintext for unsupported peer`() =
+    fun `sendMessage — no cipher fails closed without sending or persisting a message`() =
         runTest {
-            val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.PeerDoesNotSupportEncryption
-            coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
+            coEvery { chatDao.getChatById("peer-a") } returns null
+            coEvery { pendingMessageDao.getById(any()) } returns null
 
-            val captured = mutableListOf<Payload>()
-            coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
+            val repo = newRepo()
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
 
-            val repo = newRepo(cipher)
-            val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
-
-            assertTrue(result.isSuccess)
-            assertTrue("expected exactly one wire payload", captured.size == 1)
-            assertEnvelopeHeader(captured.single().data)
-            // Encryption was never attempted for the unsupported peer.
-            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is PeerPublicKeyUnavailableException)
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any<String>(), MessageStatus.SENDING) }
+            coVerify(exactly = 0) { pendingMessageDao.insert(any()) }
+            coVerify(exactly = 1) { messageDao.deleteMessages(any()) }
+            coVerify(exactly = 1) { chatDao.deleteChatById("peer-a") }
         }
-
-    /**
-     * sendMessageUnencrypted on an *encryption-capable* peer must still send
-     * plaintext (explicit user override), never silently encrypt — the user
-     * chose to bypass after being warned.
-     */
-    @Test
-    fun `sendMessageUnencrypted — opt-in still bypasses encryption for supported peer`() =
-        runTest {
-            val cipher = mockk<MessageCipher>(relaxed = true)
-            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns EncryptResult.Success(byteArrayOf(1, 2, 3))
-            coEvery { transport.onlinePeers } returns MutableStateFlow(setOf("peer-a"))
-
-            val captured = mutableListOf<Payload>()
-            coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
-
-            val repo = newRepo(cipher)
-            val result = repo.sendMessageUnencrypted("peer-a", "Alice", "hello", null)
-
-            assertTrue(result.isSuccess)
-            assertTrue("expected exactly one wire payload", captured.size == 1)
-            // Plaintext envelope on the wire, never the 3-byte ciphertext stub.
-            assertEnvelopeHeader(captured.single().data)
-            coVerify(exactly = 0) { cipher.encryptFor(any(), any(), any(), any()) }
-        }
-
-    /**
-     * A serialized MessageEnvelope begins [short senderLen][sender bytes]...
-     * Ciphertext would not match this header shape.
-     */
-    private fun assertEnvelopeHeader(data: ByteArray) {
-        if (data.size < 4) {
-            throw AssertionError("Expected a plaintext envelope, got ${data.size} bytes")
-        }
-        val senderLen = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
-        assertTrue("sender length must be sane (< 2048), was $senderLen", senderLen in 1..2048)
-        val recipientIndex = 2 + senderLen
-        if (data.size < recipientIndex + 2) {
-            throw AssertionError(
-                "Envelope too short for recipient length field at index $recipientIndex; size=${data.size}, senderLen=$senderLen",
-            )
-        }
-        val recipientLen =
-            ((data[recipientIndex].toInt() and 0xFF) shl 8) or
-                (data[recipientIndex + 1].toInt() and 0xFF)
-        assertTrue("recipient length must be sane (< 2048), was $recipientLen", recipientLen in 1..2048)
-    }
 }

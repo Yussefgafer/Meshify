@@ -13,7 +13,6 @@ data class Payload(
     val timestamp: Long = System.currentTimeMillis(),
     val type: PayloadType,
     val data: ByteArray,
-    val isEncrypted: Boolean = false,
     /**
      * Real media type ("IMAGE", "VIDEO", …) so the receiver can restore it —
      * the wire [type] only distinguishes TEXT/FILE/VIDEO and every non-video

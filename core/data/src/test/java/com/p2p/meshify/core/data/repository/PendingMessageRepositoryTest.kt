@@ -1,5 +1,7 @@
 package com.p2p.meshify.core.data.repository
 
+import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
+import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.local.entity.MessageEntity
@@ -228,6 +230,7 @@ class PendingMessageRepositoryTest {
                     lan,
                     pendingList = listOf(pm),
                     messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _, _, _ -> "FRESH-CIPHERTEXT".toByteArray() },
                 )
 
             val result = s.repo.retryPendingMessages("peerA")
@@ -235,7 +238,10 @@ class PendingMessageRepositoryTest {
             coVerify { s.messageDao.updateMessageStatus("msg1", MessageStatus.SENT) }
             coVerify { s.pendingDao.deleteById("msg1") }
             assertEquals(1, lan.sentPayloads.size)
-            assertEquals(Payload.PayloadType.TEXT, lan.sentPayloads.first().type)
+            val payload = lan.sentPayloads.first()
+            assertEquals(Payload.PayloadType.TEXT, payload.type)
+            // The wire payload is the fresh ciphertext, never the message text.
+            assertArrayEquals("FRESH-CIPHERTEXT".toByteArray(), payload.data)
         }
 
     @Test
@@ -284,12 +290,72 @@ class PendingMessageRepositoryTest {
                     lan,
                     pendingList = listOf(pm),
                     messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _, _, _ -> "CIPHERTEXT".toByteArray() },
                 )
 
             val result = s.repo.retrySingleMessage("msg1")
             assertTrue(result.isFailure)
             // Pending row should NOT be deleted on a retry-attempt failure.
             coVerify(exactly = 0) { s.pendingDao.deleteById("msg1") }
+        }
+
+    /**
+     * A queued TEXT row without stored ciphertext and with no encryption
+     * available must fail closed: the attempt reports an error and nothing
+     * reaches the transport, instead of falling back to a plaintext envelope.
+     */
+    @Test
+    fun retrySingleMessage_textWithoutStoredCipherAndNoReencryptor_failsWithoutSending() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val (pm, msg) = textPending()
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                )
+
+            val result = s.repo.retrySingleMessage("msg1")
+
+            assertTrue("retry must fail closed", result.isFailure)
+            assertTrue(
+                "the typed key-unavailable error must reach the caller",
+                result.exceptionOrNull() is PeerPublicKeyUnavailableException,
+            )
+            assertEquals(0, lan.sentPayloads.size)
+        }
+
+    /**
+     * A re-encryptor that reports an unsupported peer must surface its typed
+     * exception through the retry Result, so the UI can show the localized
+     * refusal instead of a generic internal error.
+     */
+    @Test
+    fun retrySingleMessage_unsupportedPeer_propagatesTypedExceptionWithoutSending() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val (pm, msg) = textPending()
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _, _, _ ->
+                        throw PeerUnsupportedEncryptionException("peerA")
+                    },
+                )
+
+            val result = s.repo.retrySingleMessage("msg1")
+
+            assertTrue("retry must fail closed", result.isFailure)
+            assertTrue(
+                "the unsupported-peer error must reach the caller",
+                result.exceptionOrNull() is PeerUnsupportedEncryptionException,
+            )
+            assertEquals(0, lan.sentPayloads.size)
         }
 
     /**
@@ -322,7 +388,6 @@ class PendingMessageRepositoryTest {
             assertEquals(1, lan.sentPayloads.size)
             val payload = lan.sentPayloads.first()
             assertArrayEquals("FRESH-CIPHERTEXT".toByteArray(), payload.data)
-            assertTrue("re-encrypted payload must be flagged encrypted", payload.isEncrypted)
         }
 
     /**
@@ -354,10 +419,10 @@ class PendingMessageRepositoryTest {
     /**
      * With no re-encryptor wired (encryption not available in this repo), a
      * queued ciphertext must be replayed verbatim — never re-parsed as a
-     * plaintext envelope — and still marked encrypted on the wire.
+     * plaintext envelope.
      */
     @Test
-    fun retryPendingMessages_noReencryptor_replaysStoredCiphertextAsEncrypted() =
+    fun retryPendingMessages_noReencryptor_replaysStoredCiphertextVerbatim() =
         runTest {
             val (pm, msg) = encryptedTextPending()
             val lan = FakeTransport("lan")
@@ -369,7 +434,6 @@ class PendingMessageRepositoryTest {
             assertEquals(1, lan.sentPayloads.size)
             val payload = lan.sentPayloads.first()
             assertArrayEquals("STALE-CIPHERTEXT".toByteArray(), payload.data)
-            assertTrue("stored ciphertext must stay flagged encrypted", payload.isEncrypted)
         }
 
     @Test
