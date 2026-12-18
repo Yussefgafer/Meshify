@@ -95,7 +95,7 @@ class PeerPublicKeyStoreTest {
     @Test
     fun storeAndGetIfKnown_returnsPublicKey() {
         val peerId = "peer1"
-        val publicKey = generateKeyset()
+        val publicKey = generatePublicKeyset()
         val publicKeyBase64 = exportKeyBase64(publicKey)
 
         store.store(peerId, publicKeyBase64)
@@ -115,7 +115,7 @@ class PeerPublicKeyStoreTest {
     fun awaitKey_returnsImmediatelyWhenKeyKnown() =
         runTest {
             val peerId = "peer1"
-            val publicKey = generateKeyset()
+            val publicKey = generatePublicKeyset()
             val publicKeyBase64 = exportKeyBase64(publicKey)
 
             store.store(peerId, publicKeyBase64)
@@ -133,7 +133,7 @@ class PeerPublicKeyStoreTest {
                 val deferredResult = async { store.awaitKey(peerId) }
                 delay(50)
 
-                val publicKey = generateKeyset()
+                val publicKey = generatePublicKeyset()
                 store.store(peerId, exportKeyBase64(publicKey))
 
                 val result = deferredResult.await()
@@ -161,8 +161,8 @@ class PeerPublicKeyStoreTest {
     fun store_differentKeysForDifferentPeers_keepsBothAvailable() {
         val firstPeer = "peer1"
         val secondPeer = "peer2"
-        store.store(firstPeer, exportKeyBase64(generateKeyset()))
-        store.store(secondPeer, exportKeyBase64(generateKeyset()))
+        store.store(firstPeer, exportKeyBase64(generatePublicKeyset()))
+        store.store(secondPeer, exportKeyBase64(generatePublicKeyset()))
 
         assertNotNull(store.getIfKnown(firstPeer))
         assertNotNull(store.getIfKnown(secondPeer))
@@ -172,12 +172,12 @@ class PeerPublicKeyStoreTest {
     @Test
     fun store_differentKeyForSamePeer_isRejected() {
         val peerId = "same_peer"
-        val first = exportKeyBase64(generateKeyset())
+        val first = exportKeyBase64(generatePublicKeyset())
         assertEquals(PeerKeyStoreResult.Stored, store.store(peerId, first))
         val firstHandle = store.getIfKnown(peerId)
         assertNotNull(firstHandle)
 
-        assertEquals(PeerKeyStoreResult.Conflict, store.store(peerId, exportKeyBase64(generateKeyset())))
+        assertEquals(PeerKeyStoreResult.Conflict, store.store(peerId, exportKeyBase64(generatePublicKeyset())))
         assertSame(firstHandle, store.getIfKnown(peerId))
         assertEquals(first, exportKeyBase64(store.getIfKnown(peerId)!!))
     }
@@ -194,7 +194,7 @@ class PeerPublicKeyStoreTest {
     fun concurrent_storeAndMarkUnsupported_consistentState() =
         runTest {
             val peerId = "race_peer"
-            val publicKey = generateKeyset()
+            val publicKey = generatePublicKeyset()
             val publicKeyBase64 = exportKeyBase64(publicKey)
             val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
 
@@ -228,10 +228,11 @@ class PeerPublicKeyStoreTest {
             )
         }
 
-    private fun generateKeyset(): com.google.crypto.tink.KeysetHandle =
-        com.google.crypto.tink.KeysetHandle.generateNew(
-            com.google.crypto.tink.hybrid.HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM,
-        )
+    private fun generatePublicKeyset(): com.google.crypto.tink.KeysetHandle =
+        com.google.crypto.tink.KeysetHandle
+            .generateNew(
+                com.google.crypto.tink.hybrid.HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM,
+            ).publicKeysetHandle
 
     private fun exportKeyBase64(handle: com.google.crypto.tink.KeysetHandle): String {
         val os = java.io.ByteArrayOutputStream()

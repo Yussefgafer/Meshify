@@ -1,8 +1,6 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.HybridEncrypt
-import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadKeyTemplates
 import com.google.crypto.tink.hybrid.HybridConfig
@@ -16,8 +14,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.util.Base64
 
 /**
  * Pins the failure branch of [TinkMessageCipher.encryptFor]: a broken recipient
@@ -62,17 +58,14 @@ class TinkMessageCipherFailureTest {
     @Test
     fun encryptFor_wrongPrimitiveKeyset_wrapsWithRealTinkCause() =
         runTest {
-            // An AES-GCM keyset cannot produce HybridEncrypt. The store accepts any
-            // readable keyset, so this is the realistic "peer advertised junk key"
-            // case that reaches the same catch block with a real GeneralSecurityException.
+            // The store rejects non-ECIES keys before pinning them. If a wrong
+            // keyset still reaches the cipher, it must fail closed with the
+            // original Tink GeneralSecurityException as the cause.
             val peerId = "peer-with-aead-key"
             val aeadKeyset = KeysetHandle.generateNew(AeadKeyTemplates.AES128_GCM)
-            val os = ByteArrayOutputStream()
-            CleartextKeysetHandle.write(aeadKeyset, JsonKeysetWriter.withOutputStream(os))
-            val encoded = Base64.getEncoder().encodeToString(os.toByteArray())
-
-            val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-            store.store(peerId, encoded)
+            val store = mockk<PeerPublicKeyStore>()
+            every { store.isKnownUnsupported(peerId) } returns false
+            coEvery { store.awaitKey(peerId) } returns aeadKeyset
 
             val result =
                 runCatching {

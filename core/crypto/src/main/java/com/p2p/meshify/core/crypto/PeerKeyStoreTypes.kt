@@ -10,7 +10,7 @@ sealed interface PeerKeyStoreResult {
     /** The offered key differs from the pinned key and was not stored. */
     data object Conflict : PeerKeyStoreResult
 
-    /** The offered value could not be decoded as a keyset; no state changed. */
+    /** The offered value is not an acceptable peer key; no state changed. */
     data object Invalid : PeerKeyStoreResult
 }
 

@@ -4,6 +4,7 @@ import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetReader
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.signature.SignatureConfig
 import com.p2p.meshify.core.common.util.HexUtil
 import com.p2p.meshify.core.config.AppConfig
@@ -51,11 +52,13 @@ class PeerPublicKeyStore(
     private fun peerLock(peerId: String) = peerLocks.getOrPut(peerId) { ReentrantLock() }
 
     /**
-     * Pins the first valid key seen for a peer. Repeating that key is idempotent;
-     * a different key is rejected because the sender id comes from the transport
-     * and is not bound to the advertised key. A rejection keeps the pinned key,
-     * its fingerprint and the waiters untouched, and retains the rejected key as
-     * a pending change for an explicit user decision.
+     * Pins the first valid key seen for a peer. Only a single public ECIES
+     * keyset is accepted; private material and other key templates are rejected
+     * as [PeerKeyStoreResult.Invalid] without touching state. Repeating that key
+     * is idempotent; a different key is rejected because the sender id comes
+     * from the transport and is not bound to the advertised key. A rejection
+     * keeps the pinned key, its fingerprint and the waiters untouched, and
+     * retains the rejected key as a pending change for an explicit user decision.
      */
     fun store(
         peerId: String,
@@ -67,18 +70,9 @@ class PeerPublicKeyStore(
         peerId: String,
         publicKeyBase64: String,
     ): PeerKeyStoreResult {
-        val handle: KeysetHandle
-        val fingerprint: String
-        try {
-            val bytes = Base64.getDecoder().decode(publicKeyBase64)
-            handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
-            // The advertised keyset is already the peer's public handle.
-            // Asking it for publicKeysetHandle would throw.
-            fingerprint = fingerprintOf(handle)
-        } catch (e: Exception) {
-            Logger.e("PeerPublicKeyStore -> Malformed public key from $peerId, ignoring", e, tag = "Crypto")
-            return PeerKeyStoreResult.Invalid
-        }
+        val (handle, fingerprint) =
+            parseEncryptionPublicKey(peerId, publicKeyBase64)
+                ?: return PeerKeyStoreResult.Invalid
 
         val pinned = knownKeys[peerId]
         if (pinned != null) {
@@ -224,6 +218,31 @@ class PeerPublicKeyStore(
                     }
                 }
             HandshakeStoreResult(encryptionResult, signingResult)
+        }
+
+    /** Decodes and validates a single public ECIES keyset; private material is rejected. */
+    private fun parseEncryptionPublicKey(
+        peerId: String,
+        encryptionPublicKeyBase64: String,
+    ): Pair<KeysetHandle, String>? =
+        try {
+            val bytes = Base64.getDecoder().decode(encryptionPublicKeyBase64)
+            val handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
+            val keyInfo = handle.keysetInfo
+            val keys = keyInfo.keyInfoList
+            val primary = keys.singleOrNull { it.keyId == keyInfo.primaryKeyId }
+            if (keys.size != 1 ||
+                primary == null ||
+                primary.typeUrl != HybridConfig.ECIES_AEAD_HKDF_PUBLIC_KEY_TYPE_URL
+            ) {
+                Logger.e("PeerPublicKeyStore -> Encryption key from $peerId is not a single public ECIES key", tag = "Crypto")
+                null
+            } else {
+                handle to fingerprintOf(handle)
+            }
+        } catch (e: Exception) {
+            Logger.e("PeerPublicKeyStore -> Malformed public key from $peerId, ignoring", e, tag = "Crypto")
+            null
         }
 
     /** Decodes and validates a single public ED25519 keyset. */

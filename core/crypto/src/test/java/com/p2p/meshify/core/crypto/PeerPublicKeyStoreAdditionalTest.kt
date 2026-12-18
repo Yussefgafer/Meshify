@@ -3,6 +3,7 @@ package com.p2p.meshify.core.crypto
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.aead.AeadKeyTemplates
 import com.google.crypto.tink.hybrid.HybridConfig
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import kotlinx.coroutines.Deferred
@@ -470,15 +471,59 @@ class PeerPublicKeyStoreAdditionalTest {
         }
 
     @Test
-    fun store_privateKeyMaterial_cannotBeReadAsPublic_butPeerStoreUsesPublicOnly() {
-        // Ensure that storing a private keyset (instead of public) does not crash
-        // but current getIfKnown will hold whatever was stored. Verify round-trip primitive check.
+    fun store_privateKeyMaterial_isRejectedAndLeavesPeerUnknown() {
         val privateKeyset = generateKeyset()
-        val privateB64 = exportKeyBase64(privateKeyset) // private export
-        store.store("priv_peer", privateB64)
-        val retrieved = store.getIfKnown("priv_peer")
-        // The store doesn't validate public vs private; it just holds the handle.
-        // It should still be non-null (no exception during store)
-        assertNotNull(retrieved)
+        val privateB64 = exportKeyBase64(privateKeyset)
+        assertEquals(PeerKeyStoreResult.Invalid, store.store("priv_peer", privateB64))
+        assertNull(store.getIfKnown("priv_peer"))
+        assertFalse(store.hasKnownKey("priv_peer"))
+        assertFalse(store.isKnownUnsupported("priv_peer"))
+    }
+
+    @Test
+    fun store_privateKeyMaterial_leavesPinnedKeyPendingChangeAndWaiterUntouched() =
+        runTest {
+            val pinnedPeer = "pinned_peer"
+            val pinnedKey = exportPublicBase64(generateKeyset())
+            val conflictingKey = exportPublicBase64(generateKeyset())
+            assertEquals(PeerKeyStoreResult.Stored, store.store(pinnedPeer, pinnedKey))
+            assertEquals(PeerKeyStoreResult.Conflict, store.store(pinnedPeer, conflictingKey))
+            val pinnedHandle = store.getIfKnown(pinnedPeer)
+            assertTrue(store.hasPendingKeyChange(pinnedPeer))
+
+            val waitingPeer = "waiting_peer"
+            val waiter = async { store.awaitKey(waitingPeer, timeoutMs = 1000L) }
+            runCurrent()
+            assertFalse(waiter.isCompleted)
+
+            val privateB64 = exportKeyBase64(generateKeyset())
+            assertEquals(PeerKeyStoreResult.Invalid, store.store(pinnedPeer, privateB64))
+            assertEquals(PeerKeyStoreResult.Invalid, store.store(waitingPeer, privateB64))
+
+            assertSame(pinnedHandle, store.getIfKnown(pinnedPeer))
+            assertEquals(pinnedKey, exportKeyBase64(store.getIfKnown(pinnedPeer)!!))
+            assertTrue(store.hasPendingKeyChange(pinnedPeer))
+            assertFalse(store.hasKnownKey(waitingPeer))
+            assertFalse(store.isKnownUnsupported(waitingPeer))
+            assertFalse(waiter.isCompleted)
+
+            assertTrue(store.acceptChangedKey(pinnedPeer))
+            assertEquals(conflictingKey, exportKeyBase64(store.getIfKnown(pinnedPeer)!!))
+
+            val waitingKey = exportPublicBase64(generateKeyset())
+            store.store(waitingPeer, waitingKey)
+            val resolved = waiter.await()
+            assertNotNull(resolved)
+            assertEquals(waitingKey, exportKeyBase64(resolved!!))
+        }
+
+    @Test
+    fun store_nonHybridKeyTemplate_isRejectedAndLeavesPeerUnknown() {
+        val aeadKeyset = KeysetHandle.generateNew(AeadKeyTemplates.AES128_GCM)
+        val aeadB64 = exportKeyBase64(aeadKeyset)
+        assertEquals(PeerKeyStoreResult.Invalid, store.store("aead_peer", aeadB64))
+        assertNull(store.getIfKnown("aead_peer"))
+        assertFalse(store.hasKnownKey("aead_peer"))
+        assertFalse(store.isKnownUnsupported("aead_peer"))
     }
 }
