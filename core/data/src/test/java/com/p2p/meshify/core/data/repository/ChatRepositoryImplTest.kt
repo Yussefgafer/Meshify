@@ -2,9 +2,15 @@ package com.p2p.meshify.core.data.repository
 
 import android.content.Context
 import app.cash.turbine.test
+import com.google.crypto.tink.CleartextKeysetHandle
+import com.google.crypto.tink.JsonKeysetWriter
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.hybrid.HybridConfig
+import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.p2p.meshify.core.crypto.EncryptResult
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerKeyEvent
+import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
@@ -37,11 +43,14 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.Base64
 
 /**
  * Tests for [ChatRepositoryImpl.handleIncomingPayload] — the ingestion entry
@@ -187,6 +196,72 @@ class ChatRepositoryImplTest {
             }
             repo.close()
         }
+
+    private fun exportPublicKeyBase64(): String {
+        HybridConfig.register()
+        val handle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
+        val output = ByteArrayOutputStream()
+        CleartextKeysetHandle.write(handle.publicKeysetHandle, JsonKeysetWriter.withOutputStream(output))
+        return Base64.getEncoder().encodeToString(output.toByteArray())
+    }
+
+    @Test
+    fun `acceptPeerKeyChange delegates to the peer key store and consumes the pending change`() =
+        runTest {
+            val keyStore = PeerPublicKeyStore()
+            val repo = newRepo(peerPublicKeyStore = keyStore)
+            val firstKey = exportPublicKeyBase64()
+            val secondKey = exportPublicKeyBase64()
+
+            assertEquals(PeerKeyStoreResult.Stored, keyStore.store("peer-x", firstKey))
+            assertEquals(PeerKeyStoreResult.Conflict, keyStore.store("peer-x", secondKey))
+
+            assertTrue(repo.acceptPeerKeyChange("peer-x"))
+            val accepted = keyStore.getIfKnown("peer-x")
+            assertNotNull(accepted)
+            val output = ByteArrayOutputStream()
+            CleartextKeysetHandle.write(accepted!!, JsonKeysetWriter.withOutputStream(output))
+            assertEquals(secondKey, Base64.getEncoder().encodeToString(output.toByteArray()))
+
+            // The pending change was consumed by the first accept.
+            assertFalse(repo.acceptPeerKeyChange("peer-x"))
+            repo.close()
+        }
+
+    @Test
+    fun `hasPendingKeyChange delegates to the peer key store`() {
+        val keyStore = PeerPublicKeyStore()
+        val repo = newRepo(peerPublicKeyStore = keyStore)
+        val firstKey = exportPublicKeyBase64()
+        val secondKey = exportPublicKeyBase64()
+
+        assertFalse(repo.hasPendingKeyChange("peer-x"))
+        assertEquals(PeerKeyStoreResult.Stored, keyStore.store("peer-x", firstKey))
+        assertFalse(repo.hasPendingKeyChange("peer-x"))
+        assertEquals(PeerKeyStoreResult.Conflict, keyStore.store("peer-x", secondKey))
+        assertTrue(repo.hasPendingKeyChange("peer-x"))
+        repo.close()
+    }
+
+    @Test
+    fun `rejectPeerKeyChange delegates to the peer key store and keeps the pinned key`() {
+        val keyStore = PeerPublicKeyStore()
+        val repo = newRepo(peerPublicKeyStore = keyStore)
+        val firstKey = exportPublicKeyBase64()
+        val secondKey = exportPublicKeyBase64()
+        assertEquals(PeerKeyStoreResult.Stored, keyStore.store("peer-x", firstKey))
+        assertEquals(PeerKeyStoreResult.Conflict, keyStore.store("peer-x", secondKey))
+
+        repo.rejectPeerKeyChange("peer-x")
+
+        assertFalse(keyStore.hasPendingKeyChange("peer-x"))
+        val pinned = keyStore.getIfKnown("peer-x")
+        assertNotNull(pinned)
+        val output = ByteArrayOutputStream()
+        CleartextKeysetHandle.write(pinned!!, JsonKeysetWriter.withOutputStream(output))
+        assertEquals(firstKey, Base64.getEncoder().encodeToString(output.toByteArray()))
+        repo.close()
+    }
 
     @Test
     fun `handleIncomingPayload — duplicate payload id is dropped before any DAO call`() =

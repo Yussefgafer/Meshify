@@ -16,6 +16,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -1237,20 +1238,41 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun `PEER_KEY_CHANGED event surfaces localized error without a retry target`() =
+    fun `init with a retained key change opens the dialog without waiting for an event`() =
+        runTest {
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            assertNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+
+            // An event for another peer must not close or alter this chat's dialog.
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-2", "other peer"))
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `PEER_KEY_CHANGED event opens the confirmation dialog without a send error`() =
         runTest {
             val vm = newVm()
             advanceUntilIdle()
             assertNull(vm.uiState.value.sendError)
+            every { repository.hasPendingKeyChange("peer-1") } returns true
 
             securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
             advanceUntilIdle()
 
-            assertEquals(
-                "str_${com.p2p.meshify.core.common.R.string.error_peer_key_changed}",
-                vm.uiState.value.sendError,
-            )
+            assertNull(vm.uiState.value.sendError)
             assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+            assertTrue(vm.uiState.value.pendingKeyChange)
         }
 
     @Test
@@ -1281,6 +1303,7 @@ class ChatViewModelTest {
             advanceUntilIdle()
 
             assertNull(vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.pendingKeyChange)
         }
 
     @Test
@@ -1294,6 +1317,7 @@ class ChatViewModelTest {
 
             val vm = newVm()
             advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
             vm.onInputChanged("will-fail")
             vm.sendMessage()
             advanceUntilIdle()
@@ -1303,10 +1327,208 @@ class ChatViewModelTest {
             advanceUntilIdle()
 
             assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.sendError)
+            assertTrue(vm.uiState.value.pendingKeyChange)
+        }
+
+    @Test
+    fun `PEER_KEY_CHANGED replay with no pending change surfaces nothing`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns false
+
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.pendingKeyChange)
+        }
+
+    @Test
+    fun `PEER_KEY_CHANGED replay after accept does not reopen the dialog or error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            every { repository.acceptPeerKeyChange("peer-1") } returns true
+
+            vm.acceptKeyChange()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.sendError)
+
+            // The security flow replays its last event to a new subscriber, but
+            // the retained change was consumed by the accept.
+            every { repository.hasPendingKeyChange("peer-1") } returns false
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.pendingKeyChange)
+        }
+
+    @Test
+    fun `acceptKeyChange replaces the pinned key and closes the dialog`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            every { repository.acceptPeerKeyChange("peer-1") } returns true
+
+            vm.acceptKeyChange()
+            advanceUntilIdle()
+
+            verify(exactly = 1) { repository.acceptPeerKeyChange("peer-1") }
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `acceptKeyChange when the repository applies nothing shows a not-applied error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            every { repository.acceptPeerKeyChange("peer-1") } returns false
+
+            vm.acceptKeyChange()
+            advanceUntilIdle()
+
+            verify(exactly = 1) { repository.acceptPeerKeyChange("peer-1") }
+            assertFalse(vm.uiState.value.pendingKeyChange)
             assertEquals(
-                "str_${com.p2p.meshify.core.common.R.string.error_peer_key_changed}",
+                "str_${com.p2p.meshify.core.common.R.string.error_key_change_not_applied}",
                 vm.uiState.value.sendError,
             )
+        }
+
+    @Test
+    fun `dismissKeyChange closes the dialog without accepting the key change`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+
+            vm.dismissKeyChange()
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            // Closing the dialog surfaces no error; the pinned key was not replaced.
+            assertNull(vm.uiState.value.sendError)
+            verify(exactly = 1) { repository.rejectPeerKeyChange("peer-1") }
+            verify(exactly = 0) { repository.acceptPeerKeyChange(any()) }
+        }
+
+    @Test
+    fun `acceptKeyChange ignores a second click before the accept completes`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            every { repository.acceptPeerKeyChange("peer-1") } returns true
+
+            vm.acceptKeyChange()
+            vm.acceptKeyChange()
+            advanceUntilIdle()
+
+            verify(exactly = 1) { repository.acceptPeerKeyChange("peer-1") }
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `dismissKeyChange keeps an error that arrived while the dialog was open`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+
+            securityEventsFlow.emit(
+                SecurityEvent.signatureVerificationFailed("msg-9", "peer-1", "signature verification failed"),
+            )
+            advanceUntilIdle()
+            val expectedError =
+                "str_${com.p2p.meshify.core.common.R.string.error_signature_verification_failed}"
+            assertEquals(expectedError, vm.uiState.value.sendError)
+
+            vm.dismissKeyChange()
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            assertEquals(expectedError, vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `acceptKeyChange success keeps an error that arrived while the dialog was open`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            every { repository.acceptPeerKeyChange("peer-1") } returns true
+
+            securityEventsFlow.emit(
+                SecurityEvent.signatureVerificationFailed("msg-9", "peer-1", "signature verification failed"),
+            )
+            advanceUntilIdle()
+            val expectedError =
+                "str_${com.p2p.meshify.core.common.R.string.error_signature_verification_failed}"
+            assertEquals(expectedError, vm.uiState.value.sendError)
+
+            vm.acceptKeyChange()
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            assertEquals(expectedError, vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `second PEER_KEY_CHANGED while the dialog is open keeps a newer error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+            every { repository.hasPendingKeyChange("peer-1") } returns true
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+
+            securityEventsFlow.emit(
+                SecurityEvent.signatureVerificationFailed("msg-9", "peer-1", "signature verification failed"),
+            )
+            advanceUntilIdle()
+            val expectedError =
+                "str_${com.p2p.meshify.core.common.R.string.error_signature_verification_failed}"
+            assertEquals(expectedError, vm.uiState.value.sendError)
+
+            // A repeated conflict for the same pending change must not clear
+            // the newer error or reset the retry state behind the open dialog.
+            securityEventsFlow.emit(SecurityEvent.peerKeyChanged("peer-1", "peer key conflict"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingKeyChange)
+            assertEquals(expectedError, vm.uiState.value.sendError)
+
+            vm.dismissKeyChange()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingKeyChange)
+            assertEquals(expectedError, vm.uiState.value.sendError)
         }
 
     @Test

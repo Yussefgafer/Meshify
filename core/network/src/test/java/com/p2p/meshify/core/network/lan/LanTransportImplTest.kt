@@ -518,7 +518,7 @@ class LanTransportImplTest {
                 Payload(senderId = "peerBob", type = Payload.PayloadType.HANDSHAKE, data = Json.encodeToString(handshake).toByteArray())
             incomingFlow.emit("10.0.0.3" to payload)
             delay(700)
-            verify { peerPublicKeyStore.store("peerBob", fakeKey) }
+            verify { peerPublicKeyStore.applyHandshake("peerBob", fakeKey, null) }
             t.stop()
             delay(100)
         }
@@ -544,7 +544,7 @@ class LanTransportImplTest {
                     .payload
             val parsed = Json.decodeFromString<Handshake>(String(display.data))
             assertEquals(HandshakeProtocol.UNKNOWN_NAME, parsed.name)
-            verify(exactly = 0) { peerPublicKeyStore.store(any(), any()) }
+            verify(exactly = 0) { peerPublicKeyStore.applyHandshake(any(), any(), any()) }
             verify(exactly = 0) { peerPublicKeyStore.markPeerAsUnsupported(any()) }
             collector.cancel()
             t.stop()
@@ -646,7 +646,7 @@ class LanTransportImplTest {
             assertEquals(HandshakeProtocol.VERSION_REPLY, replyHandshake.version)
             assertTrue("The answer must be marked as a reply", !HandshakeProtocol.requiresReply(replyHandshake))
             assertEquals("alice-public-key", replyHandshake.publicKeyBase64)
-            verify { aliceStore.store("bob-device-id", "bob-public-key") }
+            verify { aliceStore.applyHandshake("bob-device-id", "bob-public-key", "") }
 
             alice.stop()
             delay(100)

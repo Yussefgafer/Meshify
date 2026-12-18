@@ -91,6 +91,9 @@ dependencies {
     testImplementation(libs.mockkAndroid)
     testImplementation(libs.turbine)
     testImplementation(libs.kotlinx.coroutines.test)
+    // The peer key-change delegation test builds real Tink keysets for the
+    // PeerPublicKeyStore it drives.
+    testImplementation(libs.tink)
     testImplementation(libs.androidx.core.testing)
     testImplementation(libs.room.testing)
     testImplementation(libs.robolectric)

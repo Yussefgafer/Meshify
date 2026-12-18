@@ -91,6 +91,7 @@ import com.p2p.meshify.feature.chat.components.ChatInputBar
 import com.p2p.meshify.feature.chat.components.ChatTopBar
 import com.p2p.meshify.feature.chat.components.DeleteAction
 import com.p2p.meshify.feature.chat.components.DeleteConfirmationDialog
+import com.p2p.meshify.feature.chat.components.KeyChangeConfirmationDialog
 import com.p2p.meshify.feature.chat.components.MessageList
 import com.p2p.meshify.feature.chat.components.ReplyIndicator
 import com.p2p.meshify.feature.chat.components.ScrollToFAB
@@ -141,6 +142,7 @@ internal fun stripSentPrefix(
  * - [ChatContextMenu] — long-press message action sheet
  * - [BackConfirmationDialog] — unsaved draft back navigation confirmation
  * - [DeleteConfirmationDialog] — message deletion confirmation
+ * - [KeyChangeConfirmationDialog] — peer key change confirmation
  * - [DeleteAction] — sealed interface for delete action types
  *
  * @param viewModel ChatViewModel providing state and business logic
@@ -417,7 +419,8 @@ fun ChatScreen(
             menuMessage != null ||
             selectedFullImage != null ||
             reactionPickerFor != null ||
-            showBackConfirmationDialog
+            showBackConfirmationDialog ||
+            uiState.pendingKeyChange
     BackHandler(enabled = !hasOverlay) {
         when {
             selectedMessages.isNotEmpty() -> {
@@ -795,6 +798,14 @@ fun ChatScreen(
                 showBackConfirmationDialog = false
                 onBackClick()
             },
+        )
+    }
+
+    // Peer key change Confirmation Dialog
+    if (uiState.pendingKeyChange) {
+        KeyChangeConfirmationDialog(
+            onDismiss = viewModel::dismissKeyChange,
+            onConfirm = viewModel::acceptKeyChange,
         )
     }
 

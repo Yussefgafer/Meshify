@@ -88,6 +88,13 @@
     <string name="dialog_discard_message_confirm">تجاهل</string>
     <string name="dialog_discard_message_cancel">إلغاء</string>
 
+    <!-- Peer key change Confirmation Dialog -->
+    <string name="dialog_key_change_title">تغيّر مفتاح الأمان</string>
+    <string name="dialog_key_change_message">تغيّر مفتاح أمان هذه المحادثة. عادةً يعني ذلك أن الطرف الآخر أعد تثبيت التطبيق، لكنه قد يعني أيضًا أن شخصًا ما يعترض رسائلك. استخدم المفتاح الجديد فقط إذا كنت متأكدًا من أن الطرف الآخر أعد تثبيت التطبيق.</string>
+    <string name="dialog_key_change_accept">استخدام المفتاح الجديد</string>
+    <string name="dialog_key_change_keep">الاحتفاظ بالمفتاح الحالي</string>
+    <string name="error_key_change_not_applied">تعذّر تطبيق تغيير المفتاح. ما زال المفتاح الحالي قيد الاستخدام.</string>
+
     <!-- Delete Confirmation Dialog -->
     <string name="dialog_delete_single_title">حذف الرسالة؟</string>
     <string name="dialog_delete_single_text">لا يمكن التراجع عن هذا الإجراء.</string>
@@ -332,7 +339,6 @@
     <string name="error_peer_offline_message_saved">الطرف غير متصل - تم حفظ الرسالة</string>
     <string name="error_network_retry">خطأ في الشبكة - حاول مرة أخرى</string>
     <string name="error_message_send_failed">فشل إرسال الرسالة: %s</string>
-    <string name="error_peer_key_changed">أُعلن عن مفتاح أمان مختلف لهذا الطرف، وقد تم تجاهله.</string>
     <string name="error_signature_verification_failed">فشل التحقق من هوية مرسل رسالة واردة، وقد تم تجاهلها.</string>
     <string name="error_device_identity_unavailable">تعذّر على هذا الجهاز تحميل مفتاح الأمان الخاص به. لا يمكن إرسال الرسائل حتى يعمل تخزين الجهاز مرة أخرى.</string>
     <string name="error_file_send_failed">فشل إرسال الملف: %s</string>

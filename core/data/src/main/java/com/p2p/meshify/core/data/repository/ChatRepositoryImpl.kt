@@ -1051,6 +1051,29 @@ class ChatRepositoryImpl(
         return result
     }
 
+    /**
+     * Replaces a pinned peer key with the differing key retained from the last
+     * conflict, but only after the user explicitly confirmed the change in the
+     * chat. Returns false when no change is pending for [peerId]; the pinned
+     * key is never replaced without that confirmation.
+     */
+    fun acceptPeerKeyChange(peerId: String): Boolean = peerPublicKeyStore.acceptChangedKey(peerId)
+
+    /**
+     * True while a rejected key change is retained for [peerId], waiting for
+     * the user's decision. Used to tell a fresh conflict from a replayed
+     * event on the re-subscribed security flow.
+     */
+    fun hasPendingKeyChange(peerId: String): Boolean = peerPublicKeyStore.hasPendingKeyChange(peerId)
+
+    /**
+     * Drops the retained key change for [peerId] after the user explicitly
+     * dismissed the confirmation. The pinned key is kept; clearing the
+     * retained change stops a replayed conflict event from reopening the
+     * dialog on the next chat entry.
+     */
+    fun rejectPeerKeyChange(peerId: String) = peerPublicKeyStore.rejectChangedKey(peerId)
+
     private suspend fun saveIncomingMessage(
         peerId: String,
         // The wire sender id (the sender's stable device UUID) — NOT the transport

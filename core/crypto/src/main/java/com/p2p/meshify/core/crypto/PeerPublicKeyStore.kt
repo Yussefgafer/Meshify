@@ -23,29 +23,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-/** Outcome of offering a public key for a peer. */
-sealed interface PeerKeyStoreResult {
-    data object Stored : PeerKeyStoreResult
-
-    /** The offered key matches the key already pinned for this peer. */
-    data object AlreadyPinned : PeerKeyStoreResult
-
-    /** The offered key differs from the pinned key and was not stored. */
-    data object Conflict : PeerKeyStoreResult
-
-    /** The offered value could not be decoded as a keyset; no state changed. */
-    data object Invalid : PeerKeyStoreResult
-}
-
-/** Notifications about rejected keys that tried to replace a pinned identity. */
-sealed interface PeerKeyEvent {
-    val peerId: String
-
-    data class ConflictRejected(
-        override val peerId: String,
-    ) : PeerKeyEvent
-}
-
 class PeerPublicKeyStore(
     private val defaultWaitTimeoutMs: Long = AppConfig.PEER_KEY_WAIT_TIMEOUT_MS,
 ) {
@@ -65,56 +42,76 @@ class PeerPublicKeyStore(
     private val knownUnsupportedPeers = ConcurrentHashMap.newKeySet<String>()
     private val peerLocks = ConcurrentHashMap<String, ReentrantLock>()
 
+    // Rejected or pending keys retained until the user explicitly decides.
+    // The conflict branches of store()/storeSigningKey() write this tracker;
+    // acceptChangedKey() and rejectChangedKey() are the only paths that
+    // consume it.
+    private val pendingKeyChanges = PeerPendingKeyChanges()
+
     private fun peerLock(peerId: String) = peerLocks.getOrPut(peerId) { ReentrantLock() }
 
     /**
      * Pins the first valid key seen for a peer. Repeating that key is idempotent;
      * a different key is rejected because the sender id comes from the transport
-     * and is not bound to the advertised key. A rejection leaves every piece of
-     * state for the peer untouched.
+     * and is not bound to the advertised key. A rejection keeps the pinned key,
+     * its fingerprint and the waiters untouched, and retains the rejected key as
+     * a pending change for an explicit user decision.
      */
     fun store(
         peerId: String,
         publicKeyBase64: String,
+    ): PeerKeyStoreResult = peerLock(peerId).withLock { storeLocked(peerId, publicKeyBase64) }
+
+    /** [store] body without locking; the caller must already hold the peer lock. */
+    private fun storeLocked(
+        peerId: String,
+        publicKeyBase64: String,
     ): PeerKeyStoreResult {
-        peerLock(peerId).withLock {
-            val handle: KeysetHandle
-            val fingerprint: String
-            try {
-                val bytes = Base64.getDecoder().decode(publicKeyBase64)
-                handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
-                // The advertised keyset is already the peer's public handle.
-                // Asking it for publicKeysetHandle would throw.
-                fingerprint = fingerprintOf(handle)
-            } catch (e: Exception) {
-                Logger.e("PeerPublicKeyStore -> Malformed public key from $peerId, ignoring", e, tag = "Crypto")
-                return PeerKeyStoreResult.Invalid
-            }
-
-            val pinned = knownKeys[peerId]
-            if (pinned != null) {
-                if (fingerprint == keyFingerprints[peerId]) {
-                    pendingWaiters.remove(peerId)?.forEach { waiter ->
-                        if (!waiter.isCompleted) waiter.complete(pinned)
-                    }
-                    return PeerKeyStoreResult.AlreadyPinned
-                }
-                Logger.e(
-                    "PeerPublicKeyStore -> Rejected a differing advertised key for pinned peer $peerId; kept the pinned key",
-                    tag = "Crypto",
-                )
-                _keyEvents.tryEmit(PeerKeyEvent.ConflictRejected(peerId))
-                return PeerKeyStoreResult.Conflict
-            }
-
-            knownUnsupportedPeers.remove(peerId)
-            knownKeys[peerId] = handle
-            keyFingerprints[peerId] = fingerprint
-            pendingWaiters.remove(peerId)?.forEach { waiter ->
-                if (!waiter.isCompleted) waiter.complete(handle)
-            }
-            return PeerKeyStoreResult.Stored
+        val handle: KeysetHandle
+        val fingerprint: String
+        try {
+            val bytes = Base64.getDecoder().decode(publicKeyBase64)
+            handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
+            // The advertised keyset is already the peer's public handle.
+            // Asking it for publicKeysetHandle would throw.
+            fingerprint = fingerprintOf(handle)
+        } catch (e: Exception) {
+            Logger.e("PeerPublicKeyStore -> Malformed public key from $peerId, ignoring", e, tag = "Crypto")
+            return PeerKeyStoreResult.Invalid
         }
+
+        val pinned = knownKeys[peerId]
+        if (pinned != null) {
+            if (fingerprint == keyFingerprints[peerId]) {
+                // The advertiser is back on the pinned key, so the whole
+                // pending change is dropped: the user must never accept a
+                // change the peer no longer advertises.
+                pendingKeyChanges.remove(peerId)
+                pendingWaiters.remove(peerId)?.forEach { waiter ->
+                    if (!waiter.isCompleted) waiter.complete(pinned)
+                }
+                return PeerKeyStoreResult.AlreadyPinned
+            }
+            Logger.e(
+                "PeerPublicKeyStore -> Rejected a differing advertised key for pinned peer $peerId; kept the pinned key",
+                tag = "Crypto",
+            )
+            // Retain the rejected key so an explicit user accept can replace
+            // the pinned one. Replacing the whole entry drops any older
+            // signing candidate that this handshake did not re-advertise.
+            pendingKeyChanges.retainEncryptionConflict(peerId, handle)
+            _keyEvents.tryEmit(PeerKeyEvent.ConflictRejected(peerId))
+            return PeerKeyStoreResult.Conflict
+        }
+
+        knownUnsupportedPeers.remove(peerId)
+        pendingKeyChanges.remove(peerId)
+        knownKeys[peerId] = handle
+        keyFingerprints[peerId] = fingerprint
+        pendingWaiters.remove(peerId)?.forEach { waiter ->
+            if (!waiter.isCompleted) waiter.complete(handle)
+        }
+        return PeerKeyStoreResult.Stored
     }
 
     /**
@@ -125,47 +122,134 @@ class PeerPublicKeyStore(
     fun storeSigningKey(
         peerId: String,
         signingPublicKeyBase64: String,
-    ): PeerKeyStoreResult {
-        peerLock(peerId).withLock {
-            val handle: KeysetHandle
-            val fingerprint: String
-            try {
-                val bytes = Base64.getDecoder().decode(signingPublicKeyBase64)
-                handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
-                val keyInfo = handle.keysetInfo
-                val keys = keyInfo.keyInfoList
-                val primary = keys.singleOrNull { it.keyId == keyInfo.primaryKeyId }
-                if (keys.size != 1 ||
-                    primary == null ||
-                    primary.typeUrl != SignatureConfig.ED25519_PUBLIC_KEY_TYPE_URL
-                ) {
-                    Logger.e("PeerPublicKeyStore -> Signing key from $peerId is not a single public ED25519 key", tag = "Crypto")
-                    return PeerKeyStoreResult.Invalid
-                }
-                fingerprint = fingerprintOf(handle)
-            } catch (e: Exception) {
-                Logger.e("PeerPublicKeyStore -> Malformed signing key from $peerId, ignoring", e, tag = "Crypto")
-                return PeerKeyStoreResult.Invalid
-            }
+    ): PeerKeyStoreResult = peerLock(peerId).withLock { storeSigningKeyLocked(peerId, signingPublicKeyBase64) }
 
-            val pinned = knownSigningKeys[peerId]
-            if (pinned != null) {
-                if (fingerprint == signingFingerprints[peerId]) {
-                    return PeerKeyStoreResult.AlreadyPinned
-                }
+    /** [storeSigningKey] body without locking; the caller must already hold the peer lock. */
+    private fun storeSigningKeyLocked(
+        peerId: String,
+        signingPublicKeyBase64: String,
+    ): PeerKeyStoreResult {
+        val (handle, fingerprint) =
+            parseSigningPublicKey(peerId, signingPublicKeyBase64)
+                ?: return PeerKeyStoreResult.Invalid
+
+        val pinned = knownSigningKeys[peerId]
+        if (pinned != null) {
+            if (fingerprint == signingFingerprints[peerId]) {
+                // Same rule as the encryption key: the advertiser returned
+                // to the pinned signing key, so only the signing half of a
+                // pending change is dropped while any pending encryption
+                // change survives.
+                pendingKeyChanges.dropSigningCandidate(peerId)
+                return PeerKeyStoreResult.AlreadyPinned
+            }
+            Logger.e(
+                "PeerPublicKeyStore -> Rejected a differing signing key for pinned peer $peerId; kept the pinned key",
+                tag = "Crypto",
+            )
+            pendingKeyChanges.retainSigningConflict(peerId, handle)
+            _keyEvents.tryEmit(PeerKeyEvent.ConflictRejected(peerId))
+            return PeerKeyStoreResult.Conflict
+        }
+
+        knownSigningKeys[peerId] = handle
+        signingFingerprints[peerId] = fingerprint
+        // Pinning the first signing key drops only a pending signing
+        // candidate; a pending encryption change survives for its own
+        // explicit accept.
+        pendingKeyChanges.dropSigningCandidate(peerId)
+        return PeerKeyStoreResult.Stored
+    }
+
+    /**
+     * Retains an advertised signing key as the signing half of the pending
+     * change without pinning it and without emitting an event. A valid key
+     * matching an already pinned signing key drops only the signing half, and
+     * an entry with no remaining half is removed. Returns
+     * [PeerKeyStoreResult.Conflict] when a candidate was retained,
+     * [PeerKeyStoreResult.AlreadyPinned] when the advertised key matches the
+     * pinned signing key, and [PeerKeyStoreResult.Invalid] when it could not be
+     * decoded. The caller must already hold the peer lock.
+     */
+    private fun retainSigningKeyCandidateLocked(
+        peerId: String,
+        signingPublicKeyBase64: String,
+    ): PeerKeyStoreResult {
+        val (handle, fingerprint) =
+            parseSigningPublicKey(peerId, signingPublicKeyBase64)
+                ?: return PeerKeyStoreResult.Invalid
+        val pinned = knownSigningKeys[peerId]
+        val signingCandidate: KeysetHandle? =
+            if (pinned == null) {
+                handle
+            } else if (fingerprint == signingFingerprints[peerId]) {
+                null
+            } else {
                 Logger.e(
-                    "PeerPublicKeyStore -> Rejected a differing signing key for pinned peer $peerId; kept the pinned key",
+                    "PeerPublicKeyStore -> Retained a differing signing key for pinned peer $peerId; kept the pinned key",
                     tag = "Crypto",
                 )
-                _keyEvents.tryEmit(PeerKeyEvent.ConflictRejected(peerId))
-                return PeerKeyStoreResult.Conflict
+                handle
             }
-
-            knownSigningKeys[peerId] = handle
-            signingFingerprints[peerId] = fingerprint
-            return PeerKeyStoreResult.Stored
-        }
+        pendingKeyChanges.setSigningCandidate(peerId, signingCandidate)
+        return if (signingCandidate == null) PeerKeyStoreResult.AlreadyPinned else PeerKeyStoreResult.Conflict
     }
+
+    /**
+     * Applies one handshake's encryption key and, when advertised, its signing
+     * key under a single peer lock, so the two halves can never be mixed from
+     * different handshakes. The signing half follows the encryption outcome:
+     * stored or already pinned pins it, a conflict retains it as a pending
+     * candidate, and an invalid encryption key leaves signing state untouched.
+     */
+    fun applyHandshake(
+        peerId: String,
+        encryptionPublicKeyBase64: String,
+        signingPublicKeyBase64: String?,
+    ): HandshakeStoreResult =
+        peerLock(peerId).withLock {
+            val encryptionResult = storeLocked(peerId, encryptionPublicKeyBase64)
+            val signingResult =
+                if (signingPublicKeyBase64 == null) {
+                    null
+                } else {
+                    when (encryptionResult) {
+                        PeerKeyStoreResult.Stored,
+                        PeerKeyStoreResult.AlreadyPinned,
+                        -> storeSigningKeyLocked(peerId, signingPublicKeyBase64)
+
+                        PeerKeyStoreResult.Conflict -> retainSigningKeyCandidateLocked(peerId, signingPublicKeyBase64)
+
+                        PeerKeyStoreResult.Invalid -> null
+                    }
+                }
+            HandshakeStoreResult(encryptionResult, signingResult)
+        }
+
+    /** Decodes and validates a single public ED25519 keyset. */
+    private fun parseSigningPublicKey(
+        peerId: String,
+        signingPublicKeyBase64: String,
+    ): Pair<KeysetHandle, String>? =
+        try {
+            val bytes = Base64.getDecoder().decode(signingPublicKeyBase64)
+            val handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(bytes))
+            val keyInfo = handle.keysetInfo
+            val keys = keyInfo.keyInfoList
+            val primary = keys.singleOrNull { it.keyId == keyInfo.primaryKeyId }
+            if (keys.size != 1 ||
+                primary == null ||
+                primary.typeUrl != SignatureConfig.ED25519_PUBLIC_KEY_TYPE_URL
+            ) {
+                Logger.e("PeerPublicKeyStore -> Signing key from $peerId is not a single public ED25519 key", tag = "Crypto")
+                null
+            } else {
+                handle to fingerprintOf(handle)
+            }
+        } catch (e: Exception) {
+            Logger.e("PeerPublicKeyStore -> Malformed signing key from $peerId, ignoring", e, tag = "Crypto")
+            null
+        }
 
     /** SHA-256 of the canonical public keyset JSON, used to compare identities. */
     private fun fingerprintOf(publicHandle: KeysetHandle): String {
@@ -184,6 +268,56 @@ class PeerPublicKeyStore(
     fun hasKnownKey(peerId: String): Boolean = knownKeys.containsKey(peerId)
 
     /**
+     * Replaces the pinned keys with the pending change retained from the last
+     * conflict, but only when the user explicitly confirmed the change.
+     * Returns false and changes nothing when no change is pending for this
+     * peer. The whole pending change is consumed before the pinned state is
+     * written, so one rejected change can never be applied twice.
+     */
+    fun acceptChangedKey(peerId: String): Boolean =
+        peerLock(peerId).withLock {
+            val pending = pendingKeyChanges.take(peerId) ?: return@withLock false
+            if (pending.isEmpty) {
+                return@withLock false
+            }
+            pending.encryptionKey?.let { handle ->
+                knownKeys[peerId] = handle
+                keyFingerprints[peerId] = fingerprintOf(handle)
+                pendingWaiters.remove(peerId)?.forEach { waiter ->
+                    if (!waiter.isCompleted) waiter.complete(handle)
+                }
+            }
+            pending.signingKey?.let { handle ->
+                knownSigningKeys[peerId] = handle
+                signingFingerprints[peerId] = fingerprintOf(handle)
+            }
+            Logger.i(
+                "PeerPublicKeyStore -> Replaced the pinned key for $peerId after explicit user accept of the advertised change",
+                tag = "Crypto",
+            )
+            true
+        }
+
+    /**
+     * True while a rejected key change is retained for this peer, waiting for
+     * an explicit user decision. Read without the peer lock, same as [getIfKnown],
+     * so a collector can tell a fresh conflict from a replayed event.
+     */
+    fun hasPendingKeyChange(peerId: String): Boolean = pendingKeyChanges.has(peerId)
+
+    /**
+     * Drops a retained key change after the user explicitly rejected it. The
+     * pinned keys and every other piece of state stay untouched; only the
+     * pending change is cleared, so a replayed conflict event cannot reopen
+     * the confirmation dialog.
+     */
+    fun rejectChangedKey(peerId: String) {
+        peerLock(peerId).withLock {
+            pendingKeyChanges.remove(peerId)
+        }
+    }
+
+    /**
      * Marks a peer as not supporting encryption when it has no pinned key.
      * A pinned key is never removed: a keyless handshake must not be able to
      * drop the identity and let a following handshake pin a different key.
@@ -194,6 +328,7 @@ class PeerPublicKeyStore(
             keyFingerprints.remove(peerId)
             knownSigningKeys.remove(peerId)
             signingFingerprints.remove(peerId)
+            pendingKeyChanges.remove(peerId)
             knownUnsupportedPeers.add(peerId)
             pendingWaiters.remove(peerId)?.forEach { it.cancel() }
         }

@@ -85,6 +85,13 @@
     <string name="dialog_discard_message_confirm">Discard</string>
     <string name="dialog_discard_message_cancel">Cancel</string>
 
+    <!-- Peer key change Confirmation Dialog -->
+    <string name="dialog_key_change_title">Security key changed</string>
+    <string name="dialog_key_change_message">This chat\'s security key changed. That usually means the peer reinstalled the app, but it can also mean someone is intercepting your messages. Use the new key only if you are sure the peer reinstalled.</string>
+    <string name="dialog_key_change_accept">Use new key</string>
+    <string name="dialog_key_change_keep">Keep current key</string>
+    <string name="error_key_change_not_applied">The key change could not be applied. The current key is still in use.</string>
+
     <!-- Delete Confirmation Dialog -->
     <string name="dialog_delete_single_title">Delete Message?</string>
     <string name="dialog_delete_single_text">This action cannot be undone.</string>
@@ -311,7 +318,6 @@
     <string name="error_peer_offline_message_saved">Peer offline - message saved</string>
     <string name="error_network_retry">Network error - try again</string>
     <string name="error_message_send_failed">Failed to send message: %s</string>
-    <string name="error_peer_key_changed">A different security key was advertised for this peer. It was ignored.</string>
     <string name="error_signature_verification_failed">An incoming message failed sender verification and was discarded.</string>
     <string name="error_device_identity_unavailable">This device could not load its own security key. Messages cannot be sent until the device storage is working again.</string>
     <string name="error_file_send_failed">Failed to send file: %s</string>

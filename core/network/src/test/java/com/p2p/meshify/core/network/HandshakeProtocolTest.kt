@@ -113,6 +113,12 @@ class HandshakeProtocolTest {
         return (parsed as HandshakeProtocol.ParsedHandshake.Valid).handshake
     }
 
+    private fun exportPublicBase64(handle: KeysetHandle): String {
+        val output = ByteArrayOutputStream()
+        CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(output))
+        return Base64.getEncoder().encodeToString(output.toByteArray())
+    }
+
     @Test
     fun parse_jsonHandshake_readsKeyAndReplyVersion() {
         val handshake =
@@ -276,6 +282,63 @@ class HandshakeProtocolTest {
             assertEquals(PeerKeyStoreResult.AlreadyPinned, store.store("peerBob", pinnedKey))
             assertEquals(listOf(PeerKeyEvent.ConflictRejected("peerBob")), events)
         }
+
+    @Test
+    fun absorb_conflictWithPinnedSigningKey_retainsBothRejectedKeysForExplicitAccept() {
+        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+        val pinnedEncryption = realPublicKey()
+        val differingEncryption = otherDevicePublicKey()
+        val pinnedSigning = realSigningPublicKey()
+        val differingSigning = otherDeviceSigningPublicKey()
+        assertEquals(PeerKeyStoreResult.Stored, store.store("peerBob", pinnedEncryption))
+        assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("peerBob", pinnedSigning))
+
+        HandshakeProtocol.absorb(
+            store,
+            "peerBob",
+            Handshake(
+                name = "Bob",
+                publicKeyBase64 = differingEncryption,
+                signingPublicKeyBase64 = differingSigning,
+            ),
+        )
+
+        assertTrue(store.hasPendingKeyChange("peerBob"))
+        // Neither pinned key changes before the explicit user accept.
+        assertEquals(pinnedEncryption, exportPublicBase64(store.getIfKnown("peerBob")!!))
+        assertEquals(pinnedSigning, exportPublicBase64(store.getSigningKeyIfKnown("peerBob")!!))
+
+        assertTrue(store.acceptChangedKey("peerBob"))
+        assertEquals(differingEncryption, exportPublicBase64(store.getIfKnown("peerBob")!!))
+        assertEquals(differingSigning, exportPublicBase64(store.getSigningKeyIfKnown("peerBob")!!))
+    }
+
+    @Test
+    fun absorb_conflictWithoutPinnedSigningKey_retainsAdvertisedSigningKeyUntilAccept() {
+        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+        val pinnedEncryption = realPublicKey()
+        val differingEncryption = otherDevicePublicKey()
+        val advertisedSigning = otherDeviceSigningPublicKey()
+        assertEquals(PeerKeyStoreResult.Stored, store.store("peerBob", pinnedEncryption))
+
+        HandshakeProtocol.absorb(
+            store,
+            "peerBob",
+            Handshake(
+                name = "Bob",
+                publicKeyBase64 = differingEncryption,
+                signingPublicKeyBase64 = advertisedSigning,
+            ),
+        )
+
+        assertNull(store.getSigningKeyIfKnown("peerBob"))
+        assertTrue(store.hasPendingKeyChange("peerBob"))
+        // Accepting the retained encryption change also pins the signing key
+        // advertised with it, since the user confirmed the peer identity.
+        assertTrue(store.acceptChangedKey("peerBob"))
+        assertEquals(differingEncryption, exportPublicBase64(store.getIfKnown("peerBob")!!))
+        assertEquals(advertisedSigning, exportPublicBase64(store.getSigningKeyIfKnown("peerBob")!!))
+    }
 
     @Test
     fun absorb_keylessHandshake_marksPeerAsLegacy() {

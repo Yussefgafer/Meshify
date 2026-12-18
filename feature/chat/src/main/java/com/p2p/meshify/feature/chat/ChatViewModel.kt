@@ -116,6 +116,9 @@ data class ChatUiState(
     /** A send rolled back because the peer key had not arrived. Its text and
      *  reply target are kept so the Snackbar's Retry actually re-sends it. */
     val pendingKeyRetry: PendingKeyRetry? = null,
+    /** A pinned peer advertised a different key; the confirmation dialog waits
+     *  for the user's decision before anything is replaced. */
+    val pendingKeyChange: Boolean = false,
     /** One-shot undo for the latest successful DELETE_FOR_ME batch. */
     val pendingUndoDelete: PendingUndoDelete? = null,
     /** Delete/undo failures, kept separate from sendError so the Snackbar is accurate. */
@@ -237,6 +240,12 @@ class ChatViewModel
             if (peerId.isBlank()) {
                 _uiState.update { it.copy(isLoading = false, sendError = context.getString(R.string.error_unknown)) }
             } else {
+                // A change retained from an earlier visit still needs a decision
+                // even when no fresh conflict event arrives for this ViewModel.
+                if (chatRepo.hasPendingKeyChange(peerId)) {
+                    showPendingKeyChangeDialog()
+                }
+
                 // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
                 // older pages are prepended on demand via loadOlderMessages().
                 observeMessageWindow()
@@ -329,13 +338,16 @@ class ChatViewModel
                             }
 
                             SecurityEvent.EventType.PEER_KEY_CHANGED -> {
-                                _uiState.update {
-                                    it.copy(
-                                        sendError = context.getString(R.string.error_peer_key_changed),
-                                        failedMessageId = null,
-                                        pendingKeyRetry = null,
-                                    )
+                                // The security flow replays its last event to a
+                                // new subscriber, so a conflict that was already
+                                // accepted or dismissed must not reopen the
+                                // dialog or the error: only a retained change
+                                // the user has not decided on is surfaced.
+                                if (!chatRepo.hasPendingKeyChange(peerId)) {
+                                    Logger.w("ChatViewModel -> Ignoring a replayed peer key change for $peerId; no pending change")
+                                    return@collect
                                 }
+                                showPendingKeyChangeDialog()
                                 Logger.w("ChatViewModel -> Rejected a differing peer key; the pinned key was kept")
                             }
 
@@ -1152,6 +1164,62 @@ class ChatViewModel
                 )
             }
             sendMessage()
+        }
+
+        /**
+         * Shows the key-change confirmation and clears any unrelated send error
+         * so the dialog is the only thing asking for a decision. Calling this
+         * while the dialog is already open is a no-op: a newer error that
+         * arrived after the dialog opened must survive a repeated conflict
+         * event for the same pending change.
+         */
+        private fun showPendingKeyChangeDialog() {
+            _uiState.update { state ->
+                if (state.pendingKeyChange) return@update state
+                state.copy(
+                    pendingKeyChange = true,
+                    sendError = null,
+                    failedMessageId = null,
+                    pendingKeyRetry = null,
+                )
+            }
+        }
+
+        /**
+         * Replaces this peer's pinned key with the rejected one retained from
+         * the last conflict. Only runs while the confirmation dialog is open,
+         * so the pinned key can never be replaced without an explicit choice.
+         * The dialog closes before the accept runs so a second tap cannot start
+         * a parallel accept; when the repository applies nothing an honest
+         * "not applied" error tells the user it failed.
+         */
+        fun acceptKeyChange() {
+            if (!_uiState.value.pendingKeyChange) return
+            _uiState.update { it.copy(pendingKeyChange = false) }
+            viewModelScope.launch {
+                val replaced = chatRepo.acceptPeerKeyChange(peerId)
+                if (replaced) {
+                    Logger.i("ChatViewModel -> Peer key replaced for $peerId after explicit accept")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            sendError = context.getString(R.string.error_key_change_not_applied),
+                        )
+                    }
+                    Logger.e("ChatViewModel -> Pending peer key change for $peerId was not applied")
+                }
+            }
+        }
+
+        /**
+         * Closes the key-change confirmation without replacing anything: the
+         * pinned key stays and any error that arrived after the dialog opened
+         * remains visible. The retained change is dropped so a replayed
+         * conflict event cannot reopen the dialog on the next chat entry.
+         */
+        fun dismissKeyChange() {
+            chatRepo.rejectPeerKeyChange(peerId)
+            _uiState.update { it.copy(pendingKeyChange = false) }
         }
 
         /**

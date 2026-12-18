@@ -89,8 +89,10 @@ object HandshakeProtocol {
         }
         val key = handshake.publicKeyBase64
         if (key != null) {
-            val keyResult = store.store(senderId, key)
-            if (keyResult == PeerKeyStoreResult.Conflict) {
+            // One lock for both halves, so a concurrent handshake cannot mix
+            // this handshake's signing key with another one's encryption key.
+            val result = store.applyHandshake(senderId, key, handshake.signingPublicKeyBase64)
+            if (result.encryptionResult == PeerKeyStoreResult.Conflict) {
                 Logger.e(
                     "Handshake -> Peer $senderId advertised a differing key; rejected it and kept the pinned key",
                     tag = "Handshake",
@@ -99,14 +101,22 @@ object HandshakeProtocol {
             if (!store.hasKnownKey(senderId)) {
                 Logger.w("Handshake -> Peer $senderId advertised an unusable public key; keeping prior state", tag = "Handshake")
             }
-            val signingKey = handshake.signingPublicKeyBase64
-            if (signingKey != null &&
-                (keyResult == PeerKeyStoreResult.Stored || keyResult == PeerKeyStoreResult.AlreadyPinned)
-            ) {
-                val signingResult = store.storeSigningKey(senderId, signingKey)
-                if (signingResult != PeerKeyStoreResult.Stored && signingResult != PeerKeyStoreResult.AlreadyPinned) {
+            val signingResult = result.signingResult
+            when {
+                signingResult == PeerKeyStoreResult.Invalid -> {
                     Logger.e(
-                        "Handshake -> Peer $senderId advertised an unusable or conflicting signing key; left verification state untouched",
+                        "Handshake -> Peer $senderId advertised an unusable signing key; left verification state untouched",
+                        tag = "Handshake",
+                    )
+                }
+
+                signingResult == PeerKeyStoreResult.Conflict &&
+                    result.encryptionResult != PeerKeyStoreResult.Conflict -> {
+                    // A signing conflict under an encryption conflict has already
+                    // been retained as the signing half of the same pending change
+                    // by applyHandshake; the encryption conflict emitted the event.
+                    Logger.e(
+                        "Handshake -> Peer $senderId advertised a differing signing key; kept the pinned signing key and retained the advertised one as a pending change",
                         tag = "Handshake",
                     )
                 }
