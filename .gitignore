@@ -18,10 +18,6 @@ Thumbs.db
 .cxx
 .kotlin
 
-# ===== Agents / tooling / sessions =====
-.qwen/
-.ignored
-
 # ===== Generated / temp / logs =====
 *.salive
 *.apk
@@ -36,7 +32,8 @@ log_device1.txt
 *.jks
 *.keystore
 
-# ===== Agent instruction / notes (untracked by design) =====
+# ===== Agents / notes / tooling / sessions (untracked by design) =====
+.ignored
 TODO.md
 AGENTS.md
 .qwen*
@@ -44,3 +41,4 @@ AGENTS.md
 .opencode
 opencode.*
 .lsp.json
+.editorconfig
