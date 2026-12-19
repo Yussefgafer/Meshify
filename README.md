@@ -3,9 +3,9 @@
 > Offline-first P2P messaging for Android - no servers, no internet, no compromises.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Kotlin-2.4.0-7F52FF.svg?logo=kotlin&logoColor=white" alt="Kotlin">
+  <img src="https://img.shields.io/badge/Kotlin-2.5.0-7F52FF.svg?logo=kotlin&logoColor=white" alt="Kotlin">
   <img src="https://img.shields.io/badge/Min%20SDK-26%20(Android%208.0)-brightgreen.svg" alt="Min SDK">
-  <img src="https://img.shields.io/badge/Target%20SDK-36%20(Android%2016)-blue.svg" alt="Target SDK">
+  <img src="https://img.shields.io/badge/Target%20SDK-37%20(Android%2017)-blue.svg" alt="Target SDK">
   <img src="https://img.shields.io/github/repo-size/Yussefgafer/Meshify?color=orange" alt="Repo Size">
   <img src="https://img.shields.io/badge/Version-1.1.5-purple.svg" alt="Version">
   <img src="https://img.shields.io/badge/Status-Active-brightgreen.svg" alt="Status">

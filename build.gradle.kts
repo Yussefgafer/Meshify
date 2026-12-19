@@ -10,3 +10,17 @@ plugins {
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.hilt) apply false
 }
+
+// MockK 1.14.13 pulls byte-buddy 1.18.2, which cannot instrument JDK 27 classes.
+val byteBuddyVersion = libs.versions.bytebuddy.get()
+
+subprojects {
+    configurations.configureEach {
+        if (name.contains("Test", ignoreCase = true)) {
+            resolutionStrategy {
+                force("net.bytebuddy:byte-buddy:$byteBuddyVersion")
+                force("net.bytebuddy:byte-buddy-agent:$byteBuddyVersion")
+            }
+        }
+    }
+}

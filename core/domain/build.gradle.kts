@@ -4,7 +4,18 @@ plugins {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(27)
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_26
+    targetCompatibility = JavaVersion.VERSION_26
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_26)
+    }
 }
 
 dependencies {

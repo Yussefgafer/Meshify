@@ -7,12 +7,13 @@ plugins {
 android {
     namespace = "com.p2p.meshify.core.ui"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
-        
+
         // Generate resource config for Google Fonts
         javaCompileOptions {
             annotationProcessorOptions {
@@ -26,14 +27,14 @@ android {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
         }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_26
+        targetCompatibility = JavaVersion.VERSION_26
     }
 
     buildFeatures {
@@ -46,13 +47,13 @@ android {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(27)
 }
 
 dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:domain"))
-    
+
     // Compose BOM
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
@@ -65,15 +66,15 @@ dependencies {
 
     // Seed-based Material color scheme generation
     implementation(libs.material.kolor)
-    
+
     // Coil for image loading
     implementation(libs.coil3.compose)
     implementation(libs.coil3.network)
-    
+
     // Media3 for video playback
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
-    
+
     // Navigation
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
@@ -81,7 +82,7 @@ dependencies {
     // Lifecycle
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    
+
     // Testing
     testImplementation(libs.junit)
     testImplementation(libs.mockk)

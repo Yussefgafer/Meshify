@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "com.p2p.meshify.feature.chat"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         minSdk = 26
@@ -19,14 +20,14 @@ android {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
         }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_26
+        targetCompatibility = JavaVersion.VERSION_26
     }
 
     buildFeatures {
@@ -39,7 +40,7 @@ android {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(27)
 }
 
 dependencies {

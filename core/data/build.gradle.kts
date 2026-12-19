@@ -9,6 +9,7 @@ plugins {
 android {
     namespace = "com.p2p.meshify.core.data"
     compileSdk = 37
+    compileSdkMinor = 2
 
     sourceSets {
         // MigrationTestHelper reads the exported Room schema JSONs from the
@@ -30,14 +31,14 @@ android {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
         }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_26
+        targetCompatibility = JavaVersion.VERSION_26
     }
 
     testOptions {
@@ -51,7 +52,7 @@ android {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(27)
 }
 
 room {

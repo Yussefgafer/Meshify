@@ -29,7 +29,9 @@
 - [Refactor] Removed the unused forwarding feature and its duplicated send pipeline.
 - [Chore] Tink hybrid and signature configs are registered explicitly at app startup.
 - [Chore] Removed the DEV/TEST-only `feature:real-device-testing` module and its navigation and settings entry.
-- [CI] Build workflow hardened: JDK 21 to match the project toolchain, `contents: write` limited to the release job, release signing only on `v*` tags, explicit failure on missing signing secrets or a missing signed APK, tag-to-`versionName` verification, and robust non-empty release-note extraction.
+- [Build] Gradle 9.9.4, AGP 9.5.3, Kotlin 2.5.0, and latest stable dependency versions; `compileSdk` 37.2 and `targetSdk` 37.
+- [Build] JDK 27 toolchain across all modules and CI; Java and Kotlin bytecode target 26.
+- [CI] Build workflow hardened: `contents: write` limited to the release job, release signing only on `v*` tags, explicit failure on missing signing secrets or a missing signed APK, tag-to-`versionName` verification, and robust non-empty release-note extraction.
 - [Docs] Domain, crypto, and handshake comments now describe message encryption accurately.
 
 ## V1.1.5 - 2026-09-09
