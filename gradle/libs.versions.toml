@@ -26,6 +26,7 @@ turbine = "1.2.1"
 coreTesting = "2.2.0"
 robolectric = "4.16.1"
 testCore = "1.7.0"
+testRunner = "1.7.0"
 # Kotlinx
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.11.0"
@@ -75,6 +76,7 @@ androidx_core_testing = { group = "androidx.arch.core", name = "core-testing", v
 room_testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx_test_core = { group = "androidx.test", name = "core-ktx", version.ref = "testCore" }
+androidx_test_runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
 hilt_android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt_compiler = { group = "com.google.dagger", name = "hilt-compiler", version.ref = "hilt" }
 hilt_navigation_compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hiltNavigationCompose" }

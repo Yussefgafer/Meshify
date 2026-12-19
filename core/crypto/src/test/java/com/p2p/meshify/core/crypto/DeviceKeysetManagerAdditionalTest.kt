@@ -8,6 +8,7 @@ import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -60,6 +61,22 @@ class DeviceKeysetManagerAdditionalTest {
         val decoded1 = Base64.getDecoder().decode(first)
         val decoded2 = Base64.getDecoder().decode(second)
         assertTrue(decoded1.contentEquals(decoded2))
+    }
+
+    @Test
+    fun getPublicKeyBase64_repeatedCallsReturnSameInstance() {
+        val manager = createManager()
+        val first = manager.getPublicKeyBase64()
+        val second = manager.getPublicKeyBase64()
+        assertSame(first, second)
+    }
+
+    @Test
+    fun getSigningPublicKeyBase64_repeatedCallsReturnSameInstance() {
+        val manager = createManager()
+        val first = manager.getSigningPublicKeyBase64()
+        val second = manager.getSigningPublicKeyBase64()
+        assertSame(first, second)
     }
 
     @Test

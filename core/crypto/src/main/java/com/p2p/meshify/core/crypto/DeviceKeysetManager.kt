@@ -26,12 +26,16 @@ class DeviceKeysetManager(
     private val keysetSource: KeysetSource = KeysetSource.ANDROID_KEYSTORE,
 ) {
     companion object {
-        private const val KEYSET_PREF_NAME = "meshify_device_keyset"
-        private const val KEYSET_PREF_KEY = "device_keyset"
+        // internal so the instrumented Keystore test corrupts and clears the
+        // exact SharedPreferences locations the production keysets live in.
+        // Tink's withSharedPref(context, keysetName, prefFileName) takes the
+        // NAME constant as the key inside the file the KEY constant names.
+        internal const val KEYSET_PREF_NAME = "meshify_device_keyset"
+        internal const val KEYSET_PREF_KEY = "device_keyset"
         private const val MASTER_KEY_URI = "android-keystore://meshify_keyset_master_key"
 
-        private const val SIGNING_KEYSET_PREF_NAME = "meshify_device_signing_keyset"
-        private const val SIGNING_KEYSET_PREF_KEY = "device_signing_keyset"
+        internal const val SIGNING_KEYSET_PREF_NAME = "meshify_device_signing_keyset"
+        internal const val SIGNING_KEYSET_PREF_KEY = "device_signing_keyset"
         private const val SIGNING_MASTER_KEY_URI = "android-keystore://meshify_signing_keyset_master_key"
     }
 
@@ -103,15 +107,22 @@ class DeviceKeysetManager(
     /** Public keyset handle for sharing with peers */
     fun getPublicKeysetHandle(): KeysetHandle = getPrivateKeysetHandle().publicKeysetHandle
 
-    /** Exports our public key as a Base64 encoded JSON string to put in Handshake */
-    fun getPublicKeyBase64(): String {
+    /** Exports the given public keyset as a Base64 encoded JSON string. */
+    private fun exportPublicKeyBase64(handle: KeysetHandle): String {
         val outputStream = ByteArrayOutputStream()
         CleartextKeysetHandle.write(
-            getPublicKeysetHandle(),
+            handle,
             JsonKeysetWriter.withOutputStream(outputStream),
         )
         return Base64.getEncoder().encodeToString(outputStream.toByteArray())
     }
+
+    // Serialized once, then served from cache: handshakes export this on every
+    // connect, so re-serializing per call would repeat work for the same key.
+    private val cachedPublicKeyBase64: String by lazy { exportPublicKeyBase64(getPublicKeysetHandle()) }
+
+    /** Exports our public key as a Base64 encoded JSON string to put in Handshake */
+    fun getPublicKeyBase64(): String = cachedPublicKeyBase64
 
     /** Private signing keyset handle used to authenticate outgoing messages */
     fun getSigningPrivateKeysetHandle(): KeysetHandle = signingKeysetHandle
@@ -119,13 +130,9 @@ class DeviceKeysetManager(
     /** Public half of the signing keyset, shared so peers can verify our messages */
     fun getSigningPublicKeysetHandle(): KeysetHandle = getSigningPrivateKeysetHandle().publicKeysetHandle
 
+    // Same caching as the encryption public key above.
+    private val cachedSigningPublicKeyBase64: String by lazy { exportPublicKeyBase64(getSigningPublicKeysetHandle()) }
+
     /** Exports our verification key as a Base64 encoded JSON string to put in Handshake */
-    fun getSigningPublicKeyBase64(): String {
-        val outputStream = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(
-            getSigningPublicKeysetHandle(),
-            JsonKeysetWriter.withOutputStream(outputStream),
-        )
-        return Base64.getEncoder().encodeToString(outputStream.toByteArray())
-    }
+    fun getSigningPublicKeyBase64(): String = cachedSigningPublicKeyBase64
 }
