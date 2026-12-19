@@ -21,7 +21,6 @@ import org.junit.Test
  * - MessageStatus enum values and valueOf round-trip.
  */
 class EntitiesTest {
-
     // ==================== ChatEntity ====================
 
     @Test
@@ -29,6 +28,7 @@ class EntitiesTest {
         val chat = ChatEntity(peerId = "p1", peerName = "Alice", lastMessage = null, lastTimestamp = 1L)
         assertEquals(0, chat.unreadCount)
         assertNull(chat.lastMessage)
+        assertFalse(chat.lastMessageFailed)
     }
 
     @Test
@@ -65,11 +65,15 @@ class EntitiesTest {
 
     @Test
     fun messageEntity_defaults_allOptionalFieldsNullOrDefault() {
-        val m = MessageEntity(
-            id = "m1", chatId = "c1", senderId = "s1",
-            text = null,
-            timestamp = 1L, isFromMe = false
-        )
+        val m =
+            MessageEntity(
+                id = "m1",
+                chatId = "c1",
+                senderId = "s1",
+                text = null,
+                timestamp = 1L,
+                isFromMe = false,
+            )
         assertNull(m.text)
         assertNull(m.mediaPath)
         assertEquals(MessageType.TEXT, m.type)
@@ -81,19 +85,31 @@ class EntitiesTest {
         assertNull(m.reaction)
         assertNull(m.replyToId)
         assertNull(m.groupId)
+        assertNull(m.failureState)
     }
 
     @Test
     fun messageEntity_explicitValues_preserved() {
-        val m = MessageEntity(
-            id = "m1", chatId = "c1", senderId = "s1",
-            text = "hello", mediaPath = "/tmp/x.jpg",
-            type = MessageType.IMAGE, timestamp = 9L,
-            isFromMe = true, status = MessageStatus.DELIVERED,
-            isDeletedForMe = true, isDeletedForEveryone = false,
-            deletedAt = 10L, deletedBy = "s1", reaction = "❤️",
-            replyToId = "orig1", groupId = "grp1"
-        )
+        val m =
+            MessageEntity(
+                id = "m1",
+                chatId = "c1",
+                senderId = "s1",
+                text = "hello",
+                mediaPath = "/tmp/x.jpg",
+                type = MessageType.IMAGE,
+                timestamp = 9L,
+                isFromMe = true,
+                status = MessageStatus.DELIVERED,
+                isDeletedForMe = true,
+                isDeletedForEveryone = false,
+                deletedAt = 10L,
+                deletedBy = "s1",
+                reaction = "❤️",
+                replyToId = "orig1",
+                groupId = "grp1",
+                failureState = MessageFailureState.DECRYPTION_FAILED,
+            )
         assertEquals("hello", m.text)
         assertEquals("/tmp/x.jpg", m.mediaPath)
         assertEquals(MessageType.IMAGE, m.type)
@@ -105,6 +121,7 @@ class EntitiesTest {
         assertEquals("❤️", m.reaction)
         assertEquals("orig1", m.replyToId)
         assertEquals("grp1", m.groupId)
+        assertEquals(MessageFailureState.DECRYPTION_FAILED, m.failureState)
     }
 
     @Test
@@ -131,7 +148,16 @@ class EntitiesTest {
     @Test
     fun messageEntity_allMessageTypes_roundTrip() {
         for (type in MessageType.entries) {
-            val m = MessageEntity(id = "m-${type.name}", chatId = "c1", senderId = "s1", text = null, type = type, timestamp = 1L, isFromMe = false)
+            val m =
+                MessageEntity(
+                    id = "m-${type.name}",
+                    chatId = "c1",
+                    senderId = "s1",
+                    text = null,
+                    type = type,
+                    timestamp = 1L,
+                    isFromMe = false,
+                )
             assertEquals(type, m.type)
         }
     }
@@ -197,12 +223,19 @@ class EntitiesTest {
     @Test
     fun pendingMessageEntity_explicitValues() {
         val payload = byteArrayOf(1, 2, 3)
-        val p = PendingMessageEntity(
-            id = "p1", recipientId = "r1", recipientName = "Name",
-            content = "hello", type = MessageType.FILE,
-            timestamp = 123L, status = MessageStatus.FAILED,
-            retryCount = 2, maxRetries = 5, encryptedPayload = payload
-        )
+        val p =
+            PendingMessageEntity(
+                id = "p1",
+                recipientId = "r1",
+                recipientName = "Name",
+                content = "hello",
+                type = MessageType.FILE,
+                timestamp = 123L,
+                status = MessageStatus.FAILED,
+                retryCount = 2,
+                maxRetries = 5,
+                encryptedPayload = payload,
+            )
         assertEquals("p1", p.id)
         assertEquals(MessageType.FILE, p.type)
         assertEquals(MessageStatus.FAILED, p.status)

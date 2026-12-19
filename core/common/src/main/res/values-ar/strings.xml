@@ -70,6 +70,7 @@
     <string name="chat_status_online">متصل</string>
     <string name="chat_status_offline">غير متصل</string>
     <string name="chat_message_deleted">تم حذف هذه الرسالة</string>
+    <string name="chat_message_decryption_failed">تعذّر فك تشفير هذه الرسالة</string>
     <string name="chat_message_you">أنت</string>
     <string name="chat_message_media_not_found">ملف الوسائط غير موجود</string>
     <string name="chat_message_file_prefix">ملف: </string>

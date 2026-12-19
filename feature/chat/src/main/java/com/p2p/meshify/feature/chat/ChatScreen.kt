@@ -727,7 +727,13 @@ fun ChatScreen(
                             }
                         },
                         onDoubleClick = { message ->
-                            if (selectedMessages.isEmpty() && !message.isDeletedForMe && !message.isDeletedForEveryone) {
+                            // A failure pill renders no reaction picker, so setting
+                            // reactionPickerFor would leave an invisible overlay that
+                            // swallows the first Back press (see the BackHandler above).
+                            if (selectedMessages.isEmpty() &&
+                                message.failureState == null &&
+                                !message.isDeletedForMe && !message.isDeletedForEveryone
+                            ) {
                                 haptics.perform(HapticPattern.Selection)
                                 reactionPickerFor = message.id
                             }
@@ -962,7 +968,20 @@ private fun SearchResultItem(
             )
         }
 
-        if (message.text?.isNotBlank() == true) {
+        if (message.failureState != null) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_message_decryption_failed),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Sm),
+                )
+            }
+        } else if (message.text?.isNotBlank() == true) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,

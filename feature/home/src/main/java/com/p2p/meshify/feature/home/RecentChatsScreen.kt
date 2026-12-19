@@ -206,6 +206,7 @@ fun RecentChatsScreen(
                                         isOnline = isOnline,
                                         avatarHash = uiState.peerAvatarHashes[chat.peerId],
                                         reducedMotion = reducedMotion,
+                                        lastMessageFailed = chat.lastMessageFailed,
                                         onClick = {
                                             viewModel.markChatAsRead(chat.peerId)
                                             onChatClick(chat)

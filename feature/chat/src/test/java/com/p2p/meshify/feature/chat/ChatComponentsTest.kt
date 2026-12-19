@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.LayoutDirection
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.data.local.entity.MessageFailureState
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.feature.chat.components.*
 import org.junit.Assert.assertEquals
@@ -116,6 +117,97 @@ class ChatComponentsTest {
             }
         }
         rule.onNodeWithText("This message was deleted").assertIsDisplayed()
+    }
+
+    @Test fun `MessageList decryption failure shows pill instead of bubble`() {
+        val healthy =
+            MessageEntity(
+                id = "healthy-1",
+                chatId = "c",
+                senderId = "peer",
+                text = "Hello",
+                timestamp = System.currentTimeMillis(),
+                isFromMe = false,
+                status = MessageStatus.SENT,
+            )
+        val failed =
+            MessageEntity(
+                id = "decrypt-failed-1",
+                chatId = "c",
+                senderId = "peer",
+                text = "[Decryption Failed: Security Error]",
+                timestamp = System.currentTimeMillis() + 1,
+                isFromMe = false,
+                status = MessageStatus.SENT,
+                failureState = MessageFailureState.DECRYPTION_FAILED,
+            )
+        rule.setContent {
+            DxTestThemeChat {
+                MessageList(
+                    attachmentsByGroupId = emptyMap(),
+                    replyById = emptyMap(),
+                    messages = listOf(healthy, failed),
+                    isLoading = false,
+                    selectedMessages = emptySet(),
+                    uploadProgressMap = emptyMap(),
+                    transportUsed = emptyMap(),
+                    peerName = "P",
+                    onLongClick = {},
+                    onClick = {},
+                    onImageClick = {},
+                    onReaction = { _: String, _: String? -> },
+                    onCancelUpload = {},
+                )
+            }
+        }
+        rule.onNodeWithTag("message_failure_state", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Couldn't decrypt this message").assertIsDisplayed()
+        rule.onNodeWithText("Hello").assertIsDisplayed()
+        rule.onNodeWithText("[Decryption Failed: Security Error]").assertDoesNotExist()
+    }
+
+    @Test fun `MessageList failure pill forwards click and long-click handlers`() {
+        val failed =
+            MessageEntity(
+                id = "decrypt-failed-2",
+                chatId = "c",
+                senderId = "peer",
+                text = "[Decryption Failed: Security Error]",
+                timestamp = System.currentTimeMillis(),
+                isFromMe = false,
+                status = MessageStatus.SENT,
+                failureState = MessageFailureState.DECRYPTION_FAILED,
+            )
+        var clickedId: String? = null
+        var longClickedId: String? = null
+        rule.setContent {
+            DxTestThemeChat {
+                MessageList(
+                    attachmentsByGroupId = emptyMap(),
+                    replyById = emptyMap(),
+                    messages = listOf(failed),
+                    isLoading = false,
+                    selectedMessages = emptySet(),
+                    uploadProgressMap = emptyMap(),
+                    transportUsed = emptyMap(),
+                    peerName = "P",
+                    onLongClick = { longClickedId = it.id },
+                    onClick = { clickedId = it.id },
+                    onImageClick = {},
+                    onReaction = { _: String, _: String? -> },
+                    onCancelUpload = {},
+                )
+            }
+        }
+        val pill = rule.onNodeWithTag("message_failure_state", useUnmergedTree = true)
+        pill.performClick()
+        // combinedClickable postpones onClick by doubleTapTimeoutMillis (300ms)
+        // to disambiguate a double tap; the injected tap needs the test clock
+        // advanced past that window before the handler runs.
+        rule.mainClock.advanceTimeBy(401)
+        rule.runOnIdle { assertEquals("decrypt-failed-2", clickedId) }
+        pill.performTouchInput { longClick() }
+        rule.runOnIdle { assertEquals("decrypt-failed-2", longClickedId) }
     }
 
     @Test fun `MessageBubble with reply shows quote`() {

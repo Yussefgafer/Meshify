@@ -15,8 +15,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.ui.components.MeshifyPresenceAvatar
 import com.p2p.meshify.core.ui.components.presenceSilhouetteIndex
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
@@ -34,7 +36,7 @@ fun ExpressiveChatSectionHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 8.dp)
+        modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 8.dp),
     )
 }
 
@@ -53,19 +55,21 @@ fun ExpressiveChatItem(
     avatarHash: String?,
     reducedMotion: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lastMessageFailed: Boolean = false,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.medium,
         onClick = onClick,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .padding(12.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            modifier =
+                Modifier
+                    .padding(12.dp)
+                    .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             // Deterministic random silhouette; online state is a slow rotation
             // of the shape, with a static dot only when motion is reduced.
@@ -74,7 +78,7 @@ fun ExpressiveChatItem(
                 avatarHash = avatarHash,
                 isOnline = isOnline,
                 reducedMotion = reducedMotion,
-                size = 56.dp
+                size = 56.dp,
             )
 
             Spacer(Modifier.width(12.dp))
@@ -85,16 +89,24 @@ fun ExpressiveChatItem(
                     text = peerName,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                if (lastMessage != null) {
+                if (lastMessageFailed) {
+                    Text(
+                        text = stringResource(R.string.chat_message_decryption_failed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (lastMessage != null) {
                     Text(
                         text = lastMessage,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -104,25 +116,27 @@ fun ExpressiveChatItem(
             // Trailing: time + unread badge
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = com.p2p.meshify.core.common.util.formatMessageTime(timestamp),
+                    text =
+                        com.p2p.meshify.core.common.util
+                            .formatMessageTime(timestamp),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (unreadCount > 0) {
                     val displayText = if (unreadCount >= 99) "99+" else unreadCount.toString()
                     Surface(
                         shape = DxShape.Full,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.height(20.dp)
+                        modifier = Modifier.height(20.dp),
                     ) {
                         Text(
                             text = displayText,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmallEmphasized,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = MaterialTheme.colorScheme.onPrimary,
                         )
                     }
                 }

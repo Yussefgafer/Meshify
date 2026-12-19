@@ -21,34 +21,34 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class MeshifyMigrationTest {
-
     @get:Rule
-    val helper: MigrationTestHelper = MigrationTestHelper(
-        InstrumentationRegistry.getInstrumentation(),
-        MeshifyDatabase::class.java
-    )
+    val helper: MigrationTestHelper =
+        MigrationTestHelper(
+            InstrumentationRegistry.getInstrumentation(),
+            MeshifyDatabase::class.java,
+        )
 
     @Test
-    fun `v3 database migrates through 4 to 8 and validates`() {
+    fun `v3 database migrates through 4 to 10 and validates`() {
         // v3 is the oldest exported schema (the pre-v2 schemas were never
-        // exported). Starting here exercises 3_4, 4_5, 5_6, 6_7 and 7_8.
+        // exported). Starting here exercises 3_4, 4_5, 5_6, 6_7, 7_8, 8_9 and 9_10.
         helper.createDatabase("migrate-from-3.db", 3).close()
         helper.runMigrationsAndValidate(
             "migrate-from-3.db",
-            8,
+            10,
             true,
-            *MeshifyDatabase.MIGRATIONS.drop(2).toTypedArray()
+            *MeshifyDatabase.MIGRATIONS.drop(2).toTypedArray(),
         )
     }
 
     @Test
-    fun `v5 database migrates through 6 to 8 and validates`() {
+    fun `v5 database migrates through 6 to 10 and validates`() {
         helper.createDatabase("migrate-from-5.db", 5).close()
         helper.runMigrationsAndValidate(
             "migrate-from-5.db",
-            8,
+            10,
             true,
-            *MeshifyDatabase.MIGRATIONS.drop(4).toTypedArray()
+            *MeshifyDatabase.MIGRATIONS.drop(4).toTypedArray(),
         )
     }
 
@@ -56,20 +56,20 @@ class MeshifyMigrationTest {
     fun `migration chain covers every version step without gaps`() {
         val migrations: Array<Migration> = MeshifyDatabase.MIGRATIONS
         assertEquals("chain must start at version 1", 1, migrations.first().startVersion)
-        assertEquals("chain must end at version 8", 8, migrations.last().endVersion)
+        assertEquals("chain must end at version 10", 10, migrations.last().endVersion)
         for (i in 0 until migrations.size - 1) {
             assertEquals(
                 "gap between migration ${migrations[i].startVersion}->${migrations[i].endVersion} " +
                     "and ${migrations[i + 1].startVersion}->${migrations[i + 1].endVersion}",
                 migrations[i].endVersion,
-                migrations[i + 1].startVersion
+                migrations[i + 1].startVersion,
             )
         }
         for (migration in migrations) {
             assertEquals(
                 "migration ${migration.startVersion}->${migration.endVersion} must advance exactly one version",
                 1,
-                migration.endVersion - migration.startVersion
+                migration.endVersion - migration.startVersion,
             )
         }
     }

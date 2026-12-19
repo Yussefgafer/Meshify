@@ -39,6 +39,7 @@ V1.1.6
 - [Feat] V5 wire format with file metadata and improved retry — new payload version carrying file metadata (name, size, mimeType) and retry semantics.
 - [Fix] Delete-for-everyone, search flow, and device-lost race — chat deletion, search result delivery, and transport device-lost timing.
 - [Test] Migration and delete-message tests — Room migration validation and delete-message branching coverage.
+- [Fix] A message that failed to decrypt is now visibly marked instead of being stored and shown as ordinary text. The row keeps a distinct persisted failure state (Room v9 adds `messages.failureState`, v10 adds `chats.lastMessageFailed` on the preview row), the conversation renders it as a centered "Couldn't decrypt this message" pill in place of a bubble with the usual tap and long-press actions, and the chat-list preview, search results, quoted message and reply indicator all show the marked string instead of the stored placeholder. A signature-verification failure still stores no row and remains a distinct event. Notifications and clipboard copy keep the localized self-describing placeholder because neither surface can carry styling. Covered by repository ingestion, Room migration, message-list and home preview tests.
 
 V1.1.5
 

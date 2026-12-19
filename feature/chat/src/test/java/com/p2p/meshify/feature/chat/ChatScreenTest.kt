@@ -1,12 +1,17 @@
 package com.p2p.meshify.feature.chat
 
-import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import android.content.Context
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.data.local.entity.MessageFailureState
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.every
 import io.mockk.mockk
@@ -17,18 +22,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import androidx.test.core.app.ApplicationProvider
-import android.content.Context
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[35])
+@Config(sdk = [35])
 class ChatScreenTest {
     @get:Rule val dispatcherRule = MainDispatcherRule(StandardTestDispatcher())
+
     @get:Rule val compose = createComposeRule()
 
-    private fun createVm(peerId: String="p1"): ChatViewModel {
+    private fun createVm(peerId: String = "p1"): ChatViewModel {
         // ChatViewModel casts the repository as ChatRepositoryImpl, so the mock must be the concrete impl
-        val impl = mockk<com.p2p.meshify.core.data.repository.ChatRepositoryImpl>(relaxed=true)
+        val impl = mockk<com.p2p.meshify.core.data.repository.ChatRepositoryImpl>(relaxed = true)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val handle = SavedStateHandle(mapOf("peerId" to peerId, "peerName" to "Ahmed"))
         every { impl.onlinePeers } returns MutableStateFlow(setOf(peerId))
@@ -44,15 +48,15 @@ class ChatScreenTest {
 
     @Test fun `loading shows spinner when messages empty and isLoading`() {
         val vm = createVm()
-        injectChatState(vm, "_uiState", ChatUiState(isLoading=true, messages=emptyList()))
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        injectChatState(vm, "_uiState", ChatUiState(isLoading = true, messages = emptyList()))
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNode(hasContentDescription("Loading messages")).assertIsDisplayed()
     }
 
     @Test fun `empty state shows placeholder`() {
         val vm = createVm()
-        injectChatState(vm, "_uiState", ChatUiState(isLoading=false, messages=emptyList()))
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        injectChatState(vm, "_uiState", ChatUiState(isLoading = false, messages = emptyList()))
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
 
@@ -61,9 +65,9 @@ class ChatScreenTest {
         injectChatState(
             vm,
             "_uiState",
-            ChatUiState(isLoading = false, messages = emptyList(), messagesError = "Failed")
+            ChatUiState(isLoading = false, messages = emptyList(), messagesError = "Failed"),
         )
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("Messages could not be loaded").assertIsDisplayed()
         compose.onNodeWithText("No messages yet").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertIsDisplayed()
@@ -72,15 +76,22 @@ class ChatScreenTest {
     @Test fun `selection mode top bar appears when selectedMessages not empty`() {
         val vm = createVm()
         injectChatState(vm, "_selectedMessages", setOf("m1"))
-        injectChatState(vm, "_uiState", ChatUiState(isLoading=false, messages=listOf(MessageEntity(id="m1", chatId="p1", senderId="me", text="Hi", timestamp=0, isFromMe=true))))
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = listOf(MessageEntity(id = "m1", chatId = "p1", senderId = "me", text = "Hi", timestamp = 0, isFromMe = true)),
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("1 selected").assertIsDisplayed()
     }
 
     @Test fun `search mode shows search field`() {
         val vm = createVm()
         injectChatState(vm, "_isSearching", true)
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("Search messages…").assertIsDisplayed()
     }
 
@@ -94,10 +105,10 @@ class ChatScreenTest {
 
     @Test fun `RTL no crash`() {
         val vm = createVm()
-        injectChatState(vm, "_uiState", ChatUiState(isLoading=false, messages=emptyList()))
+        injectChatState(vm, "_uiState", ChatUiState(isLoading = false, messages = emptyList()))
         compose.setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) }
+                DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) }
             }
         }
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
@@ -105,8 +116,92 @@ class ChatScreenTest {
 
     @Test fun `input bar renders peer name when empty and not sending`() {
         val vm = createVm()
-        injectChatState(vm, "_uiState", ChatUiState(isLoading=false, messages=emptyList(), isSending=false))
-        compose.setContent { DxTestThemeChat { ChatScreen(viewModel=vm, peerId="p1", peerName="Ahmed", onBackClick={}) } }
+        injectChatState(vm, "_uiState", ChatUiState(isLoading = false, messages = emptyList(), isSending = false))
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("Ahmed").assertIsDisplayed()
+    }
+
+    @Test fun `double tap on failed message does not swallow the first back press`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages =
+                    listOf(
+                        MessageEntity(
+                            id = "m1",
+                            chatId = "p1",
+                            senderId = "peer",
+                            text = "Hi",
+                            timestamp = 1,
+                            isFromMe = false,
+                            failureState = MessageFailureState.DECRYPTION_FAILED,
+                        ),
+                    ),
+            ),
+        )
+        var backPresses = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+        compose.setContent {
+            DxTestThemeChat {
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = { backPresses++ })
+            }
+        }
+
+        compose
+            .onNodeWithTag("message_failure_state", useUnmergedTree = true)
+            .performTouchInput { doubleClick() }
+        // combinedClickable postpones onClick by doubleTapTimeoutMillis (300ms);
+        // the test clock must pass that window before the handlers run.
+        compose.mainClock.advanceTimeBy(401)
+        compose.runOnIdle { }
+
+        // A failure marker renders no reaction picker, so no overlay may exist.
+        compose.onNodeWithContentDescription("Thumbs up").assertDoesNotExist()
+
+        // The first Back press must reach the screen: an overlay-only reaction
+        // picker handler anchored to the failure marker would swallow it.
+        val dispatcher =
+            requireNotNull(backDispatcher) {
+                "no OnBackPressedDispatcher owner found in the composition"
+            }
+        compose.runOnUiThread { dispatcher.onBackPressed() }
+        compose.runOnIdle { }
+        org.junit.Assert.assertEquals(1, backPresses)
+    }
+
+    @Test fun `double tap on regular message opens the reaction picker`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages =
+                    listOf(
+                        MessageEntity(
+                            id = "m1",
+                            chatId = "p1",
+                            senderId = "peer",
+                            text = "Hi",
+                            timestamp = 1,
+                            isFromMe = false,
+                        ),
+                    ),
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+
+        compose.onNodeWithText("Hi").performTouchInput { doubleClick() }
+        compose.mainClock.advanceTimeBy(401)
+        compose.runOnIdle { }
+
+        // Control for the failure-marker test: the same gesture must open the
+        // picker on a healthy message, so its absence on a failure row is the
+        // guard working, not a dead gesture.
+        compose.onNodeWithContentDescription("Thumbs up").assertIsDisplayed()
     }
 }

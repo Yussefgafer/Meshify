@@ -200,12 +200,16 @@ fun MessageBubble(
                                             horizontal = AppConfig.ChatUi.QUOTE_PADDING_H_DP.dp,
                                             vertical = AppConfig.ChatUi.QUOTE_PADDING_V_DP.dp,
                                         ),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color =
+                                        if (replyMessage?.failureState != null) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
                                 )
                             }
                         }
 
-                        // Caption text
                         message.text?.let {
                             Text(
                                 text = it,

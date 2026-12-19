@@ -10,7 +10,9 @@ import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.dao.PendingMessageDao
+import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.data.local.entity.MessageFailureState
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.util.NotificationHelper
@@ -39,6 +41,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -163,6 +166,9 @@ class ChatRepositoryEncryptedIngestionTest {
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
             assertEquals("decrypted hello", saved.captured.text)
+            val savedChat = slot<ChatEntity>()
+            coVerify { chatDao.insertChat(capture(savedChat)) }
+            assertFalse(savedChat.captured.lastMessageFailed)
             coVerify {
                 transport.sendPayload(
                     "wire-sender",
@@ -175,7 +181,7 @@ class ChatRepositoryEncryptedIngestionTest {
         }
 
     @Test
-    fun encryptedPayload_decryptionFails_savesVisiblePlaceholderWithoutAck() =
+    fun encryptedPayload_decryptionFails_savesMarkedFailureMessageWithoutAck() =
         runTest {
             val cipher = mockk<MessageCipher>(relaxed = true)
             val ciphertext = "bad-cipher".toByteArray()
@@ -194,6 +200,10 @@ class ChatRepositoryEncryptedIngestionTest {
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
             assertEquals("Decryption failed", saved.captured.text)
+            assertEquals(MessageFailureState.DECRYPTION_FAILED, saved.captured.failureState)
+            val savedChat = slot<ChatEntity>()
+            coVerify { chatDao.insertChat(capture(savedChat)) }
+            assertTrue(savedChat.captured.lastMessageFailed)
             coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
         }
 
@@ -273,6 +283,7 @@ class ChatRepositoryEncryptedIngestionTest {
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
             assertEquals("Decryption failed", saved.captured.text)
+            assertEquals(MessageFailureState.DECRYPTION_FAILED, saved.captured.failureState)
             assertFalse(saved.captured.isFromMe)
             coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
         }

@@ -18,6 +18,7 @@ import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
+import com.p2p.meshify.core.data.local.entity.MessageFailureState
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
@@ -771,6 +772,7 @@ class ChatRepositoryImpl(
                             type = MessageType.TEXT,
                             timestamp = payload.timestamp,
                             messageId = payload.id,
+                            failureState = MessageFailureState.DECRYPTION_FAILED,
                         )
                     if (saveResult.isSuccess) {
                         Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
@@ -1085,6 +1087,7 @@ class ChatRepositoryImpl(
         type: MessageType,
         timestamp: Long,
         messageId: String,
+        failureState: MessageFailureState? = null,
     ): Result<Unit> =
         try {
             val existingChat = chatDao.getChatById(peerId)
@@ -1107,6 +1110,7 @@ class ChatRepositoryImpl(
                     timestamp = timestamp,
                     isFromMe = false,
                     status = MessageStatus.SENT,
+                    failureState = failureState,
                 )
             // Chat preview + message row must land together or not at all.
             // insertChat is INSERT OR REPLACE and would zero unreadCount (the
@@ -1116,7 +1120,10 @@ class ChatRepositoryImpl(
                 val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
                 chatDao.insertChat(
                     ChatEntity(peerId, finalName, text ?: "[Media]", timestamp)
-                        .copy(unreadCount = preservedUnread),
+                        // Every other ChatEntity writer builds a fresh entity, so
+                        // this flag resets to false as soon as a normal message
+                        // or handshake replaces the preview.
+                        .copy(unreadCount = preservedUnread, lastMessageFailed = failureState != null),
                 )
                 messageDao.insertMessage(message)
                 chatDao.incrementUnreadCount(peerId)

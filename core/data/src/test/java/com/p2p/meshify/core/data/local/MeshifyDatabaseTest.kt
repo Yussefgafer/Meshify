@@ -1,8 +1,10 @@
 package com.p2p.meshify.core.data.local
 
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import android.content.Context
+import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,8 +14,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * MeshifyDatabaseTest — exercises the RoomDatabase subclass via an
@@ -30,7 +30,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class MeshifyDatabaseTest {
-
     private var db: MeshifyDatabase? = null
 
     @After
@@ -41,7 +40,8 @@ class MeshifyDatabaseTest {
 
     private fun newInMemoryDb(): MeshifyDatabase {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        return Room.inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
+        return Room
+            .inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
             .allowMainThreadQueries()
             .build()
             .also { db = it }
@@ -76,8 +76,11 @@ class MeshifyDatabaseTest {
         kotlinx.coroutines.runBlocking {
             database.chatDao().insertChat(
                 com.p2p.meshify.core.data.local.entity.ChatEntity(
-                    peerId = "probe", peerName = "Probe", lastMessage = null, lastTimestamp = 1L
-                )
+                    peerId = "probe",
+                    peerName = "Probe",
+                    lastMessage = null,
+                    lastTimestamp = 1L,
+                ),
             )
         }
         assertTrue(database.isOpen)
@@ -95,8 +98,8 @@ class MeshifyDatabaseTest {
                     peerId = "peer-1",
                     peerName = "Alice",
                     lastMessage = "hello",
-                    lastTimestamp = 123456L
-                )
+                    lastTimestamp = 123456L,
+                ),
             )
             val fetched = dao.getChatById("peer-1")
             assertNotNull(fetched)
@@ -108,9 +111,11 @@ class MeshifyDatabaseTest {
     @Test
     fun `close makes database not open`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val database = Room.inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        val database =
+            Room
+                .inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
         // Force open via a query so isOpen is meaningful.
         database.openHelper.writableDatabase
         assertTrue(database.isOpen)
@@ -123,23 +128,30 @@ class MeshifyDatabaseTest {
     @Test
     fun `reopen after close creates new independent database`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val db1 = Room.inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        val db1 =
+            Room
+                .inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
         kotlinx.coroutines.runBlocking {
             db1.chatDao().insertChat(
                 com.p2p.meshify.core.data.local.entity.ChatEntity(
-                    peerId = "p1", peerName = "A", lastMessage = null, lastTimestamp = 1L
-                )
+                    peerId = "p1",
+                    peerName = "A",
+                    lastMessage = null,
+                    lastTimestamp = 1L,
+                ),
             )
         }
         db1.close()
         assertTrue(db1.isOpen.not())
 
         // A fresh in-memory instance starts empty (different DB file).
-        db = Room.inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        db =
+            Room
+                .inMemoryDatabaseBuilder(context, MeshifyDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
         kotlinx.coroutines.runBlocking {
             val found = db!!.chatDao().getChatById("p1")
             assertTrue("fresh in-memory DB must be empty", found == null)
@@ -159,6 +171,18 @@ class MeshifyDatabaseTest {
     }
 
     @Test
+    fun `MIGRATION_8_9 has correct version bounds`() {
+        assertEquals(8, MeshifyDatabase.MIGRATION_8_9.startVersion)
+        assertEquals(9, MeshifyDatabase.MIGRATION_8_9.endVersion)
+    }
+
+    @Test
+    fun `MIGRATION_9_10 has correct version bounds`() {
+        assertEquals(9, MeshifyDatabase.MIGRATION_9_10.startVersion)
+        assertEquals(10, MeshifyDatabase.MIGRATION_9_10.endVersion)
+    }
+
+    @Test
     fun `runInTransaction executes block`() {
         val database = newInMemoryDb()
         var executed = false
@@ -174,8 +198,11 @@ class MeshifyDatabaseTest {
         kotlinx.coroutines.runBlocking {
             database.chatDao().insertChat(
                 com.p2p.meshify.core.data.local.entity.ChatEntity(
-                    peerId = "p-clear", peerName = "Bob", lastMessage = "hi", lastTimestamp = 9L
-                )
+                    peerId = "p-clear",
+                    peerName = "Bob",
+                    lastMessage = "hi",
+                    lastTimestamp = 9L,
+                ),
             )
             assertNotNull(database.chatDao().getChatById("p-clear"))
             database.clearAllTables()

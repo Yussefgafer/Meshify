@@ -69,6 +69,7 @@
     <string name="chat_status_online">Online</string>
     <string name="chat_status_offline">Offline</string>
     <string name="chat_message_deleted">This message was deleted</string>
+    <string name="chat_message_decryption_failed">Couldn\'t decrypt this message</string>
     <string name="chat_message_you">You</string>
     
     <!-- Developer Screen -->

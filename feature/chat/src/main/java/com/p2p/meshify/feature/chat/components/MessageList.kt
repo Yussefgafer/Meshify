@@ -2,6 +2,7 @@ package com.p2p.meshify.feature.chat.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +31,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
@@ -90,7 +93,8 @@ private fun buildDayGroups(
  * Per-row enter/exit animations were removed: with a 100-message window and
  * history prepends they started N transitions at once and kept deleted rows in
  * the layout while they animated out. Rows are keyed by id and typed by message
- * type, so a page prepend is a single diff pass.
+ * type (failed-decryption rows type as "failure"), so a page prepend is a single
+ * diff pass.
  *
  * @param messages Full message window (including locally-deleted rows, which are filtered here)
  * @param isLoading Whether initial load is in progress (controls empty state visibility)
@@ -291,34 +295,102 @@ private fun LazyListScope.messageItems(
     itemsIndexed(
         messages,
         key = { _, m -> m.id },
-        contentType = { _, m -> m.type },
+        contentType = { _, m -> if (m.failureState != null) "failure" else m.type },
     ) { _, message ->
         val replyMessage =
             message.replyToId?.let { replyById[it] }
                 ?: message.replyToId?.let { messageById[it] }
         val attachments = message.groupId?.let { attachmentsByGroupId[it] } ?: emptyList()
 
-        MessageBubble(
-            message = message,
-            replyMessage = replyMessage,
-            attachments = attachments,
-            peerName = peerName,
-            isSelected = message.id in selectedMessages,
-            uploadProgress = uploadProgressMap[message.id],
-            transportType = transportUsed[message.id],
-            mediaAvailable = mediaAvailability[message.id] ?: true,
-            onLongClick = { onLongClick(message) },
-            onClick = { onClick(message) },
-            onDoubleClick = { onDoubleClick(message) },
-            onImageClick = onImageClick,
-            onReactionClick = { reaction -> onReaction(message.id, reaction) },
-            showReactionPicker = message.id == reactionPickerFor,
-            reactionOptions = reactionOptions,
-            reactionLabels = reactionLabels,
-            onReactionSelected = { reaction -> onReaction(message.id, reaction) },
-            isJumpHighlighted = message.id == jumpTargetId,
-            onCancelUpload = onCancelUpload,
-        )
+        if (message.failureState != null) {
+            MessageFailurePill(
+                message = message,
+                isSelected = message.id in selectedMessages,
+                isJumpHighlighted = message.id == jumpTargetId,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onDoubleClick = onDoubleClick,
+            )
+        } else {
+            MessageBubble(
+                message = message,
+                replyMessage = replyMessage,
+                attachments = attachments,
+                peerName = peerName,
+                isSelected = message.id in selectedMessages,
+                uploadProgress = uploadProgressMap[message.id],
+                transportType = transportUsed[message.id],
+                mediaAvailable = mediaAvailability[message.id] ?: true,
+                onLongClick = { onLongClick(message) },
+                onClick = { onClick(message) },
+                onDoubleClick = { onDoubleClick(message) },
+                onImageClick = onImageClick,
+                onReactionClick = { reaction -> onReaction(message.id, reaction) },
+                showReactionPicker = message.id == reactionPickerFor,
+                reactionOptions = reactionOptions,
+                reactionLabels = reactionLabels,
+                onReactionSelected = { reaction -> onReaction(message.id, reaction) },
+                isJumpHighlighted = message.id == jumpTargetId,
+                onCancelUpload = onCancelUpload,
+            )
+        }
         Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
+    }
+}
+
+/**
+ * Centered standalone marker for a message that failed decryption. It is a
+ * message row like any other: the same click, long-click and double-click
+ * handlers are wired so the context menu (copy, delete, reply) and selection
+ * still work. No reaction picker is offered because the pill has no surface
+ * to render one on.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageFailurePill(
+    message: MessageEntity,
+    isSelected: Boolean,
+    isJumpHighlighted: Boolean,
+    onClick: (MessageEntity) -> Unit,
+    onLongClick: (MessageEntity) -> Unit,
+    onDoubleClick: (MessageEntity) -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { onClick(message) },
+                    onLongClick = { onLongClick(message) },
+                    onDoubleClick = { onDoubleClick(message) },
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = MeshifyDesignSystem.Shapes.Pill,
+            color =
+                if (isSelected || isJumpHighlighted) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                },
+            contentColor =
+                if (isSelected || isJumpHighlighted) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                },
+            modifier = Modifier.testTag("message_failure_state"),
+        ) {
+            Text(
+                text = stringResource(R.string.chat_message_decryption_failed),
+                style = MaterialTheme.typography.labelMedium,
+                modifier =
+                    Modifier.padding(
+                        horizontal = MeshifyDesignSystem.Spacing.Md,
+                        vertical = MeshifyDesignSystem.Spacing.Xs,
+                    ),
+            )
+        }
     }
 }

@@ -4,19 +4,20 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 import java.util.UUID
+import com.p2p.meshify.domain.model.MessageType as DomainMessageType
 
 @Entity(
     tableName = "chats",
-    indices = [Index(value = ["lastTimestamp"])]
+    indices = [Index(value = ["lastTimestamp"])],
 )
 data class ChatEntity(
     @PrimaryKey val peerId: String,
     val peerName: String,
     val lastMessage: String?,
     val lastTimestamp: Long,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val lastMessageFailed: Boolean = false,
 )
 
 @Entity(
@@ -28,8 +29,8 @@ data class ChatEntity(
         Index(value = ["status"]),
         // CRITICAL FIX: Add index on groupId for faster grouped message queries
         // This reduces O(n) scan to O(1) lookup when fetching attachments by groupId
-        Index(value = ["groupId"])
-    ]
+        Index(value = ["groupId"]),
+    ],
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -47,7 +48,8 @@ data class MessageEntity(
     val deletedBy: String? = null,
     val reaction: String? = null,
     val replyToId: String? = null,
-    val groupId: String? = null
+    val groupId: String? = null,
+    val failureState: MessageFailureState? = null,
 )
 
 @Entity(
@@ -57,16 +59,16 @@ data class MessageEntity(
             entity = MessageEntity::class,
             parentColumns = ["id"],
             childColumns = ["messageId"],
-            onDelete = ForeignKey.CASCADE
-        )
+            onDelete = ForeignKey.CASCADE,
+        ),
     ],
-    indices = [Index(value = ["messageId"])]
+    indices = [Index(value = ["messageId"])],
 )
 data class MessageAttachmentEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val type: DomainMessageType,
-    val messageId: String? = null,  // Nullable to work around KSP type inference bug
-    val filePath: String
+    val messageId: String? = null, // Nullable to work around KSP type inference bug
+    val filePath: String,
 )
 
 @Entity(tableName = "pending_messages")
@@ -80,9 +82,19 @@ data class PendingMessageEntity(
     var status: MessageStatus = MessageStatus.QUEUED,
     var retryCount: Int = 0,
     val maxRetries: Int = 3,
-    val encryptedPayload: ByteArray? = null
+    val encryptedPayload: ByteArray? = null,
 )
 
 enum class MessageStatus {
-    QUEUED, SENDING, SENT, DELIVERED, READ, FAILED, RECEIVED
+    QUEUED,
+    SENDING,
+    SENT,
+    DELIVERED,
+    READ,
+    FAILED,
+    RECEIVED,
+}
+
+enum class MessageFailureState {
+    DECRYPTION_FAILED,
 }
