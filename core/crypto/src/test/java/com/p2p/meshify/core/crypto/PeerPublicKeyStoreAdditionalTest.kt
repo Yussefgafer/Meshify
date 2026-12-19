@@ -5,6 +5,7 @@ import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadKeyTemplates
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
+import com.p2p.meshify.core.config.AppConfig
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -198,6 +199,11 @@ class PeerPublicKeyStoreAdditionalTest {
             val result = store.awaitKey("ghost")
             assertNull(result)
         }
+
+    @Test
+    fun awaitKey_defaultTimeout_isBoundedToShortWait() {
+        assertEquals(1_500L, AppConfig.PEER_KEY_WAIT_TIMEOUT_MS)
+    }
 
     @Test
     fun awaitKey_returnsImmediatelyIfKeyAlreadyKnown() =

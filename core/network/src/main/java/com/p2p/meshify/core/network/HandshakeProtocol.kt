@@ -132,9 +132,10 @@ object HandshakeProtocol {
     /**
      * Builds our own handshake payload, including our public key when available.
      * Returns null when encryption is configured but our public key cannot be
-     * read (e.g. the Android Keystore master key was invalidated): sending a
-     * keyless handshake would make the receiver mark us as a plaintext-only
-     * peer and delete the key it already has for us. The caller skips the send.
+     * read (e.g. the Android Keystore master key was invalidated): a receiver
+     * that has no key for us would mark us as not supporting encryption,
+     * while a receiver that already pinned our key keeps it. The caller skips
+     * the send.
      */
     fun buildPayload(
         senderId: String,

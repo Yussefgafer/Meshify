@@ -1166,7 +1166,8 @@ class ChatRepositoryImpl(
             )
 
         // encryptOrRollback inserts a placeholder chat+message row, attempts
-        // encryption outside any transaction (may wait up to 4s for the peer key),
+        // encryption outside any transaction (the peer-key wait is bounded by
+        // AppConfig.PEER_KEY_WAIT_TIMEOUT_MS),
         // then on failure deletes the message row and either deletes the chat row
         // (new peer) or restores the prior chat row (existing peer). A crash between
         // the insert and the rollback leaves both rows orphaned.
@@ -1268,8 +1269,9 @@ class ChatRepositoryImpl(
      * - roll back the placeholder rows and return `Result.failure(typedException)` so
      *   the caller surfaces the error to the UI.
      *
-     * The insert runs in its own transaction; encryption runs OUTSIDE it (bounded at
-     * 4s by the peer-key wait) so the DB writer lock is never held during the network
+     * The insert runs in its own transaction; encryption runs OUTSIDE it (the
+     * peer-key wait is bounded by AppConfig.PEER_KEY_WAIT_TIMEOUT_MS) so the DB
+     * writer lock is never held during the network
      * wait; rollback — if encryption fails — runs in a second transaction and restores
      * the chat row exactly (deleted if new peer, restored from the prior snapshot if
      * already existed). A crash or cancellation between the insert and the rollback can
@@ -1294,7 +1296,8 @@ class ChatRepositoryImpl(
             messageDao.insertMessage(message)
         }
 
-        // Phase 2: Encrypt outside transaction (may wait for peer key up to 4s).
+        // Encrypt outside the transaction; the peer-key wait is bounded by
+        // AppConfig.PEER_KEY_WAIT_TIMEOUT_MS.
         // TEXT is never put on the wire as a plaintext envelope; no cipher means
         // the send fails closed and the placeholder rows are rolled back.
         return try {

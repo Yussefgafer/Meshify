@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.crypto.CryptoException
+import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
@@ -372,6 +374,52 @@ class ChatViewModelTest {
             assertFalse(vm.uiState.value.isSending)
         }
 
+    @Test
+    fun `sendMessage — crypto failure shows a localized message without the raw exception text`() =
+        runTest {
+            every { context.getString(any<Int>(), any()) } answers {
+                "str_${firstArg<Int>()}:${secondArg<Array<out Any?>>().firstOrNull()}"
+            }
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } returns
+                Result.failure(CryptoException("Failed to encrypt message for peer peer-1"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onInputChanged("will-fail")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            val expected =
+                "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
+                    ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
+            assertEquals(expected, vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.sendError.orEmpty().contains("peer-1"))
+        }
+
+    @Test
+    fun `sendMessage — thrown unexpected exception shows a localized message without the raw text`() =
+        runTest {
+            every { context.getString(any<Int>(), any()) } answers {
+                "str_${firstArg<Int>()}:${secondArg<Array<out Any?>>().firstOrNull()}"
+            }
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } throws
+                IllegalStateException("internal failure for peer-1")
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onInputChanged("will-throw")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            val expected =
+                "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
+                    ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
+            assertEquals(expected, vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.sendError.orEmpty().contains("peer-1"))
+        }
+
     // ===== retryFailedMessage =====
 
     @Test
@@ -439,6 +487,25 @@ class ChatViewModelTest {
             // The row stays FAILED so the user can retry once the peer advertises a key.
             assertEquals("msg-y", vm.uiState.value.failedMessageId)
             assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `retryFailedMessage — pending peer key surfaces the key-pending message and keeps the failed message id`() =
+        runTest {
+            coEvery { repository.retryFailedMessage(any(), any()) } returns
+                Result.failure(PeerPublicKeyUnavailableException("peer-1"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_encryption_key_pending}",
+                vm.uiState.value.sendError,
+            )
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
         }
 
     // ===== deleteMessage / deleteSelectedMessages =====
@@ -585,6 +652,50 @@ class ChatViewModelTest {
             runCurrent()
 
             coVerify(exactly = 0) { repository.markMessageFailed(any()) }
+        }
+
+    @Test
+    fun `sendFileWithProgress — failure shows a localized message without the raw exception text`() =
+        runTest {
+            every { context.getString(any<Int>(), any()) } answers {
+                "str_${firstArg<Int>()}:${secondArg<Array<out Any?>>().firstOrNull()}"
+            }
+            coEvery { repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+                Result.failure(CryptoException("Failed to encrypt message for peer peer-1"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.sendFileWithProgress("upload-fail", File("photo.jpg"), DomainMessageType.IMAGE)
+            advanceUntilIdle()
+
+            val expected =
+                "str_${com.p2p.meshify.core.common.R.string.error_file_send_failed}" +
+                    ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
+            assertEquals(expected, vm.uiState.value.uploadError)
+            assertFalse(vm.uiState.value.uploadError.orEmpty().contains("peer-1"))
+        }
+
+    @Test
+    fun `sendFileWithProgress — thrown exception shows a localized message without the raw text`() =
+        runTest {
+            every { context.getString(any<Int>(), any()) } answers {
+                "str_${firstArg<Int>()}:${secondArg<Array<out Any?>>().firstOrNull()}"
+            }
+            coEvery { repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any()) } throws
+                CryptoException("Failed to encrypt message for peer peer-1")
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.sendFileWithProgress("upload-throw", File("photo.jpg"), DomainMessageType.IMAGE)
+            advanceUntilIdle()
+
+            val expected =
+                "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
+                    ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
+            assertEquals(expected, vm.uiState.value.uploadError)
+            assertFalse(vm.uiState.value.uploadError.orEmpty().contains("peer-1"))
         }
 
     @Test

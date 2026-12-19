@@ -330,7 +330,11 @@ class ChatViewModel
                             SecurityEvent.EventType.MESSAGE_SEND_FAILED -> {
                                 _uiState.update {
                                     it.copy(
-                                        sendError = context.getString(R.string.error_message_send_failed, event.reason),
+                                        sendError =
+                                            context.getString(
+                                                R.string.error_message_send_failed,
+                                                context.getString(R.string.error_unknown),
+                                            ),
                                         failedMessageId = event.messageId.ifBlank { null },
                                     )
                                 }
@@ -526,12 +530,7 @@ class ChatViewModel
                         val attachments = state.stagedAttachments.map { it.bytes to it.type }
                         val result = repository.sendGroupedMessage(peerId, peerName, state.inputText, attachments, state.replyTo?.id)
                         if (result.isFailure) {
-                            val errorMessage =
-                                context
-                                    .getString(
-                                        R.string.error_message_send_failed,
-                                        result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                                    )
+                            val errorMessage = sendFailureMessage(result.exceptionOrNull())
                             // Albums have no single replayable payload — no Retry id offered
                             _uiState.update {
                                 it.copy(isSending = false, sendError = errorMessage, inputText = state.inputText, failedMessageId = null)
@@ -589,12 +588,7 @@ class ChatViewModel
                                 }
                                 return@launch
                             }
-                            val errorMessage =
-                                context
-                                    .getString(
-                                        R.string.error_message_send_failed,
-                                        result.exceptionOrNull()?.message ?: context.getString(R.string.error_unknown),
-                                    )
+                            val errorMessage = sendFailureMessage(result.exceptionOrNull())
                             val failedId = resolveFailedMessageId()
                             _uiState.update {
                                 it
@@ -643,8 +637,7 @@ class ChatViewModel
                             }
 
                             else -> {
-                                context
-                                    .getString(R.string.error_message_send_failed, e.message ?: context.getString(R.string.error_unknown))
+                                sendFailureMessage(e)
                             }
                         }
                     val failedId = if (hasAttachments) null else resolveFailedMessageId()
@@ -677,18 +670,7 @@ class ChatViewModel
                     val result = chatRepo.retryFailedMessage(messageId, peerName)
                     if (result.isFailure) {
                         val cause = result.exceptionOrNull()
-                        // A peer that advertised no key cannot receive an encrypted
-                        // message; refuse with the localized message instead of the
-                        // internal exception text.
-                        val errorMessage =
-                            if (cause is PeerUnsupportedEncryptionException) {
-                                context.getString(R.string.error_peer_encryption_unsupported)
-                            } else {
-                                context.getString(
-                                    R.string.error_message_send_failed,
-                                    cause?.message ?: context.getString(R.string.error_unknown),
-                                )
-                            }
+                        val errorMessage = sendFailureMessage(cause)
                         _uiState.update {
                             it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
                         }
@@ -699,17 +681,41 @@ class ChatViewModel
                     throw e
                 } catch (e: Exception) {
                     Logger.e("ChatViewModel -> Retry failed for message $messageId", e)
-                    val errorMessage =
-                        context.getString(
-                            R.string.error_message_send_failed,
-                            e.message ?: context.getString(R.string.error_unknown),
-                        )
+                    val errorMessage = sendFailureMessage(e)
                     _uiState.update {
                         it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
                     }
                 }
             }
         }
+
+        /**
+         * Maps a send failure to a localized, user-facing message. Raw exception
+         * text is never shown: crypto exceptions embed internal peer ids in
+         * fixed English text, so only the typed causes get a dedicated string
+         * and everything else falls back to a localized generic message.
+         */
+        private fun sendFailureMessage(cause: Throwable?): String =
+            when (cause) {
+                is KeystoreUnavailableException -> {
+                    context.getString(R.string.error_device_identity_unavailable)
+                }
+
+                is PeerUnsupportedEncryptionException -> {
+                    context.getString(R.string.error_peer_encryption_unsupported)
+                }
+
+                is PeerPublicKeyUnavailableException -> {
+                    context.getString(R.string.error_encryption_key_pending)
+                }
+
+                else -> {
+                    context.getString(
+                        R.string.error_message_send_failed,
+                        context.getString(R.string.error_unknown),
+                    )
+                }
+            }
 
         /**
          * P0-08: Id of the most recent outgoing message persisted as FAILED —
@@ -845,7 +851,7 @@ class ChatViewModel
                                 _uploadProgress.update { current ->
                                     current - messageId
                                 }
-                            }.onFailure { error ->
+                            }.onFailure {
                                 // Remove from progress map on failure
                                 _uploadProgress.update { current ->
                                     current - messageId
@@ -861,7 +867,7 @@ class ChatViewModel
                                             uploadError =
                                                 context.getString(
                                                     R.string.error_file_send_failed,
-                                                    error.message ?: context.getString(R.string.error_unknown),
+                                                    context.getString(R.string.error_unknown),
                                                 ),
                                         )
                                     }
@@ -887,7 +893,7 @@ class ChatViewModel
                                         context
                                             .getString(
                                                 R.string.error_message_send_failed,
-                                                e.message ?: context.getString(R.string.error_unknown),
+                                                context.getString(R.string.error_unknown),
                                             ),
                                 )
                         }

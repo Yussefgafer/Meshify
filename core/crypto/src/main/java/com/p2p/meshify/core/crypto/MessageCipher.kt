@@ -21,7 +21,7 @@ sealed class EncryptResult {
 
     /**
      * Peer explicitly signaled it does not support encryption (e.g. handshake without public key).
-     * Caller must not send automatically; requires explicit unencrypted user action.
+     * The caller must refuse the send; there is no unencrypted fallback.
      */
     data object PeerDoesNotSupportEncryption : EncryptResult()
 }

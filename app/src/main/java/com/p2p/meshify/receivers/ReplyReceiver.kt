@@ -13,6 +13,9 @@ import androidx.core.app.RemoteInput
 import com.p2p.meshify.MeshifyApp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.common.util.RateLimiter
+import com.p2p.meshify.core.crypto.KeystoreUnavailableException
+import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
+import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.core.util.Logger
 import kotlinx.coroutines.CoroutineScope
@@ -309,8 +312,10 @@ class ReplyReceiver : BroadcastReceiver() {
                             is java.net.SocketTimeoutException,
                             is java.io.IOException -> context.getString(R.string.error_reply_network)
                             is java.security.GeneralSecurityException -> context.getString(R.string.error_reply_security)
-                            null -> context.getString(R.string.error_reply_send_failed)
-                            else -> error.message ?: context.getString(R.string.error_reply_send_failed)
+                            is KeystoreUnavailableException -> context.getString(R.string.error_device_identity_unavailable)
+                            is PeerUnsupportedEncryptionException -> context.getString(R.string.error_peer_encryption_unsupported)
+                            is PeerPublicKeyUnavailableException -> context.getString(R.string.error_encryption_key_pending)
+                            else -> context.getString(R.string.error_reply_send_failed)
                         }
                         Logger.e("ReplyReceiver -> Send failed: $errorMessage")
                         showReplyErrorNotification(context, errorMessage, chatId, sanitizedText)
@@ -325,7 +330,10 @@ class ReplyReceiver : BroadcastReceiver() {
                     is java.net.SocketTimeoutException,
                     is java.io.IOException -> context.getString(R.string.error_reply_network)
                     is java.security.GeneralSecurityException -> context.getString(R.string.error_reply_security)
-                    else -> e.message ?: context.getString(R.string.error_reply_unknown)
+                    is KeystoreUnavailableException -> context.getString(R.string.error_device_identity_unavailable)
+                    is PeerUnsupportedEncryptionException -> context.getString(R.string.error_peer_encryption_unsupported)
+                    is PeerPublicKeyUnavailableException -> context.getString(R.string.error_encryption_key_pending)
+                    else -> context.getString(R.string.error_reply_unknown)
                 }
                 showReplyErrorNotification(context, errorMessage, chatId, sanitizedText)
                 // Schedule retry with exponential backoff

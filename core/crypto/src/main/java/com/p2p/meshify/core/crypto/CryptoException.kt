@@ -28,9 +28,7 @@ class CryptoVerificationException(
 
 /**
  * Thrown when a peer's handshake explicitly signaled it does not support
- * encryption. The crypto contract is that the caller MUST NOT send
- * automatically in this case — the user must explicitly opt in to send the
- * message unencrypted.
+ * encryption. The caller must refuse the send; no plaintext fallback exists.
  */
 class PeerUnsupportedEncryptionException(
     val peerId: String,

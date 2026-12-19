@@ -164,10 +164,10 @@ object AppConfig {
     const val DISCOVERY_SCAN_INTERVAL_MS = 60_000L // Increased from 30s to 60s to reduce frequent restarts
 
     // Crypto
-    // How long a send waits for a peer's public key to arrive (in-flight handshake)
-    // before giving up and surfacing the "key pending" state. Bounded so a missing
-    // key never blocks the send path indefinitely.
-    const val PEER_KEY_WAIT_TIMEOUT_MS: Long = 4_000L
+    // How long a send waits for a peer's public key to arrive. The wait only
+    // covers an in-flight handshake; a slower handshake surfaces the existing
+    // key-pending retry state instead of holding the send.
+    const val PEER_KEY_WAIT_TIMEOUT_MS: Long = 1_500L
 
     // Handshake replies are written on a background coroutine: SocketManager may
     // spend ~5s opening a fresh TCP connection, and the LAN ingress collector is

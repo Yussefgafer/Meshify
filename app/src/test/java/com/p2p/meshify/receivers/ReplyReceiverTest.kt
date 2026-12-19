@@ -7,6 +7,8 @@ import androidx.core.app.RemoteInput
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.MeshifyApp
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.crypto.CryptoException
+import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.util.NotificationHelper
@@ -299,6 +301,68 @@ class ReplyReceiverTest {
         receiver.onReceive(context, intent)
         testScheduler.advanceUntilIdle()
         assertEquals(context.getString(R.string.error_reply_network), last.last())
+    }
+
+    @Test
+    fun `repository pending key failure shows key pending error`() {
+        every { notificationHelper.verifyReplySignature(any(), any(), any()) } returns true
+        coEvery { chatDao.getChatById("c1") } returns ChatEntity(
+            peerId = "c1",
+            peerName = "peer-1",
+            lastMessage = null,
+            lastTimestamp = 0L
+        )
+        coEvery { repository.sendMessage("c1", "peer-1", "hello p2p", null) } returns kotlin.Result.failure(
+            PeerPublicKeyUnavailableException("peer-1")
+        )
+
+        val last = mutableListOf<String?>()
+        receiver.errorNotificationSink = { _, text -> last += text }
+        val intent = buildValidReplyIntent(chatId = "c1", text = "hello p2p")
+        receiver.onReceive(context, intent)
+        testScheduler.advanceUntilIdle()
+        assertEquals(context.getString(R.string.error_encryption_key_pending), last.last())
+    }
+
+    @Test
+    fun `repository plain crypto failure shows generic send failed error`() {
+        every { notificationHelper.verifyReplySignature(any(), any(), any()) } returns true
+        coEvery { chatDao.getChatById("c1") } returns ChatEntity(
+            peerId = "c1",
+            peerName = "peer-1",
+            lastMessage = null,
+            lastTimestamp = 0L
+        )
+        coEvery { repository.sendMessage("c1", "peer-1", "hello p2p", null) } returns kotlin.Result.failure(
+            CryptoException("Failed to encrypt message for peer peer-1")
+        )
+
+        val last = mutableListOf<String?>()
+        receiver.errorNotificationSink = { _, text -> last += text }
+        val intent = buildValidReplyIntent(chatId = "c1", text = "hello p2p")
+        receiver.onReceive(context, intent)
+        testScheduler.advanceUntilIdle()
+        assertEquals(context.getString(R.string.error_reply_send_failed), last.last())
+    }
+
+    @Test
+    fun `repository thrown plain crypto failure shows generic unknown error`() {
+        every { notificationHelper.verifyReplySignature(any(), any(), any()) } returns true
+        coEvery { chatDao.getChatById("c1") } returns ChatEntity(
+            peerId = "c1",
+            peerName = "peer-1",
+            lastMessage = null,
+            lastTimestamp = 0L
+        )
+        coEvery { repository.sendMessage("c1", "peer-1", "hello p2p", null) } throws
+            CryptoException("Failed to encrypt message for peer peer-1")
+
+        val last = mutableListOf<String?>()
+        receiver.errorNotificationSink = { _, text -> last += text }
+        val intent = buildValidReplyIntent(chatId = "c1", text = "hello p2p")
+        receiver.onReceive(context, intent)
+        testScheduler.advanceUntilIdle()
+        assertEquals(context.getString(R.string.error_reply_unknown), last.last())
     }
 
     @Test
