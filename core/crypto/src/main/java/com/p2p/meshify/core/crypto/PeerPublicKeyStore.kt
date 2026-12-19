@@ -12,9 +12,11 @@ import com.p2p.meshify.core.util.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -41,7 +43,18 @@ class PeerPublicKeyStore(
     private val signingFingerprints = ConcurrentHashMap<String, String>()
     private val pendingWaiters = ConcurrentHashMap<String, CopyOnWriteArrayList<CompletableDeferred<KeysetHandle>>>()
     private val knownUnsupportedPeers = ConcurrentHashMap.newKeySet<String>()
-    private val peerLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    // Fixed striped locks instead of one lock per peer. Evicting a per-peer
+    // lock from a map is unsafe: two threads could then create two different
+    // locks for the same peer and lose mutual exclusion between them. A
+    // fixed-size array bounds lock memory no matter how many peer ids the
+    // transport observes. Two peers can share a stripe; that only affects
+    // contention, never correctness, because no code path in this class
+    // holds two peer locks at once: store, storeSigningKey, applyHandshake,
+    // acceptChangedKey, rejectChangedKey, markPeerAsUnsupported and
+    // isKnownUnsupported each take exactly one stripe, and awaitKey only
+    // takes a stripe through isKnownUnsupported without holding another.
+    private val lockStripes = Array(LOCK_STRIPES) { ReentrantLock() }
 
     // Rejected or pending keys retained until the user explicitly decides.
     // The conflict branches of store()/storeSigningKey() write this tracker;
@@ -49,7 +62,7 @@ class PeerPublicKeyStore(
     // consume it.
     private val pendingKeyChanges = PeerPendingKeyChanges()
 
-    private fun peerLock(peerId: String) = peerLocks.getOrPut(peerId) { ReentrantLock() }
+    private fun peerLock(peerId: String): ReentrantLock = lockStripes[Math.floorMod(peerId.hashCode(), LOCK_STRIPES)]
 
     /**
      * Pins the first valid key seen for a peer. Only a single public ECIES
@@ -100,6 +113,11 @@ class PeerPublicKeyStore(
 
         knownUnsupportedPeers.remove(peerId)
         pendingKeyChanges.remove(peerId)
+        // The pinned key must be written to knownKeys before the waiter list
+        // below is removed and completed. Otherwise an awaitKey call that
+        // registers a waiter in between store() writing the key and
+        // completing the waiters could see neither the key on its re-check
+        // nor a completed waiter, and time out with the key already available.
         knownKeys[peerId] = handle
         keyFingerprints[peerId] = fingerprint
         pendingWaiters.remove(peerId)?.forEach { waiter ->
@@ -300,6 +318,10 @@ class PeerPublicKeyStore(
                 return@withLock false
             }
             pending.encryptionKey?.let { handle ->
+                // Same ordering rule as storeLocked(): write the accepted key
+                // to knownKeys before removing and completing the waiter
+                // list, so an awaitKey that registers in between always pairs
+                // its re-check with a visible key.
                 knownKeys[peerId] = handle
                 keyFingerprints[peerId] = fingerprintOf(handle)
                 pendingWaiters.remove(peerId)?.forEach { waiter ->
@@ -348,6 +370,13 @@ class PeerPublicKeyStore(
             knownSigningKeys.remove(peerId)
             signingFingerprints.remove(peerId)
             pendingKeyChanges.remove(peerId)
+            // Cancelling the waiters here, under the same peer lock that
+            // isKnownUnsupported() takes, is what makes awaitKey's wake
+            // classification safe: a waiter already suspended wakes with a
+            // CancellationException from its cancelled deferred and is then
+            // classified by caller activity plus the current store state
+            // (see the catch in awaitKey), while a waiter registering after
+            // this block sees the unsupported flag on its re-check.
             knownUnsupportedPeers.add(peerId)
             pendingWaiters.remove(peerId)?.forEach { it.cancel() }
         }
@@ -376,7 +405,13 @@ class PeerPublicKeyStore(
         val list = pendingWaiters.getOrPut(peerId) { CopyOnWriteArrayList() }
         list.add(deferred)
 
-        // Re-check to avoid race condition where store() occurred before registering waiter
+        // Re-check after registering the waiter to avoid the race where
+        // store() wrote the key before this waiter was added to the list.
+        // This pairs with the write order in storeLocked() and
+        // acceptChangedKey(), which publish the key to knownKeys before
+        // removing and completing any registered waiters: either this
+        // re-check sees the key, or this waiter is already in the list the
+        // writer drains, so no wakeup can be lost.
         knownKeys[peerId]?.let {
             list.remove(deferred)
             if (list.isEmpty()) pendingWaiters.remove(peerId, list)
@@ -393,15 +428,36 @@ class PeerPublicKeyStore(
             try {
                 deferred.await()
             } catch (e: CancellationException) {
-                // The waiter may have been cancelled by markPeerAsUnsupported()
-                // when the peer was marked unsupported during our wait. This is
-                // a normal null-result case, not a caller cancellation. A genuine
-                // caller cancellation (scope cancelled) re-throws.
-                if (isKnownUnsupported(peerId)) null else throw e
+                // A waiter already suspended when markPeerAsUnsupported()
+                // cancels its deferred wakes here with that deferred's
+                // CancellationException, while this coroutine itself may
+                // still be active. Classify by caller activity plus current
+                // store state, not by the flag alone: the activity check
+                // comes FIRST because a genuine caller cancellation and the
+                // withTimeoutOrNull timeout both cancel this coroutine, so
+                // rethrowing the same e preserves caller cancellation and
+                // lets withTimeoutOrNull convert its own timeout into null.
+                // When this coroutine is still active, the unsupported
+                // check (which acquires the stripe, waiting out any
+                // in-progress store) must precede reading knownKeys: reading
+                // the key first could race the window where a store has
+                // cleared the flag but not yet written the key. Once the
+                // flag check returns false, knownKeys holds the pinned key
+                // if a store completed after the cancel landed, and
+                // returning it matches what that store tried to deliver.
+                // The final throw is defensive: the flag is cleared only by
+                // storeLocked(), which pins under the same lock, so no
+                // current writer can leave flag-clear with no key.
+                if (!currentCoroutineContext().isActive) throw e
+                if (isKnownUnsupported(peerId)) null else knownKeys[peerId] ?: throw e
             } finally {
                 list.remove(deferred)
                 if (list.isEmpty()) pendingWaiters.remove(peerId, list)
             }
         }
+    }
+
+    private companion object {
+        const val LOCK_STRIPES = 64
     }
 }
