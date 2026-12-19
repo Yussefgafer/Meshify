@@ -154,13 +154,15 @@ class PeerPublicKeyStoreAdditionalTest {
         }
 
     @Test
-    fun markPeerAsUnsupported_thenStore_clearsUnsupportedAndStoresKey() {
+    fun markPeerAsUnsupported_thenStore_doesNotReplacePinnedKey() {
+        val pinned = exportPublicBase64(generateKeyset())
+        assertEquals(PeerKeyStoreResult.Stored, store.store("p1", pinned))
         store.markPeerAsUnsupported("p1")
-        assertTrue(store.isKnownUnsupported("p1"))
-        store.store("p1", exportPublicBase64(generateKeyset()))
         assertFalse(store.isKnownUnsupported("p1"))
-        assertTrue(store.hasKnownKey("p1"))
-        assertNotNull(store.getIfKnown("p1"))
+        val differing = exportPublicBase64(generateKeyset())
+        assertNotEquals(pinned, differing)
+        assertEquals(PeerKeyStoreResult.Conflict, store.store("p1", differing))
+        assertEquals(pinned, exportKeyBase64(store.getIfKnown("p1")!!))
     }
 
     @Test

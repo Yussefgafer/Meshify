@@ -352,6 +352,22 @@ class HandshakeProtocolTest {
     }
 
     @Test
+    fun absorb_keylessHandshake_keepsPinnedKey() {
+        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+        val pinned = realPublicKey()
+        val pinnedSigning = realSigningPublicKey()
+        assertEquals(PeerKeyStoreResult.Stored, store.store("peerBob", pinned))
+        assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("peerBob", pinnedSigning))
+
+        HandshakeProtocol.absorb(store, "peerBob", Handshake(name = "Old App"))
+
+        assertTrue(store.hasKnownKey("peerBob"))
+        assertEquals(pinned, exportPublicBase64(store.getIfKnown("peerBob")!!))
+        assertEquals(pinnedSigning, exportPublicBase64(store.getSigningKeyIfKnown("peerBob")!!))
+        assertFalse(store.isKnownUnsupported("peerBob"))
+    }
+
+    @Test
     fun absorb_withNoStoreWired_doesNotThrow() {
         HandshakeProtocol.absorb(null, "peer", Handshake(name = "Nobody"))
     }
