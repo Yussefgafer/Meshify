@@ -2,15 +2,19 @@ name: Meshify Build & Release
 
 on:
   push:
-    branches: [ "master", "main" ]
+    branches: ["master", "main"]
     tags:
-      - 'v*'
+      - "v*"
   pull_request:
-    branches: [ "master", "main" ]
+    branches: ["master", "main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build:
@@ -20,11 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Set up JDK 26
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: '26'
-          distribution: 'temurin'
+          java-version: "21"
+          distribution: "temurin"
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -35,63 +39,94 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
           cache-cleanup: on-success
 
+      - name: Read app version
+        id: version_info
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(awk -F'"' '/versionName =/ {print $2; exit}' app/build.gradle.kts)
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not extract versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Verify tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION_NAME: ${{ steps.version_info.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$TAG_VERSION" != "$VERSION_NAME" ]; then
+            echo "::error::Tag version v$TAG_VERSION does not match app versionName $VERSION_NAME."
+            exit 1
+          fi
+
       - name: Run Lint
         run: ./gradlew lintDebug --build-cache
 
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest --build-cache
 
-      - name: Decode Keystore
+      - name: Decode release keystore
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -z "$KEYSTORE_BASE64" ]; then
-            echo "Decoding keystore..."
-            echo -n "$KEYSTORE_BASE64" | base64 -d > meshify.jks
-            if [ ! -s meshify.jks ]; then
-              echo "::error::Keystore decode produced an empty file. Check KEYSTORE_BASE64 secret."
-              rm -f meshify.jks
-            fi
-          else
-            echo "KEYSTORE_BASE64 is missing. Skipping release signing."
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::KEYSTORE_BASE64, KEYSTORE_PASSWORD, and KEY_PASSWORD secrets are required for release tags."
+            exit 1
+          fi
+          echo -n "$KEYSTORE_BASE64" | base64 -d > meshify.jks
+          if [ ! -s meshify.jks ]; then
+            echo "::error::Keystore decode produced an empty file. Check KEYSTORE_BASE64 secret."
+            rm -f meshify.jks
+            exit 1
           fi
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --build-cache
 
       - name: Build Release APK
-        run: |
-          if [ -f meshify.jks ]; then
-            ./gradlew :app:assembleRelease --build-cache
-          else
-            echo "Keystore file is missing. Skipping release build."
-          fi
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --build-cache
 
-      - name: Get Version info
-        id: version_info
+      - name: Verify release APK is signed
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          VERSION_NAME=$(grep "versionName =" app/build.gradle.kts | awk -F'"' '{print $2}')
-          if [ -z "$VERSION_NAME" ]; then
-            echo "::error::Could not extract versionName from app/build.gradle.kts"
+          set -euo pipefail
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -s "$RELEASE_APK" ]; then
+            echo "::error::Signed release APK was not produced."
             exit 1
           fi
-          echo "version_name=$VERSION_NAME" >> $GITHUB_OUTPUT
-          echo "branch=${GITHUB_REF##*/}" >> $GITHUB_OUTPUT
+          if [ -e "$UNSIGNED_APK" ]; then
+            echo "::error::Unsigned release APK was produced instead of a signed APK."
+            exit 1
+          fi
 
       - name: Prepare Artifacts
+        env:
+          VERSION_NAME: ${{ steps.version_info.outputs.version_name }}
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
+          set -euo pipefail
           mkdir -p build-artifacts
-          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk build-artifacts/Meshify-Debug-${{ steps.version_info.outputs.version_name }}.apk
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$DEBUG_APK" ]; then
+            echo "::error::Debug APK was not produced."
+            exit 1
           fi
-          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk build-artifacts/Meshify-Release-${{ steps.version_info.outputs.version_name }}.apk
-          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk build-artifacts/Meshify-Release-${{ steps.version_info.outputs.version_name }}-unsigned.apk
+          cp "$DEBUG_APK" "build-artifacts/Meshify-Debug-${VERSION_NAME}.apk"
+          if [ "$IS_RELEASE_TAG" = "true" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "build-artifacts/Meshify-Release-${VERSION_NAME}.apk"
           fi
 
       - name: Upload APKs
@@ -99,6 +134,7 @@ jobs:
         with:
           name: Meshify-Builds
           path: build-artifacts/*.apk
+          if-no-files-found: error
           retention-days: 7
 
   release:
@@ -106,8 +142,9 @@ jobs:
     permissions:
       contents: write
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
@@ -115,24 +152,64 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: Meshify-Builds
-          path: .
+          path: artifacts
+
+      - name: Verify release artifacts
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          release_apks=(artifacts/Meshify-Release-*.apk)
+          debug_apks=(artifacts/Meshify-Debug-*.apk)
+          if [ "${#release_apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK, found ${#release_apks[@]}."
+            ls -l artifacts || true
+            exit 1
+          fi
+          case "${release_apks[0]}" in
+            *-unsigned.apk)
+              echo "::error::Release APK is unsigned."
+              exit 1
+              ;;
+          esac
+          if [ ! -s "${release_apks[0]}" ]; then
+            echo "::error::Release APK is empty."
+            exit 1
+          fi
+          if [ "${#debug_apks[@]}" -eq 0 ]; then
+            echo "::error::Debug APK is missing."
+            exit 1
+          fi
 
       - name: Extract Changelog
-        id: changelog
         run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          awk -v ver="V$VERSION" \
-            '/^V[0-9]/ { if (flag) exit; if ($0 == ver) flag=1; next } \
-             flag' CHANGELOG.md > release_body.md
-          echo "Written $(wc -l < release_body.md) lines"
+          awk -v heading="## V${VERSION}" '
+            {
+              line = $0
+              if (index(line, heading) == 1 && (length(line) == length(heading) || substr(line, length(heading) + 1, 1) == " ")) {
+                found = 1
+                next
+              }
+              if (found && line ~ /^## V[0-9]/) {
+                exit
+              }
+              if (found) {
+                print
+              }
+            }
+          ' CHANGELOG.md > release_body.md
+          if ! awk 'NF { found = 1 } END { exit(found ? 0 : 1) }' release_body.md; then
+            echo "::error::CHANGELOG.md has no content for V${VERSION}."
+            exit 1
+          fi
+          echo "Extracted release notes for V${VERSION}."
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           draft: false
-          prerelease: ${{ contains(github.ref, 'beta') || contains(github.ref, 'alpha') }}
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           body_path: release_body.md
-          files: |
-            *.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: artifacts/*.apk
+          fail_on_unmatched_files: true
