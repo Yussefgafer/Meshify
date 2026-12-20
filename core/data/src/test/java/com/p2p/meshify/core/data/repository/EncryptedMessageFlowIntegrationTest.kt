@@ -2,8 +2,8 @@ package com.p2p.meshify.core.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
-import com.p2p.meshify.core.crypto.DeviceKeysetManager
-import com.p2p.meshify.core.crypto.KeysetSource
+import com.p2p.meshify.core.crypto.DeviceIdentity
+import com.p2p.meshify.core.crypto.InMemoryKeysetProvider
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.crypto.TinkMessageCipher
 import com.p2p.meshify.core.crypto.TinkRegistration
@@ -50,7 +50,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.util.UUID
 
 /**
  * Tests that walk the encrypted text path and the plaintext media path across
@@ -102,7 +101,7 @@ class EncryptedMessageFlowIntegrationTest {
         val id: String,
     ) {
         lateinit var context: Context
-        lateinit var keysetManager: DeviceKeysetManager
+        lateinit var identity: DeviceIdentity
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
         lateinit var cipher: TinkMessageCipher
         val database = mockk<MeshifyDatabase>(relaxed = true)
@@ -119,11 +118,8 @@ class EncryptedMessageFlowIntegrationTest {
         fun init(scope: CoroutineScope): TestDevice {
             context = mockk(relaxed = true)
             every { context.applicationContext } returns context
-            every { context.getFilesDir() } returns
-                File.createTempFile("meshify_flow_${id}_", "_${UUID.randomUUID()}").apply { delete() }
-
-            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
-            cipher = TinkMessageCipher(keysetManager, store)
+            identity = DeviceIdentity(InMemoryKeysetProvider())
+            cipher = TinkMessageCipher(identity, store)
 
             every { settings.notificationsEnabled } returns flowOf(false)
             every { settings.notificationSound } returns flowOf(false)
@@ -210,13 +206,13 @@ class EncryptedMessageFlowIntegrationTest {
 
             assertNotEquals(
                 "Two devices must not share a keyset",
-                alice.cipher.getPublicKeyBase64(),
-                bob.cipher.getPublicKeyBase64(),
+                alice.identity.publicKeyBase64,
+                bob.identity.publicKeyBase64,
             )
 
             // The real handshake wire format is the only thing carrying keys.
-            alice.absorbHandshake(checkNotNull(HandshakeProtocol.buildPayload(BOB_ID, "Bob", null, bob.cipher, false)))
-            bob.absorbHandshake(checkNotNull(HandshakeProtocol.buildPayload(ALICE_ID, "Alice", null, alice.cipher, false)))
+            alice.absorbHandshake(checkNotNull(HandshakeProtocol.buildPayload(BOB_ID, "Bob", null, bob.identity, false)))
+            bob.absorbHandshake(checkNotNull(HandshakeProtocol.buildPayload(ALICE_ID, "Alice", null, alice.identity, false)))
             assertTrue(alice.store.hasKnownKey(BOB_ID))
             assertTrue(bob.store.hasKnownKey(ALICE_ID))
 

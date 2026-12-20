@@ -1,12 +1,9 @@
 package com.p2p.meshify.core.crypto
 
-import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.signature.SignatureKeyTemplates
-import io.mockk.every
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,10 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.nio.ByteBuffer
 import java.util.Base64
-import java.util.UUID
 
 /**
  * Sender authentication: a signing key pins alongside the encryption key and
@@ -35,26 +30,14 @@ class SenderAuthenticationTest {
         val id: String,
     ) {
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-        val keysetManager: DeviceKeysetManager
-        val cipher: TinkMessageCipher
-
-        init {
-            val dir =
-                File.createTempFile("meshify_auth_${id}_", "_${UUID.randomUUID()}").apply {
-                    deleteOnExit()
-                    delete()
-                }
-            val context = mockk<Context>(relaxed = true)
-            every { context.getFilesDir() } returns dir
-            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
-            cipher = TinkMessageCipher(keysetManager, store)
-        }
+        val identity: DeviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
+        val cipher: TinkMessageCipher = TinkMessageCipher(identity, store)
 
         val publicKey: String
-            get() = keysetManager.getPublicKeyBase64()
+            get() = identity.publicKeyBase64
 
         val signingPublicKey: String
-            get() = keysetManager.getSigningPublicKeyBase64()
+            get() = identity.signingPublicKeyBase64
 
         fun learnPeer(peer: TestDevice) {
             store.store(peer.id, peer.publicKey)

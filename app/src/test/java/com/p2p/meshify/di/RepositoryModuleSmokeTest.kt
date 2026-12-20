@@ -3,7 +3,7 @@ package com.p2p.meshify.di
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.crypto.CryptoModule
-import com.p2p.meshify.core.crypto.KeysetSource
+import com.p2p.meshify.core.crypto.InMemoryKeysetProvider
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.domain.repository.IChatRepository
 import org.junit.After
@@ -17,12 +17,13 @@ import org.robolectric.annotation.Config
 import javax.inject.Singleton
 
 /**
- * Smoke خفيف لـ [RepositoryModule] — يتحقّق أن DAO bindings و ChatRepository
- * يوفّران دون كسر الرسم البياني، وأن الـ scoping صحيح.
+ * Lightweight smoke test for [RepositoryModule]: verifies that the DAO bindings
+ * and ChatRepository resolve without breaking the graph and that scoping is
+ * correct.
  *
- * ملاحظة: [dagger.hilt.InstallIn] retention هو CLASS (كما تم التحقّق بـ javap
- * على hilt-core-2.60.1.jar) لذا لا يمكن التحقّق منه بالـ reflection وقت التشغيل.
- * نكتفي بالتحقّق من [dagger.Module] (RUNTIME) + سلوك الـ providers.
+ * Note: [dagger.hilt.InstallIn] has CLASS retention (verified with javap on
+ * hilt-core-2.60.1.jar), so it cannot be checked by runtime reflection. This test
+ * checks [dagger.Module] (RUNTIME) and the provider behavior.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
@@ -110,10 +111,10 @@ class RepositoryModuleSmokeTest {
 
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
-        val keyManager = CryptoModule.provideDeviceKeysetManager(context, KeysetSource.IN_MEMORY)
+        val identity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
         val store = CryptoModule.providePeerPublicKeyStore()
-        val cipher = CryptoModule.provideMessageCipher(keyManager, store)
-        val transportManager = AppModule.provideTransportManager(context, settings, peerIds, cipher, store)
+        val cipher = CryptoModule.provideMessageCipher(identity, store)
+        val transportManager = AppModule.provideTransportManager(context, settings, peerIds, identity, store)
         val fileManager = AppModule.provideFileManager(context)
         val notifications = AppModule.provideNotificationHelper(context)
 

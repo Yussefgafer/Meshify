@@ -13,7 +13,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.config.AppConfig
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.HandshakeProtocol
 import com.p2p.meshify.core.network.base.IMeshTransport
@@ -50,7 +50,7 @@ class LanTransportImpl(
     private val socketManager: SocketManager,
     private val settingsRepository: ISettingsRepository,
     private val peerIdProvider: SimplePeerIdProvider,
-    private val messageCipher: MessageCipher? = null,
+    private val deviceIdentity: DeviceIdentity? = null,
     private val peerPublicKeyStore: PeerPublicKeyStore? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : IMeshTransport {
@@ -321,7 +321,7 @@ class LanTransportImpl(
                     senderId = settingsRepository.getDeviceId(),
                     name = getCachedDisplayName(),
                     avatarHash = getCachedAvatarHash(),
-                    cipher = messageCipher,
+                    identity = deviceIdentity,
                     isReply = true,
                 )
             if (reply != null) {
@@ -861,7 +861,7 @@ class LanTransportImpl(
                             senderId = myId,
                             name = settingsRepository.displayName.firstOrNull() ?: "Unknown",
                             avatarHash = settingsRepository.avatarHash.firstOrNull(),
-                            cipher = messageCipher,
+                            identity = deviceIdentity,
                             isReply = false,
                         )
                     if (freshHandshake != null) {

@@ -2,7 +2,7 @@ package com.p2p.meshify.di
 
 import android.content.Context
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.domain.repository.ISettingsRepository
@@ -23,7 +23,7 @@ object NetworkModule {
         settingsRepository: ISettingsRepository,
         peerIdProvider: SimplePeerIdProvider,
         peerPublicKeyStore: PeerPublicKeyStore,
-        messageCipher: MessageCipher
+        deviceIdentity: DeviceIdentity
     ): BleTransportImpl {
         val peerId = peerIdProvider.getPeerId()
         return BleTransportImpl(
@@ -31,7 +31,7 @@ object NetworkModule {
             settingsRepository,
             peerId,
             peerPublicKeyStore,
-            messageCipher
+            deviceIdentity
         )
     }
 }

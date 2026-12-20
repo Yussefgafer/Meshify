@@ -8,7 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import com.p2p.meshify.core.config.AppConfig
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.HandshakeProtocol
 import com.p2p.meshify.core.network.base.IMeshTransport
@@ -68,8 +68,8 @@ class BleTransportImpl(
     // Injected from Hilt; the same singleton the cipher reads. Used to absorb
     // public keys from inbound handshakes.
     private val peerPublicKeyStore: PeerPublicKeyStore? = null,
-    // Injected from Hilt. Supplies our public key for outbound handshakes.
-    private val messageCipher: MessageCipher? = null,
+    // Injected from Hilt. Supplies our public keys for outbound handshakes.
+    private val deviceIdentity: DeviceIdentity? = null,
 ) : IMeshTransport {
     // Transport metadata
     override val transportName: String = "ble"
@@ -736,7 +736,7 @@ class BleTransportImpl(
                 senderId = settingsRepository.getDeviceId(),
                 name = settingsRepository.displayName.firstOrNull() ?: "Unknown",
                 avatarHash = settingsRepository.avatarHash.firstOrNull(),
-                cipher = messageCipher,
+                identity = deviceIdentity,
                 isReply = isReply,
             ) ?: run {
                 // No handshake was sent, so the link must remain eligible for

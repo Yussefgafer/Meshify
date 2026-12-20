@@ -1,12 +1,8 @@
 package com.p2p.meshify.core.crypto
 
-import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
-import com.google.crypto.tink.integration.android.AndroidKeysetManager
-import io.mockk.every
-import io.mockk.mockk
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -23,42 +19,32 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
-import java.util.UUID
 
-class DeviceKeysetManagerTest {
-    private lateinit var manager: DeviceKeysetManager
-    private lateinit var testDir: File
+class DeviceIdentityTest {
+    private lateinit var identity: DeviceIdentity
 
     @Before
     fun setUp() {
         TinkRegistration.register()
-        testDir =
-            File.createTempFile("meshify_crypto_", "_${UUID.randomUUID()}").apply {
-                deleteOnExit()
-                delete()
-            }
-        val context = mockk<Context>(relaxed = true)
-        every { context.getFilesDir() } returns testDir
-        manager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
+        identity = DeviceIdentity(InMemoryKeysetProvider())
     }
 
     @Test
-    fun getPublicKeyBase64_returnsNonEmptyString() {
-        val publicKey = manager.getPublicKeyBase64()
+    fun publicKeyBase64_returnsNonEmptyString() {
+        val publicKey = identity.publicKeyBase64
         assertTrue("Public key should not be empty", publicKey.isNotEmpty())
     }
 
     @Test
-    fun getPrivateKeysetHandle_returnsNonNull() {
-        val handle = manager.getPrivateKeysetHandle()
+    fun encryptionPrivateKeyset_returnsNonNull() {
+        val handle = identity.encryptionPrivateKeyset()
         assertNotNull(handle)
     }
 
     @Test
     fun publicAndPrivateHandlesAreConsistent() {
-        val privateKeyHandle = manager.getPrivateKeysetHandle()
-        val publicKeyHandle = manager.getPublicKeysetHandle()
+        val privateKeyHandle = identity.encryptionPrivateKeyset()
+        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
 
         val plaintext = "hello meshify".toByteArray()
         val encrypted =
@@ -76,8 +62,8 @@ class DeviceKeysetManagerTest {
 
     @Test
     fun publicAndPrivateHandlesAreDifferent() {
-        val privateKeyHandle = manager.getPrivateKeysetHandle()
-        val publicKeyHandle = manager.getPublicKeysetHandle()
+        val privateKeyHandle = identity.encryptionPrivateKeyset()
+        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
         assert(privateKeyHandle !== publicKeyHandle)
     }
 }
@@ -245,29 +231,21 @@ class PeerPublicKeyStoreTest {
 
 class TinkMessageCipherTest {
     private lateinit var cipher: TinkMessageCipher
-    private lateinit var localKeysetManager: DeviceKeysetManager
+    private lateinit var localIdentity: DeviceIdentity
     private lateinit var store: PeerPublicKeyStore
-    private lateinit var testDir: File
     private val testPeerId = "test_peer"
     private val testMessageId = "crypto-test-message"
 
     @Before
     fun setUp() {
         TinkRegistration.register()
-        testDir =
-            File.createTempFile("meshify_crypto_", "_${UUID.randomUUID()}").apply {
-                deleteOnExit()
-                delete()
-            }
-        val context = mockk<Context>(relaxed = true)
-        every { context.getFilesDir() } returns testDir
-        localKeysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
-        val publicKeyBase64 = localKeysetManager.getPublicKeyBase64()
-        val signingPublicKeyBase64 = localKeysetManager.getSigningPublicKeyBase64()
+        localIdentity = DeviceIdentity(InMemoryKeysetProvider())
+        val publicKeyBase64 = localIdentity.publicKeyBase64
+        val signingPublicKeyBase64 = localIdentity.signingPublicKeyBase64
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
         store.store(testPeerId, publicKeyBase64)
         store.storeSigningKey(testPeerId, signingPublicKeyBase64)
-        cipher = TinkMessageCipher(localKeysetManager, store)
+        cipher = TinkMessageCipher(localIdentity, store)
     }
 
     @Test
@@ -370,26 +348,14 @@ class TwoDeviceCryptoHandshakeTest {
         val deviceId: String,
     ) {
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-        val keysetManager: DeviceKeysetManager
-        val cipher: TinkMessageCipher
-
-        init {
-            val dir =
-                File.createTempFile("meshify_device_${deviceId}_", "_${UUID.randomUUID()}").apply {
-                    deleteOnExit()
-                    delete()
-                }
-            val context = mockk<Context>(relaxed = true)
-            every { context.getFilesDir() } returns dir
-            keysetManager = DeviceKeysetManager(context, KeysetSource.IN_MEMORY)
-            cipher = TinkMessageCipher(keysetManager, store)
-        }
+        val identity: DeviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
+        val cipher: TinkMessageCipher = TinkMessageCipher(identity, store)
 
         val publicKey: String
-            get() = keysetManager.getPublicKeyBase64()
+            get() = identity.publicKeyBase64
 
         val signingPublicKey: String
-            get() = keysetManager.getSigningPublicKeyBase64()
+            get() = identity.signingPublicKeyBase64
     }
 
     @Before

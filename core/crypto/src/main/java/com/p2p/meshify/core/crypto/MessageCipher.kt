@@ -51,10 +51,4 @@ interface MessageCipher {
         recipientId: String,
         messageId: String,
     ): ByteArray
-
-    /** Returns this device's public key as a Base64-encoded JSON string, for sharing in Handshake */
-    fun getPublicKeyBase64(): String
-
-    /** Returns this device's verification key as a Base64-encoded JSON string, for sharing in Handshake */
-    fun getSigningPublicKeyBase64(): String?
 }

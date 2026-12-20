@@ -21,12 +21,12 @@ import org.junit.Test
  */
 @Suppress("DEPRECATION")
 class TinkMessageCipherFailureTest {
-    private lateinit var deviceManager: DeviceKeysetManager
+    private lateinit var deviceIdentity: DeviceIdentity
 
     @Before
     fun setUp() {
         TinkRegistration.register()
-        deviceManager = mockk(relaxed = true)
+        deviceIdentity = mockk(relaxed = true)
     }
 
     @Test
@@ -44,7 +44,7 @@ class TinkMessageCipherFailureTest {
 
             val result =
                 runCatching {
-                    TinkMessageCipher(deviceManager, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                    TinkMessageCipher(deviceIdentity, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
                 }
 
             assertTrue("encryptFor must throw when the primitive fails", result.isFailure)
@@ -68,7 +68,7 @@ class TinkMessageCipherFailureTest {
 
             val result =
                 runCatching {
-                    TinkMessageCipher(deviceManager, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                    TinkMessageCipher(deviceIdentity, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
                 }
 
             assertTrue("encryptFor must throw for a non-hybrid key", result.isFailure)

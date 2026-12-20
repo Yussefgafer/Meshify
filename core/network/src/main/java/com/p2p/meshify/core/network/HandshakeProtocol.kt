@@ -1,6 +1,6 @@
 package com.p2p.meshify.core.network
 
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.util.Logger
@@ -141,36 +141,36 @@ object HandshakeProtocol {
         senderId: String,
         name: String,
         avatarHash: String?,
-        cipher: MessageCipher?,
+        identity: DeviceIdentity?,
         isReply: Boolean,
     ): Payload? {
         val publicKey =
-            if (cipher == null) {
+            if (identity == null) {
                 null
             } else {
                 try {
-                    cipher.getPublicKeyBase64()
+                    identity.publicKeyBase64
                 } catch (e: Exception) {
                     Logger.e("Handshake -> Cannot read our public key; skipping handshake", e, tag = "Handshake")
                     null
                 }
             }
-        if (cipher != null && publicKey == null) {
+        if (identity != null && publicKey == null) {
             Logger.e("Handshake -> Cannot read our public key; skipping handshake", tag = "Handshake")
             return null
         }
         val signingKey =
-            if (cipher == null) {
+            if (identity == null) {
                 null
             } else {
                 try {
-                    cipher.getSigningPublicKeyBase64()
+                    identity.signingPublicKeyBase64
                 } catch (e: Exception) {
                     Logger.e("Handshake -> Cannot read our signing key; peers cannot verify our messages", e, tag = "Handshake")
                     null
                 }
             }
-        if (cipher != null && signingKey == null) {
+        if (identity != null && signingKey == null) {
             Logger.e("Handshake -> Cannot read our signing key; peers will reject our messages until it is available", tag = "Handshake")
         }
         val handshake =

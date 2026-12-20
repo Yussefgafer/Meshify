@@ -3,7 +3,8 @@ package com.p2p.meshify.di
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.crypto.CryptoModule
-import com.p2p.meshify.core.crypto.KeysetSource
+import com.p2p.meshify.core.crypto.DeviceIdentity
+import com.p2p.meshify.core.crypto.InMemoryKeysetProvider
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -15,20 +16,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Smoke خفيف لـ [NetworkModule] — يتحقّق أن Hilt binding يوفّر BleTransportImpl
- * دون كسر الرسم البياني.
+ * Lightweight smoke test for [NetworkModule]: verifies that the Hilt binding
+ * provides [BleTransportImpl] without breaking the graph.
  *
- * ملاحظة: [dagger.hilt.InstallIn] retention هو CLASS (كما تم التحقّق بـ javap
- * على hilt-core-2.60.1.jar) لذا لا يمكن التحقّق منه بالـ reflection وقت التشغيل.
- * نكتفي بالتحقّق من [dagger.Module] (RUNTIME) + سلوك الـ providers.
+ * Note: [dagger.hilt.InstallIn] has CLASS retention (verified with javap on
+ * hilt-core-2.60.1.jar), so it cannot be checked by runtime reflection. This test
+ * checks [dagger.Module] (RUNTIME) and the provider behavior.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class NetworkModuleSmokeTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
-    private fun messageCipher(store: com.p2p.meshify.core.crypto.PeerPublicKeyStore): com.p2p.meshify.core.crypto.MessageCipher =
-        CryptoModule.provideMessageCipher(CryptoModule.provideDeviceKeysetManager(context, KeysetSource.IN_MEMORY), store)
+    private fun deviceIdentity(): DeviceIdentity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
 
     @Test
     fun `NetworkModule has dagger Module annotation`() {
@@ -48,7 +48,7 @@ class NetworkModuleSmokeTest {
                 settings,
                 peerIds,
                 store,
-                messageCipher(store),
+                deviceIdentity(),
             )
         assertNotNull(ble)
         assertEquals("ble", ble.transportName)
@@ -63,7 +63,7 @@ class NetworkModuleSmokeTest {
                 com.p2p.meshify.domain.repository.ISettingsRepository::class.java,
                 com.p2p.meshify.core.common.security.SimplePeerIdProvider::class.java,
                 com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
-                com.p2p.meshify.core.crypto.MessageCipher::class.java,
+                com.p2p.meshify.core.crypto.DeviceIdentity::class.java,
             )
         // NetworkModule intentionally does NOT use @Singleton for BLE — lifecycle is
         // managed by MeshifyApp (register/unregister). Assert the absence.
@@ -73,8 +73,8 @@ class NetworkModuleSmokeTest {
         val peerIds = AppModule.providePeerIdProvider(context)
         val store = CryptoModule.providePeerPublicKeyStore()
 
-        val a = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
-        val b = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
+        val a = NetworkModule.provideBleTransport(context, settings, peerIds, store, deviceIdentity())
+        val b = NetworkModule.provideBleTransport(context, settings, peerIds, store, deviceIdentity())
         assertNotNull(a)
         assertNotNull(b)
         // Must be distinct instances (no singleton)
@@ -91,7 +91,7 @@ class NetworkModuleSmokeTest {
         // The BleTransportImpl stores peerId internally; we verify indirectly by
         // checking that peerIdProvider still returns the same id after construction
         // and that the transport was created without throwing.
-        val ble = NetworkModule.provideBleTransport(context, settings, peerIds, store, messageCipher(store))
+        val ble = NetworkModule.provideBleTransport(context, settings, peerIds, store, deviceIdentity())
         assertNotNull(ble)
         assertEquals(expectedPeerId, peerIds.getPeerId())
     }

@@ -1,9 +1,7 @@
 package com.p2p.meshify.core.crypto
 
-import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.HybridEncrypt
-import com.google.crypto.tink.JsonKeysetReader
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.PublicKeySign
@@ -25,33 +23,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
 
 class TinkMessageCipherAdditionalTest {
-    private lateinit var deviceManager: DeviceKeysetManager
+    private lateinit var deviceIdentity: DeviceIdentity
     private lateinit var store: PeerPublicKeyStore
     private lateinit var cipher: TinkMessageCipher
-    private lateinit var testDir: File
     private val testMessageId = "test-message-1"
     private val domainBytes = "meshify-message-v1".toByteArray(Charsets.UTF_8)
 
     @Before
     fun setUp() {
         TinkRegistration.register()
-        testDir =
-            File.createTempFile("meshify_tink_add_", "_${UUID.randomUUID()}").apply {
-                deleteOnExit()
-                delete()
-            }
-        val ctx = mockk<Context>(relaxed = true)
-        every { ctx.getFilesDir() } returns testDir
-        deviceManager = DeviceKeysetManager(ctx, KeysetSource.IN_MEMORY)
+        deviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 300L)
-        cipher = TinkMessageCipher(deviceManager, store)
+        cipher = TinkMessageCipher(deviceIdentity, store)
     }
 
     private fun generateKeyset(): KeysetHandle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
@@ -88,14 +76,15 @@ class TinkMessageCipherAdditionalTest {
         context: ByteArray,
     ): ByteArray {
         val hybridCiphertext =
-            deviceManager
-                .getPublicKeysetHandle()
+            deviceIdentity
+                .encryptionPrivateKeyset()
+                .publicKeysetHandle
                 .getPrimitive(HybridEncrypt::class.java)
                 .encrypt(plaintext, context)
         val nonce = ByteArray(16) { it.toByte() }
         val signature =
-            deviceManager
-                .getSigningPrivateKeysetHandle()
+            deviceIdentity
+                .signingPrivateKeyset()
                 .getPrimitive(PublicKeySign::class.java)
                 .sign(domainBytes + context + nonce + hybridCiphertext)
         return ByteBuffer
@@ -110,8 +99,8 @@ class TinkMessageCipherAdditionalTest {
 
     /** Self-encrypt setup: our own device is the peer, so its signing key is pinned too. */
     private fun setupSelfPeer(peerId: String) {
-        store.store(peerId, deviceManager.getPublicKeyBase64())
-        store.storeSigningKey(peerId, deviceManager.getSigningPublicKeyBase64())
+        store.store(peerId, deviceIdentity.publicKeyBase64)
+        store.storeSigningKey(peerId, deviceIdentity.signingPublicKeyBase64)
     }
 
     /** Strips the [version][nonce][signature length][signature] prefix from a framed message. */
@@ -134,26 +123,8 @@ class TinkMessageCipherAdditionalTest {
         setupSelfPeer(peerId)
         val recipientStore = PeerPublicKeyStore(defaultWaitTimeoutMs = 300L)
         recipientStore.store(peerId, recipientPublicKeyBase64)
-        val sender = TinkMessageCipher(deviceManager, recipientStore)
+        val sender = TinkMessageCipher(deviceIdentity, recipientStore)
         return (sender.encryptFor(peerId, peerId, testMessageId, plaintext) as EncryptResult.Success).ciphertext
-    }
-
-    @Test
-    fun getPublicKeyBase64_delegatesToDeviceManager() {
-        val fromCipher = cipher.getPublicKeyBase64()
-        val fromManager = deviceManager.getPublicKeyBase64()
-        assertEquals(fromManager, fromCipher)
-        assertTrue(fromCipher.isNotEmpty())
-        val decoded = Base64.getDecoder().decode(fromCipher)
-        val handle = CleartextKeysetHandle.read(JsonKeysetReader.withBytes(decoded))
-        assertNotNull(handle)
-    }
-
-    @Test
-    fun getPublicKeyBase64_isStableAcrossCalls() {
-        val first = cipher.getPublicKeyBase64()
-        val second = cipher.getPublicKeyBase64()
-        assertEquals(first, second)
     }
 
     @Test
@@ -392,8 +363,8 @@ class TinkMessageCipherAdditionalTest {
             val framed = (cipher.encryptFor(peerId, peerId, testMessageId, plaintext) as EncryptResult.Success).ciphertext
             val hybrid = innerCiphertext(framed)
             val dec =
-                deviceManager
-                    .getPrivateKeysetHandle()
+                deviceIdentity
+                    .encryptionPrivateKeyset()
                     .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
 
             assertThrows(Exception::class.java) { dec.decrypt(hybrid, ByteArray(0)) }
@@ -493,7 +464,7 @@ class TinkMessageCipherAdditionalTest {
             val mockStore = mockk<PeerPublicKeyStore>()
             every { mockStore.isKnownUnsupported(peerId) } returnsMany listOf(false, true)
             io.mockk.coEvery { mockStore.awaitKey(peerId) } returns null
-            val c = TinkMessageCipher(deviceManager, mockStore)
+            val c = TinkMessageCipher(deviceIdentity, mockStore)
             val result = c.encryptFor(peerId, peerId, testMessageId, "x".toByteArray())
             assertSame(EncryptResult.PeerDoesNotSupportEncryption, result)
             verify(exactly = 2) { mockStore.isKnownUnsupported(peerId) }
@@ -506,21 +477,14 @@ class TinkMessageCipherAdditionalTest {
             val mockStore = mockk<PeerPublicKeyStore>()
             every { mockStore.isKnownUnsupported(peerId) } returnsMany listOf(false, false)
             io.mockk.coEvery { mockStore.awaitKey(peerId) } returns null
-            val c = TinkMessageCipher(deviceManager, mockStore)
+            val c = TinkMessageCipher(deviceIdentity, mockStore)
             val result = c.encryptFor(peerId, peerId, testMessageId, "x".toByteArray())
             assertSame(EncryptResult.PublicKeyUnavailable, result)
         }
 
     @Test
-    fun messageCipher_interfaceContract_exposesVerificationKey() {
-        val viaInterface: MessageCipher = cipher
-        assertNotNull(viaInterface.getPublicKeyBase64())
-        assertNotNull(viaInterface.getSigningPublicKeyBase64())
-    }
-
-    @Test
     fun decrypt_unframedContextEncryptedPayload_isRejectedBeforeDecryption() {
-        val otherKey = deviceManager.getPublicKeysetHandle()
+        val otherKey = deviceIdentity.encryptionPrivateKeyset().publicKeysetHandle
         val encryptWithContext =
             otherKey
                 .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)

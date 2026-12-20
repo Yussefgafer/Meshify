@@ -15,16 +15,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * On-device tests for the production [KeysetSource.ANDROID_KEYSTORE] identity.
+ * On-device tests for the production [AndroidKeystoreKeysetProvider] identity.
  *
- * A second [DeviceKeysetManager] instance re-reads SharedPreferences and the
- * Android Keystore master key from scratch, which is exactly what a new
- * process does after a restart: all state lives in SharedPreferences plus
- * the Keystore master key, so instance A to instance B is the persistence
- * proof for a process restart.
+ * A second [DeviceIdentity] backed by a fresh [AndroidKeystoreKeysetProvider]
+ * re-reads SharedPreferences and the Android Keystore master key from scratch,
+ * which is exactly what a new process does after a restart: all state lives in
+ * SharedPreferences plus the Keystore master key, so instance A to instance B
+ * is the persistence proof for a process restart.
  */
 @RunWith(AndroidJUnit4::class)
-class DeviceKeysetManagerKeystoreTest {
+class AndroidKeystoreKeysetProviderTest {
     private lateinit var context: Context
 
     @Before
@@ -40,30 +40,33 @@ class DeviceKeysetManagerKeystoreTest {
         clearStoredKeysets()
     }
 
+    private fun createIdentity(): DeviceIdentity = DeviceIdentity(AndroidKeystoreKeysetProvider(context))
+
     @Test
     fun identitySurvivesRestart_secondInstanceExportsSameKeysAndDecryptsFirstInstanceCiphertext() {
-        val first = DeviceKeysetManager(context, KeysetSource.ANDROID_KEYSTORE)
-        val firstPublicKey = first.getPublicKeyBase64()
-        val firstSigningKey = first.getSigningPublicKeyBase64()
+        val first = createIdentity()
+        val firstPublicKey = first.publicKeyBase64
+        val firstSigningKey = first.signingPublicKeyBase64
         assertTrue(firstPublicKey.isNotEmpty())
         assertTrue(firstSigningKey.isNotEmpty())
 
         val plaintext = "keystore persistence proof".toByteArray(Charsets.UTF_8)
         val ciphertext =
             first
-                .getPublicKeysetHandle()
+                .encryptionPrivateKeyset()
+                .publicKeysetHandle
                 .getPrimitive(HybridEncrypt::class.java)
                 .encrypt(plaintext, ByteArray(0))
 
-        val second = DeviceKeysetManager(context, KeysetSource.ANDROID_KEYSTORE)
-        assertEquals(firstPublicKey, second.getPublicKeyBase64())
-        assertEquals(firstSigningKey, second.getSigningPublicKeyBase64())
+        val second = createIdentity()
+        assertEquals(firstPublicKey, second.publicKeyBase64)
+        assertEquals(firstSigningKey, second.signingPublicKeyBase64)
 
         // Same private key, not just the same public export: the second
         // instance decrypts what the first instance's public key encrypted.
         val decrypted =
             second
-                .getPrivateKeysetHandle()
+                .encryptionPrivateKeyset()
                 .getPrimitive(HybridDecrypt::class.java)
                 .decrypt(ciphertext, ByteArray(0))
         assertArrayEquals(plaintext, decrypted)
@@ -73,22 +76,22 @@ class DeviceKeysetManagerKeystoreTest {
     fun corruptedStoredKeyset_throwsKeystoreUnavailable() {
         // Create a valid identity first so the master keys and stored
         // keysets exist, then corrupt the stored entries.
-        val valid = DeviceKeysetManager(context, KeysetSource.ANDROID_KEYSTORE)
-        assertTrue(valid.getPublicKeyBase64().isNotEmpty())
-        assertTrue(valid.getSigningPublicKeyBase64().isNotEmpty())
+        val valid = createIdentity()
+        assertTrue(valid.publicKeyBase64.isNotEmpty())
+        assertTrue(valid.signingPublicKeyBase64.isNotEmpty())
 
         corruptStoredKeyset(
-            prefFileName = DeviceKeysetManager.KEYSET_PREF_KEY,
-            prefKey = DeviceKeysetManager.KEYSET_PREF_NAME,
+            prefFileName = AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY,
+            prefKey = AndroidKeystoreKeysetProvider.KEYSET_PREF_NAME,
         )
         corruptStoredKeyset(
-            prefFileName = DeviceKeysetManager.SIGNING_KEYSET_PREF_KEY,
-            prefKey = DeviceKeysetManager.SIGNING_KEYSET_PREF_NAME,
+            prefFileName = AndroidKeystoreKeysetProvider.SIGNING_KEYSET_PREF_KEY,
+            prefKey = AndroidKeystoreKeysetProvider.SIGNING_KEYSET_PREF_NAME,
         )
 
-        val corrupted = DeviceKeysetManager(context, KeysetSource.ANDROID_KEYSTORE)
-        assertThrows(KeystoreUnavailableException::class.java) { corrupted.getPublicKeyBase64() }
-        assertThrows(KeystoreUnavailableException::class.java) { corrupted.getSigningPublicKeyBase64() }
+        val corrupted = createIdentity()
+        assertThrows(KeystoreUnavailableException::class.java) { corrupted.publicKeyBase64 }
+        assertThrows(KeystoreUnavailableException::class.java) { corrupted.signingPublicKeyBase64 }
     }
 
     // The production constants are passed to
@@ -109,7 +112,7 @@ class DeviceKeysetManagerKeystoreTest {
     }
 
     private fun clearStoredKeysets() {
-        for (prefFileName in listOf(DeviceKeysetManager.KEYSET_PREF_KEY, DeviceKeysetManager.SIGNING_KEYSET_PREF_KEY)) {
+        for (prefFileName in listOf(AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY, AndroidKeystoreKeysetProvider.SIGNING_KEYSET_PREF_KEY)) {
             context
                 .getSharedPreferences(prefFileName, Context.MODE_PRIVATE)
                 .edit()

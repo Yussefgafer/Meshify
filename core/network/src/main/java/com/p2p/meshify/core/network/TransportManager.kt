@@ -1,7 +1,7 @@
 package com.p2p.meshify.core.network
 
 import android.content.Context
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.network.base.TransportCapability
@@ -50,8 +50,7 @@ import kotlinx.coroutines.flow.launchIn
 class TransportManager(
     private val context: Context,
     private val settingsRepository: ISettingsRepository,
-    private val injectedManagerScope: CoroutineScope? = null,
-    private val messageCipher: MessageCipher? = null
+    private val injectedManagerScope: CoroutineScope? = null
 ) {
     internal val socketManager = SocketManager() // Changed from private to internal
     private val transports = ConcurrentHashMap<String, IMeshTransport>()
@@ -307,10 +306,10 @@ class TransportManager(
             context: Context,
             settingsRepository: ISettingsRepository,
             peerIdProvider: SimplePeerIdProvider,
-            messageCipher: MessageCipher? = null,
+            deviceIdentity: DeviceIdentity? = null,
             peerPublicKeyStore: PeerPublicKeyStore? = null
         ): TransportManager {
-            val manager = TransportManager(context, settingsRepository, messageCipher = messageCipher)
+            val manager = TransportManager(context, settingsRepository)
 
             // Register LAN transport (always available)
             manager.registerTransport(
@@ -320,7 +319,7 @@ class TransportManager(
                     manager.socketManager,
                     settingsRepository,
                     peerIdProvider,
-                    messageCipher,
+                    deviceIdentity,
                     peerPublicKeyStore
                 )
             )

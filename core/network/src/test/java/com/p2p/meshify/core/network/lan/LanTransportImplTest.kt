@@ -5,7 +5,7 @@ import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.config.AppConfig
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.HandshakeProtocol
 import com.p2p.meshify.core.network.base.TransportCapability
@@ -55,7 +55,7 @@ class LanTransportImplTest {
 
     private lateinit var settings: FakeSettings
     private lateinit var peerIdProvider: SimplePeerIdProvider
-    private lateinit var messageCipher: MessageCipher
+    private lateinit var deviceIdentity: DeviceIdentity
     private lateinit var peerPublicKeyStore: PeerPublicKeyStore
     private lateinit var socketManager: SocketManager
     private lateinit var incomingFlow: MutableSharedFlow<Pair<String, Payload>>
@@ -179,8 +179,8 @@ class LanTransportImplTest {
         peerIdProvider = mockk(relaxed = true)
         every { peerIdProvider.getPeerId() } returns "self-peer-id"
 
-        messageCipher = mockk(relaxed = true)
-        every { messageCipher.getPublicKeyBase64() } returns "test-public-key-base64"
+        deviceIdentity = mockk(relaxed = true)
+        every { deviceIdentity.publicKeyBase64 } returns "test-public-key-base64"
 
         peerPublicKeyStore = mockk(relaxed = true)
 
@@ -212,7 +212,7 @@ class LanTransportImplTest {
     }
 
     private fun newTransport(): LanTransportImpl =
-        LanTransportImpl(context, socketManager, settings, peerIdProvider, messageCipher, peerPublicKeyStore)
+        LanTransportImpl(context, socketManager, settings, peerIdProvider, deviceIdentity, peerPublicKeyStore)
 
     @Test
     fun transportMetadata_correct() {
@@ -599,8 +599,8 @@ class LanTransportImplTest {
 
             val aliceSettings = FakeSettings().apply { deviceIdValue = "alice-device-id" }
             val aliceStore = mockk<PeerPublicKeyStore>(relaxed = true)
-            val aliceCipher = mockk<MessageCipher>(relaxed = true)
-            every { aliceCipher.getPublicKeyBase64() } returns "alice-public-key"
+            val aliceIdentity = mockk<DeviceIdentity>(relaxed = true)
+            every { aliceIdentity.publicKeyBase64 } returns "alice-public-key"
 
             val alice =
                 LanTransportImpl(
@@ -608,21 +608,21 @@ class LanTransportImplTest {
                     aliceSocket,
                     aliceSettings,
                     mockk(relaxed = true),
-                    aliceCipher,
+                    aliceIdentity,
                     aliceStore,
                 )
             alice.start()
             delay(300)
 
-            val bobCipher = mockk<MessageCipher>(relaxed = true)
-            every { bobCipher.getPublicKeyBase64() } returns "bob-public-key"
+            val bobIdentity = mockk<DeviceIdentity>(relaxed = true)
+            every { bobIdentity.publicKeyBase64 } returns "bob-public-key"
             val bobHandshake =
                 checkNotNull(
                     HandshakeProtocol.buildPayload(
                         senderId = "bob-device-id",
                         name = "Bob",
                         avatarHash = null,
-                        cipher = bobCipher,
+                        identity = bobIdentity,
                         isReply = false,
                     ),
                 )
@@ -686,7 +686,7 @@ class LanTransportImplTest {
                         senderId = "bob-device-id",
                         name = "Bob",
                         avatarHash = null,
-                        cipher = null,
+                        identity = null,
                         isReply = true,
                     ),
                 )

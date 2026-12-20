@@ -4,8 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.crypto.CryptoModule
-import com.p2p.meshify.core.crypto.DeviceKeysetManager
-import com.p2p.meshify.core.crypto.KeysetSource
+import com.p2p.meshify.core.crypto.InMemoryKeysetProvider
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -46,11 +45,11 @@ class DiGraphSmokeTest {
     @Test
     fun `all provider methods construct non-null instances`() {
         // ---- Crypto chain (core:crypto) ----
-        val keysetManager = CryptoModule.provideDeviceKeysetManager(context, KeysetSource.IN_MEMORY)
+        val deviceIdentity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
         val peerPublicKeyStore = CryptoModule.providePeerPublicKeyStore()
         val messageCipher: MessageCipher =
-            CryptoModule.provideMessageCipher(keysetManager, peerPublicKeyStore)
-        assertNotNull(keysetManager)
+            CryptoModule.provideMessageCipher(deviceIdentity, peerPublicKeyStore)
+        assertNotNull(deviceIdentity)
         assertNotNull(peerPublicKeyStore)
         assertNotNull(messageCipher)
 
@@ -75,7 +74,7 @@ class DiGraphSmokeTest {
                 settingsRepository,
                 peerIdProvider,
                 peerPublicKeyStore,
-                messageCipher,
+                deviceIdentity,
             )
         assertNotNull(bleTransport)
 
@@ -85,7 +84,7 @@ class DiGraphSmokeTest {
                 context,
                 settingsRepository,
                 peerIdProvider,
-                messageCipher,
+                deviceIdentity,
                 peerPublicKeyStore,
             )
         assertNotNull(transportManager)

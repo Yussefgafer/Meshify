@@ -3,7 +3,7 @@ package com.p2p.meshify.core.network.ble
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.domain.model.Payload
@@ -231,8 +231,8 @@ class BleTransportImplTest {
     @Test
     fun freshHandshake_nullKeyBuild_leavesLinkEligibleForRetry() =
         runTest {
-            val cipher = mockk<MessageCipher>(relaxed = true)
-            every { cipher.getPublicKeyBase64() } throws IllegalStateException("keystore unavailable")
+            val identity = mockk<DeviceIdentity>(relaxed = true)
+            every { identity.publicKeyBase64 } throws IllegalStateException("keystore unavailable")
 
             val t =
                 BleTransportImpl(
@@ -240,7 +240,7 @@ class BleTransportImplTest {
                     settingsRepository,
                     peerId = "id",
                     peerPublicKeyStore = mockk<PeerPublicKeyStore>(relaxed = true),
-                    messageCipher = cipher,
+                    deviceIdentity = identity,
                 )
 
             t.sendHandshakeOnce("peer-id", "AA:BB:CC:DD:EE:FF", isReply = false)

@@ -1,14 +1,12 @@
 package com.p2p.meshify.core.network
 
-import android.content.Context
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.google.crypto.tink.signature.SignatureKeyTemplates
-import com.p2p.meshify.core.crypto.DeviceKeysetManager
-import com.p2p.meshify.core.crypto.KeysetSource
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
+import com.p2p.meshify.core.crypto.InMemoryKeysetProvider
 import com.p2p.meshify.core.crypto.PeerKeyEvent
 import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
@@ -36,7 +34,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -76,14 +73,12 @@ class HandshakeProtocolTest {
 
     private fun realPublicKey(): String {
         TinkRegistration.register()
-        val context = RuntimeEnvironment.getApplication() as Context
-        return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getPublicKeyBase64()
+        return DeviceIdentity(InMemoryKeysetProvider()).publicKeyBase64
     }
 
     private fun realSigningPublicKey(): String {
         TinkRegistration.register()
-        val context = RuntimeEnvironment.getApplication() as Context
-        return DeviceKeysetManager(context, KeysetSource.IN_MEMORY).getSigningPublicKeyBase64()
+        return DeviceIdentity(InMemoryKeysetProvider()).signingPublicKeyBase64
     }
 
     /** A second, independent public key without depending on Keystore failure. */
@@ -172,11 +167,11 @@ class HandshakeProtocolTest {
 
     @Test
     fun outgoingHandshake_isStrictlyDecodableByCurrentSchema() {
-        val cipher = mockk<MessageCipher>()
-        every { cipher.getPublicKeyBase64() } returns "our-public-key"
-        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
+        val identity = mockk<DeviceIdentity>()
+        every { identity.publicKeyBase64 } returns "our-public-key"
+        every { identity.signingPublicKeyBase64 } returns "our-signing-key"
 
-        val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, cipher, isReply = true))
+        val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, identity, isReply = true))
         val strictJson = Json { ignoreUnknownKeys = false }
 
         val decoded = strictJson.decodeFromString<CurrentHandshake>(String(payload.data))
@@ -188,11 +183,11 @@ class HandshakeProtocolTest {
 
     @Test
     fun outgoingHandshake_isIntentionallyNotDecodableByPreviousSchema() {
-        val cipher = mockk<MessageCipher>()
-        every { cipher.getPublicKeyBase64() } returns "our-public-key"
-        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
+        val identity = mockk<DeviceIdentity>()
+        every { identity.publicKeyBase64 } returns "our-public-key"
+        every { identity.signingPublicKeyBase64 } returns "our-signing-key"
 
-        val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, cipher, isReply = false))
+        val payload = checkNotNull(HandshakeProtocol.buildPayload("id", "Alice", null, identity, isReply = false))
         val strictPreviousJson = Json { ignoreUnknownKeys = false }
 
         assertThrows(SerializationException::class.java) {
@@ -381,9 +376,9 @@ class HandshakeProtocolTest {
 
     @Test
     fun buildPayload_roundTripsThroughParse() {
-        val cipher = mockk<MessageCipher>()
-        every { cipher.getPublicKeyBase64() } returns "our-public-key"
-        every { cipher.getSigningPublicKeyBase64() } returns "our-signing-key"
+        val identity = mockk<DeviceIdentity>()
+        every { identity.publicKeyBase64 } returns "our-public-key"
+        every { identity.signingPublicKeyBase64 } returns "our-signing-key"
 
         val payload =
             checkNotNull(
@@ -391,7 +386,7 @@ class HandshakeProtocolTest {
                     senderId = "alice-id",
                     name = "Alice",
                     avatarHash = "avatar-hash",
-                    cipher = cipher,
+                    identity = identity,
                     isReply = true,
                 ),
             )
@@ -407,14 +402,14 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun buildPayload_withoutCipher_advertisesNoKeyAndIsFresh() {
+    fun buildPayload_withoutIdentity_advertisesNoKeyAndIsFresh() {
         val payload =
             checkNotNull(
                 HandshakeProtocol.buildPayload(
                     senderId = "alice-id",
                     name = "Alice",
                     avatarHash = null,
-                    cipher = null,
+                    identity = null,
                     isReply = false,
                 ),
             )
@@ -425,11 +420,11 @@ class HandshakeProtocolTest {
     }
 
     @Test
-    fun buildPayload_withThrowingCipher_returnsNull() {
-        val cipher = mockk<MessageCipher>()
-        every { cipher.getPublicKeyBase64() } throws IllegalStateException("keystore unavailable")
+    fun buildPayload_withThrowingIdentity_returnsNull() {
+        val identity = mockk<DeviceIdentity>()
+        every { identity.publicKeyBase64 } throws IllegalStateException("keystore unavailable")
 
-        val payload = HandshakeProtocol.buildPayload("id", "Alice", null, cipher, isReply = false)
+        val payload = HandshakeProtocol.buildPayload("id", "Alice", null, identity, isReply = false)
 
         assertNull(payload)
     }

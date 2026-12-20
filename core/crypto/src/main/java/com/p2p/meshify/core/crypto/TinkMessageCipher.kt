@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 class TinkMessageCipher(
-    private val deviceKeysetManager: DeviceKeysetManager,
+    private val deviceIdentity: DeviceIdentity,
     private val peerPublicKeyStore: PeerPublicKeyStore,
 ) : MessageCipher {
     private val secureRandom = SecureRandom()
@@ -37,7 +37,7 @@ class TinkMessageCipher(
             val context = contextBytes(senderId, recipientId, messageId, CONTEXT_VERSION)
             val hybridEncrypt = recipientPublicKey.getPrimitive(HybridEncrypt::class.java)
             val hybridCiphertext = hybridEncrypt.encrypt(plaintext, context)
-            val signer = deviceKeysetManager.getSigningPrivateKeysetHandle().getPrimitive(PublicKeySign::class.java)
+            val signer = deviceIdentity.signingPrivateKeyset().getPrimitive(PublicKeySign::class.java)
             val nonce = ByteArray(NONCE_LENGTH_BYTES).also(secureRandom::nextBytes)
             val signature = signer.sign(DOMAIN + context + nonce + hybridCiphertext)
             EncryptResult.Success(frameCiphertext(nonce, signature, hybridCiphertext))
@@ -70,7 +70,7 @@ class TinkMessageCipher(
         }
 
         return try {
-            val hybridDecrypt = deviceKeysetManager.getPrivateKeysetHandle().getPrimitive(HybridDecrypt::class.java)
+            val hybridDecrypt = deviceIdentity.encryptionPrivateKeyset().getPrimitive(HybridDecrypt::class.java)
             hybridDecrypt.decrypt(frame.hybridCiphertext, context)
         } catch (e: GeneralSecurityException) {
             throw CryptoDecryptionException("Failed to decrypt message", e)
@@ -97,10 +97,6 @@ class TinkMessageCipher(
             .put(digest.digest(messageId.toByteArray(Charsets.UTF_8)))
             .array()
     }
-
-    override fun getPublicKeyBase64(): String = deviceKeysetManager.getPublicKeyBase64()
-
-    override fun getSigningPublicKeyBase64(): String = deviceKeysetManager.getSigningPublicKeyBase64()
 
     private fun frameCiphertext(
         nonce: ByteArray,

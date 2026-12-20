@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import app.cash.turbine.test
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
-import com.p2p.meshify.core.crypto.MessageCipher
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.network.base.TransportCapability
@@ -285,32 +285,32 @@ class TransportManagerTest {
     }
 
     /**
-     * createDefault is the production DI seam: if the cipher or the key store
-     * is dropped here, the LAN transport cannot answer handshakes with a key
-     * and every peer stays encryption-unsupported.
+     * createDefault is the production DI seam: if the device identity or the
+     * key store is dropped here, the LAN transport cannot answer handshakes
+     * with a key and every peer stays encryption-unsupported.
      */
     @Test
-    fun createDefault_wiresCipherAndKeyStoreIntoLanTransport() {
+    fun createDefault_wiresIdentityAndKeyStoreIntoLanTransport() {
         val context = mockk<Context>(relaxed = true)
         every { context.getSystemService(Context.NSD_SERVICE) } returns mockk<NsdManager>(relaxed = true)
         val settings = mockk<ISettingsRepository>(relaxed = true)
         every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
         val peerIds = mockk<SimplePeerIdProvider>(relaxed = true)
-        val cipher = mockk<MessageCipher>(relaxed = true)
+        val identity = mockk<DeviceIdentity>(relaxed = true)
         val store = mockk<PeerPublicKeyStore>(relaxed = true)
 
-        val manager = TransportManager.createDefault(context, settings, peerIds, cipher, store)
+        val manager = TransportManager.createDefault(context, settings, peerIds, identity, store)
         val lan = manager.getTransport("lan") as LanTransportImpl
 
-        val cipherField =
+        val identityField =
             LanTransportImpl::class.java
-                .getDeclaredField("messageCipher")
+                .getDeclaredField("deviceIdentity")
                 .apply { isAccessible = true }
         val storeField =
             LanTransportImpl::class.java
                 .getDeclaredField("peerPublicKeyStore")
                 .apply { isAccessible = true }
-        assertSame(cipher, cipherField.get(lan))
+        assertSame(identity, identityField.get(lan))
         assertSame(store, storeField.get(lan))
     }
 }

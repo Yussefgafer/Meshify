@@ -13,14 +13,13 @@ import javax.inject.Singleton
 object CryptoModule {
     @Provides
     @Singleton
-    fun provideKeysetSource(): KeysetSource = KeysetSource.ANDROID_KEYSTORE
+    fun provideKeysetProvider(
+        @ApplicationContext context: Context,
+    ): KeysetProvider = AndroidKeystoreKeysetProvider(context)
 
     @Provides
     @Singleton
-    fun provideDeviceKeysetManager(
-        @ApplicationContext context: Context,
-        keysetSource: KeysetSource,
-    ): DeviceKeysetManager = DeviceKeysetManager(context, keysetSource)
+    fun provideDeviceIdentity(keysetProvider: KeysetProvider): DeviceIdentity = DeviceIdentity(keysetProvider)
 
     @Provides
     @Singleton
@@ -29,7 +28,7 @@ object CryptoModule {
     @Provides
     @Singleton
     fun provideMessageCipher(
-        deviceKeysetManager: DeviceKeysetManager,
+        deviceIdentity: DeviceIdentity,
         peerPublicKeyStore: PeerPublicKeyStore,
-    ): MessageCipher = TinkMessageCipher(deviceKeysetManager, peerPublicKeyStore)
+    ): MessageCipher = TinkMessageCipher(deviceIdentity, peerPublicKeyStore)
 }
