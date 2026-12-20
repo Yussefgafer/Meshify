@@ -54,6 +54,9 @@ class SettingsViewModel @Inject constructor(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage
 
+    private val _deviceId = MutableStateFlow("")
+    val deviceId: StateFlow<String> = _deviceId
+
     init {
         val repo = settingsRepository
         repo.displayName.onEach { value -> _settingsUiState.value = _settingsUiState.value.copy(displayName = value) }.launchIn(viewModelScope)
@@ -78,9 +81,6 @@ class SettingsViewModel @Inject constructor(
             _deviceId.value = deviceId
         }
     }
-
-    private val _deviceId = MutableStateFlow("")
-    val deviceId: StateFlow<String> = _deviceId
 
     val appVersion: String = settingsRepository.getAppVersion()
 

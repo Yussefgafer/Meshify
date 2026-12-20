@@ -12,6 +12,7 @@
 - [Security] Encrypted messages are bound to sender, recipient, message id, and protocol version, and signed with the device ED25519 key; forged, unsigned, or tampered messages are dropped without an ACK.
 - [Security] Peer keys are pinned on first receipt; changed keys require explicit confirmation, and keyless handshakes cannot clear a pinned key.
 - [Security] The public key store accepts only ECIES public keysets and rejects private or non-hybrid keys.
+- [Security] Room data is encrypted at rest with SQLCipher; the database passphrase is wrapped by an Android Keystore key, excluded from backup and device transfer, and a legacy plaintext database is deleted on first encrypted open.
 - [Fix] TEXT messages always encrypt and fail closed when the cipher or peer key is unavailable; the plaintext path, consent dialog, and `forceUnencrypted` switch are removed and the wire format is V6.
 - [Fix] Device identity fails closed when Android Keystore cannot load the encryption or signing key, with a localized error.
 - [Fix] LAN handshakes are answered exactly once at the source address, fixing key exchange and the permanent key-pending state.
@@ -23,6 +24,7 @@
 - [Fix] Send and reply errors use localized messages instead of internal English text with peer ids.
 - [Fix] Failed-decryption messages are visibly marked in the chat, chat list, search, reply preview, and quoted preview; Room migrations v9 and v10 add the persisted failure state.
 - [Fix] Album messages no longer crash the chat list due to a nested lazy grid.
+- [Fix] Opening Settings no longer crashes while the device identity is being loaded.
 - [Perf] Device identity public keys are exported once and cached instead of serialized on every handshake.
 - [Refactor] The peer key store uses 64 striped locks so lock memory stays bounded.
 - [Refactor] LAN and BLE share one `HandshakeProtocol`.

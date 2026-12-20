@@ -43,6 +43,8 @@ Built with Clean Architecture, Jetpack Compose, and Material 3, Meshify delivers
 
 Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are exchanged in the handshake over both LAN and BLE; a send that cannot be encrypted (no local cipher or no peer key) fails and keeps the draft instead of silently downgrading to plaintext.
 
+Stored messages are encrypted at rest in a SQLCipher database whose passphrase is wrapped by an Android Keystore key. Media and file attachments remain unencrypted in this build.
+
 ---
 
 ## Key Features

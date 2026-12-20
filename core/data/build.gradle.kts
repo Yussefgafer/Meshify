@@ -70,6 +70,10 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
+    // Database encryption at rest (SQLCipher)
+    implementation(libs.androidx.sqlite)
+    implementation(libs.sqlcipher.android)
+
     // DataStore
     implementation(libs.androidx.datastore.preferences)
 
@@ -108,4 +112,6 @@ dependencies {
     androidTestImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.core.testing)
     androidTestImplementation(libs.room.testing)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
 }

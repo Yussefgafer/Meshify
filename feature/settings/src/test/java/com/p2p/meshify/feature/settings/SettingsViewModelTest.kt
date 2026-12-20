@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -163,6 +164,20 @@ class SettingsViewModelTest {
 
         assertEquals("device-1", vm.settingsUiState.value.deviceId)
         assertTrue(vm.settingsUiState.value.deviceIdLoaded)
+    }
+
+    @Test
+    fun `init — eager main dispatcher does not crash when getDeviceId completes immediately`() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            val vm = newVm()
+
+            assertEquals("device-1", vm.deviceId.value)
+            assertEquals("device-1", vm.settingsUiState.value.deviceId)
+            assertTrue(vm.settingsUiState.value.deviceIdLoaded)
+        } finally {
+            Dispatchers.setMain(mainRule.dispatcher)
+        }
     }
 
     @Test

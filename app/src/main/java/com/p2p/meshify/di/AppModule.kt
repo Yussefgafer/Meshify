@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.data.local.MeshifyDatabase
+import com.p2p.meshify.core.data.local.SqlCipherOpenHelperFactory
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.common.util.AndroidStringResourceProvider
 import com.p2p.meshify.core.common.util.StringResourceProvider
@@ -32,6 +33,7 @@ object AppModule {
     fun provideDatabase(@ApplicationContext context: Context): MeshifyDatabase {
         return Room.databaseBuilder(context, MeshifyDatabase::class.java, "meshify.db")
             .addMigrations(*MeshifyDatabase.MIGRATIONS)
+            .openHelperFactory(SqlCipherOpenHelperFactory(context))
             .build()
     }
 
