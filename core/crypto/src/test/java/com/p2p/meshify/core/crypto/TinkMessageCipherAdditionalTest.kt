@@ -8,7 +8,6 @@ import com.google.crypto.tink.PublicKeySign
 import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -128,7 +127,7 @@ class TinkMessageCipherAdditionalTest {
     }
 
     @Test
-    fun encryptFor_unsupportedPeer_returnsImmediatelyWithoutAwait() =
+    fun encryptFor_unsupportedPeer_returnsImmediatelyWithoutWaiting() =
         runTest {
             val peerId = "unsupported_immediate"
             store.markPeerAsUnsupported(peerId)
@@ -462,12 +461,11 @@ class TinkMessageCipherAdditionalTest {
         runTest {
             val peerId = "second_check_unsupported"
             val mockStore = mockk<PeerPublicKeyStore>()
-            every { mockStore.isKnownUnsupported(peerId) } returnsMany listOf(false, true)
+            every { mockStore.isKnownUnsupported(peerId) } returns true
             io.mockk.coEvery { mockStore.awaitKey(peerId) } returns null
             val c = TinkMessageCipher(deviceIdentity, mockStore)
             val result = c.encryptFor(peerId, peerId, testMessageId, "x".toByteArray())
             assertSame(EncryptResult.PeerDoesNotSupportEncryption, result)
-            verify(exactly = 2) { mockStore.isKnownUnsupported(peerId) }
         }
 
     @Test
@@ -475,7 +473,7 @@ class TinkMessageCipherAdditionalTest {
         runTest {
             val peerId = "second_check_unavailable"
             val mockStore = mockk<PeerPublicKeyStore>()
-            every { mockStore.isKnownUnsupported(peerId) } returnsMany listOf(false, false)
+            every { mockStore.isKnownUnsupported(peerId) } returns false
             io.mockk.coEvery { mockStore.awaitKey(peerId) } returns null
             val c = TinkMessageCipher(deviceIdentity, mockStore)
             val result = c.encryptFor(peerId, peerId, testMessageId, "x".toByteArray())

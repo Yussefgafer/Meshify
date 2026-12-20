@@ -21,10 +21,6 @@ class TinkMessageCipher(
         messageId: String,
         plaintext: ByteArray,
     ): EncryptResult {
-        if (peerPublicKeyStore.isKnownUnsupported(recipientId)) {
-            return EncryptResult.PeerDoesNotSupportEncryption
-        }
-
         val recipientPublicKey =
             peerPublicKeyStore.awaitKey(recipientId)
                 ?: return if (peerPublicKeyStore.isKnownUnsupported(recipientId)) {

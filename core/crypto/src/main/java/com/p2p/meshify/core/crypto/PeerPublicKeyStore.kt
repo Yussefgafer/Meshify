@@ -389,7 +389,7 @@ class PeerPublicKeyStore(
 
     /**
      * Waits up to timeoutMs for the peer's public key if not yet known.
-     * Returns null if timeout expires or peer is unsupported.
+     * Returns null immediately if the peer is unsupported, or when timeout expires.
      */
     suspend fun awaitKey(
         peerId: String,
