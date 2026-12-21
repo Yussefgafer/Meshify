@@ -23,7 +23,9 @@ object CryptoModule {
 
     @Provides
     @Singleton
-    fun providePeerPublicKeyStore(): PeerPublicKeyStore = PeerPublicKeyStore()
+    fun providePeerPublicKeyStore(
+        @ApplicationContext context: Context,
+    ): PeerPublicKeyStore = PeerPublicKeyStore(persistence = SharedPreferencesPeerKeyPersistence(context))
 
     @Provides
     @Singleton

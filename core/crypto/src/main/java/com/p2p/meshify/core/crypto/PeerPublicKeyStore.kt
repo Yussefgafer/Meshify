@@ -26,8 +26,16 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+/**
+ * Pins the first valid public keys seen for each peer and rejects differing
+ * keys until the user explicitly accepts a change. When a [PeerKeyPersistence]
+ * is supplied, pinned keys are loaded from it at construction and every pin,
+ * accepted change, and signing-key removal is written back under the peer
+ * stripe lock; pending changes and unsupported flags stay memory-only.
+ */
 class PeerPublicKeyStore(
     private val defaultWaitTimeoutMs: Long = AppConfig.PEER_KEY_WAIT_TIMEOUT_MS,
+    private val persistence: PeerKeyPersistence? = null,
 ) {
     private val _keyEvents =
         MutableSharedFlow<PeerKeyEvent>(
@@ -54,6 +62,8 @@ class PeerPublicKeyStore(
     // acceptChangedKey, rejectChangedKey, markPeerAsUnsupported and
     // isKnownUnsupported each take exactly one stripe, and awaitKey only
     // takes a stripe through isKnownUnsupported without holding another.
+    // Persistence writes also happen while holding the stripe, so a persisted
+    // entry always reflects one consistent pinned state for that peer.
     private val lockStripes = Array(LOCK_STRIPES) { ReentrantLock() }
 
     // Rejected or pending keys retained until the user explicitly decides.
@@ -63,6 +73,72 @@ class PeerPublicKeyStore(
     private val pendingKeyChanges = PeerPendingKeyChanges()
 
     private fun peerLock(peerId: String): ReentrantLock = lockStripes[Math.floorMod(peerId.hashCode(), LOCK_STRIPES)]
+
+    init {
+        loadPersistedKeys()
+    }
+
+    /**
+     * Restores pinned keys from persistence so first-sight pinning survives a
+     * process restart. Each half is validated independently through the same
+     * public-only parsing used for advertised keys; invalid, private, or
+     * corrupt halves are skipped. Loaded handles are never written back.
+     * Pending changes and unsupported flags are not restored.
+     */
+    private fun loadPersistedKeys() {
+        val storage = persistence ?: return
+        val loaded =
+            try {
+                storage.loadAll()
+            } catch (e: Exception) {
+                Logger.e(
+                    "PeerPublicKeyStore -> Failed to load persisted peer keys; starting with an empty store",
+                    e,
+                    tag = "Crypto",
+                )
+                emptyMap()
+            }
+        for ((peerId, keys) in loaded) {
+            keys.encryptionPublicKeyBase64?.let { encryptionBase64 ->
+                parseEncryptionPublicKey(peerId, encryptionBase64)?.let { (handle, fingerprint) ->
+                    knownKeys[peerId] = handle
+                    keyFingerprints[peerId] = fingerprint
+                }
+            }
+            keys.signingPublicKeyBase64?.let { signingBase64 ->
+                parseSigningPublicKey(peerId, signingBase64)?.let { (handle, fingerprint) ->
+                    knownSigningKeys[peerId] = handle
+                    signingFingerprints[peerId] = fingerprint
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes the currently pinned keys for [peerId] to persistence. The caller
+     * must hold the peer lock so both persisted halves come from one
+     * consistent pinned state. Storage failures are logged and swallowed: the
+     * in-memory pin or removal that triggered this call must never fail
+     * because storage did. The accepted behavior on a storage failure is to
+     * continue with in-memory pinning for the rest of the process; after a
+     * restart the store falls back to first-sight pinning for the affected
+     * peer. Messages are never sent unencrypted as a fallback; pinned public
+     * keys are stored as Base64-encoded public keysets only.
+     */
+    private fun persistLocked(peerId: String) {
+        val storage = persistence ?: return
+        try {
+            val encryptionBase64 = knownKeys[peerId]?.let { canonicalPublicKeyBase64(it) }
+            val signingBase64 = knownSigningKeys[peerId]?.let { canonicalPublicKeyBase64(it) }
+            if (encryptionBase64 == null && signingBase64 == null) {
+                storage.remove(peerId)
+            } else {
+                storage.save(peerId, PersistedPeerKeys(encryptionBase64, signingBase64))
+            }
+        } catch (e: Exception) {
+            Logger.e("PeerPublicKeyStore -> Failed to persist peer keys for $peerId", e, tag = "Crypto")
+        }
+    }
 
     /**
      * Pins the first valid key seen for a peer. Only a single public ECIES
@@ -78,10 +154,15 @@ class PeerPublicKeyStore(
         publicKeyBase64: String,
     ): PeerKeyStoreResult = peerLock(peerId).withLock { storeLocked(peerId, publicKeyBase64) }
 
-    /** [store] body without locking; the caller must already hold the peer lock. */
+    /**
+     * [store] body without locking; the caller must already hold the peer lock.
+     * With [persist] false the caller owns persistence and writes the final
+     * pinned state itself (see [applyHandshake]).
+     */
     private fun storeLocked(
         peerId: String,
         publicKeyBase64: String,
+        persist: Boolean = true,
     ): PeerKeyStoreResult {
         val (handle, fingerprint) =
             parseEncryptionPublicKey(peerId, publicKeyBase64)
@@ -120,6 +201,14 @@ class PeerPublicKeyStore(
         // nor a completed waiter, and time out with the key already available.
         knownKeys[peerId] = handle
         keyFingerprints[peerId] = fingerprint
+        // On the direct store() path, persist before completing the waiters
+        // so a waiter cannot observe Stored before persistence was at least
+        // attempted for this pin. applyHandshake passes persist = false: the
+        // waiters below still complete here, and the final pinned state is
+        // persisted once after both halves are applied under the same lock.
+        if (persist) {
+            persistLocked(peerId)
+        }
         pendingWaiters.remove(peerId)?.forEach { waiter ->
             if (!waiter.isCompleted) waiter.complete(handle)
         }
@@ -136,10 +225,15 @@ class PeerPublicKeyStore(
         signingPublicKeyBase64: String,
     ): PeerKeyStoreResult = peerLock(peerId).withLock { storeSigningKeyLocked(peerId, signingPublicKeyBase64) }
 
-    /** [storeSigningKey] body without locking; the caller must already hold the peer lock. */
+    /**
+     * [storeSigningKey] body without locking; the caller must already hold the
+     * peer lock. With [persist] false the caller owns persistence and writes
+     * the final pinned state itself (see [applyHandshake]).
+     */
     private fun storeSigningKeyLocked(
         peerId: String,
         signingPublicKeyBase64: String,
+        persist: Boolean = true,
     ): PeerKeyStoreResult {
         val (handle, fingerprint) =
             parseSigningPublicKey(peerId, signingPublicKeyBase64)
@@ -170,6 +264,9 @@ class PeerPublicKeyStore(
         // candidate; a pending encryption change survives for its own
         // explicit accept.
         pendingKeyChanges.dropSigningCandidate(peerId)
+        if (persist) {
+            persistLocked(peerId)
+        }
         return PeerKeyStoreResult.Stored
     }
 
@@ -213,6 +310,9 @@ class PeerPublicKeyStore(
      * different handshakes. The signing half follows the encryption outcome:
      * stored or already pinned pins it, a conflict retains it as a pending
      * candidate, and an invalid encryption key leaves signing state untouched.
+     * Persistence is deferred while both halves are applied and written once,
+     * before returning, when at least one half was newly pinned; a handshake
+     * that pins nothing new writes nothing to storage.
      */
     fun applyHandshake(
         peerId: String,
@@ -220,7 +320,7 @@ class PeerPublicKeyStore(
         signingPublicKeyBase64: String?,
     ): HandshakeStoreResult =
         peerLock(peerId).withLock {
-            val encryptionResult = storeLocked(peerId, encryptionPublicKeyBase64)
+            val encryptionResult = storeLocked(peerId, encryptionPublicKeyBase64, persist = false)
             val signingResult =
                 if (signingPublicKeyBase64 == null) {
                     null
@@ -228,13 +328,16 @@ class PeerPublicKeyStore(
                     when (encryptionResult) {
                         PeerKeyStoreResult.Stored,
                         PeerKeyStoreResult.AlreadyPinned,
-                        -> storeSigningKeyLocked(peerId, signingPublicKeyBase64)
+                        -> storeSigningKeyLocked(peerId, signingPublicKeyBase64, persist = false)
 
                         PeerKeyStoreResult.Conflict -> retainSigningKeyCandidateLocked(peerId, signingPublicKeyBase64)
 
                         PeerKeyStoreResult.Invalid -> null
                     }
                 }
+            if (encryptionResult == PeerKeyStoreResult.Stored || signingResult == PeerKeyStoreResult.Stored) {
+                persistLocked(peerId)
+            }
             HandshakeStoreResult(encryptionResult, signingResult)
         }
 
@@ -288,12 +391,20 @@ class PeerPublicKeyStore(
             null
         }
 
-    /** SHA-256 of the canonical public keyset JSON, used to compare identities. */
-    private fun fingerprintOf(publicHandle: KeysetHandle): String {
+    /** Canonical public keyset JSON bytes, the single serialization used for fingerprints and persistence. */
+    private fun canonicalPublicKeyBytes(publicHandle: KeysetHandle): ByteArray {
         val output = ByteArrayOutputStream()
         CleartextKeysetHandle.write(publicHandle, JsonKeysetWriter.withOutputStream(output))
-        return HexUtil.toHex(MessageDigest.getInstance("SHA-256").digest(output.toByteArray()))
+        return output.toByteArray()
     }
+
+    /** SHA-256 of the canonical public keyset JSON, used to compare identities. */
+    private fun fingerprintOf(publicHandle: KeysetHandle): String =
+        HexUtil.toHex(MessageDigest.getInstance("SHA-256").digest(canonicalPublicKeyBytes(publicHandle)))
+
+    /** Base64 of the canonical public keyset JSON, the form stored by persistence. */
+    private fun canonicalPublicKeyBase64(publicHandle: KeysetHandle): String =
+        Base64.getEncoder().encodeToString(canonicalPublicKeyBytes(publicHandle))
 
     /** Direct non-blocking lookup */
     fun getIfKnown(peerId: String): KeysetHandle? = knownKeys[peerId]
@@ -332,6 +443,9 @@ class PeerPublicKeyStore(
                 knownSigningKeys[peerId] = handle
                 signingFingerprints[peerId] = fingerprintOf(handle)
             }
+            // Both halves are replaced now; persist them together before
+            // reporting the accept.
+            persistLocked(peerId)
             Logger.i(
                 "PeerPublicKeyStore -> Replaced the pinned key for $peerId after explicit user accept of the advertised change",
                 tag = "Crypto",
@@ -367,9 +481,16 @@ class PeerPublicKeyStore(
         peerLock(peerId).withLock {
             if (knownKeys.containsKey(peerId)) return@withLock
             keyFingerprints.remove(peerId)
-            knownSigningKeys.remove(peerId)
+            val signingKeyRemoved = knownSigningKeys.remove(peerId) != null
             signingFingerprints.remove(peerId)
             pendingKeyChanges.remove(peerId)
+            // Only a signing key actually removed by this call can leave a
+            // stale persisted entry behind; knownKeys is absent here, so
+            // persistLocked removes the peer's storage entry. An unknown or
+            // already unsupported peer writes nothing to storage.
+            if (signingKeyRemoved) {
+                persistLocked(peerId)
+            }
             // Cancelling the waiters here, under the same peer lock that
             // isKnownUnsupported() takes, is what makes awaitKey's wake
             // classification safe: a waiter already suspended wakes with a

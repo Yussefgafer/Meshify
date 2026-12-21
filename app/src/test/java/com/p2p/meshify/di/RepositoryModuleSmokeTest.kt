@@ -113,7 +113,7 @@ class RepositoryModuleSmokeTest {
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
         val identity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
         val cipher = CryptoModule.provideMessageCipher(identity, store)
         val transportManager = AppModule.provideTransportManager(context, settings, peerIds, identity, store)
         val fileManager = AppModule.provideFileManager(context)

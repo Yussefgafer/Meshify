@@ -3,12 +3,16 @@
     <cloud-backup>
         <exclude domain="sharedpref" path="com.p2p.meshify_preferences.xml"/>
         <exclude domain="sharedpref" path="meshify_db_security.xml"/>
+        <!-- Pinned peer public keys; file name from SharedPreferencesPeerKeyPersistence.PREFS_NAME. -->
+        <exclude domain="sharedpref" path="meshify_peer_public_keys.xml"/>
         <exclude domain="database" />
         <exclude domain="root" path="media/"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="com.p2p.meshify_preferences.xml"/>
         <exclude domain="sharedpref" path="meshify_db_security.xml"/>
+        <!-- Pinned peer public keys; file name from SharedPreferencesPeerKeyPersistence.PREFS_NAME. -->
+        <exclude domain="sharedpref" path="meshify_peer_public_keys.xml"/>
         <exclude domain="database" />
         <exclude domain="root" path="media/"/>
     </device-transfer>

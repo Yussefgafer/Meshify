@@ -40,7 +40,7 @@ class NetworkModuleSmokeTest {
     fun `provideBleTransport returns non-null BleTransportImpl with correct transportName`() {
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
 
         val ble: BleTransportImpl =
             NetworkModule.provideBleTransport(
@@ -71,7 +71,7 @@ class NetworkModuleSmokeTest {
 
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
 
         val a = NetworkModule.provideBleTransport(context, settings, peerIds, store, deviceIdentity())
         val b = NetworkModule.provideBleTransport(context, settings, peerIds, store, deviceIdentity())
@@ -86,7 +86,7 @@ class NetworkModuleSmokeTest {
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
         val expectedPeerId = peerIds.getPeerId()
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
 
         // The BleTransportImpl stores peerId internally; we verify indirectly by
         // checking that peerIdProvider still returns the same id after construction

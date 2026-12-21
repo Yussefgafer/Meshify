@@ -46,7 +46,7 @@ class DiGraphSmokeTest {
     fun `all provider methods construct non-null instances`() {
         // ---- Crypto chain (core:crypto) ----
         val deviceIdentity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
-        val peerPublicKeyStore = CryptoModule.providePeerPublicKeyStore()
+        val peerPublicKeyStore = CryptoModule.providePeerPublicKeyStore(context)
         val messageCipher: MessageCipher =
             CryptoModule.provideMessageCipher(deviceIdentity, peerPublicKeyStore)
         assertNotNull(deviceIdentity)

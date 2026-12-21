@@ -1,23 +1,47 @@
 package com.p2p.meshify.core.crypto
 
 import android.content.Context
-import io.mockk.mockk
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [33])
 class CryptoModuleTest {
+    private lateinit var context: Context
+
     @Before
     fun setUp() {
         TinkRegistration.register()
+        context = ApplicationProvider.getApplicationContext()
+        clearPersistedPeerKeys()
+    }
+
+    @After
+    fun tearDown() {
+        clearPersistedPeerKeys()
+    }
+
+    private fun clearPersistedPeerKeys() {
+        context
+            .getSharedPreferences(SharedPreferencesPeerKeyPersistence.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
     }
 
     @Test
     fun provideKeysetProvider_isAndroidKeystoreForProduction() {
-        val provider = CryptoModule.provideKeysetProvider(mockk<Context>(relaxed = true))
+        val provider = CryptoModule.provideKeysetProvider(context)
         assertNotNull(provider)
         assertTrue(provider is AndroidKeystoreKeysetProvider)
     }
@@ -32,16 +56,30 @@ class CryptoModuleTest {
 
     @Test
     fun providePeerPublicKeyStore_returnsNonNullAndFunctional() {
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
         assertNotNull(store)
         assertTrue(store.getIfKnown("nope") == null)
+
+        // The production provider wires SharedPreferences persistence: a
+        // second store built from the same context (as after a process
+        // restart) must still see the key pinned by the first store.
+        val encryptionKey = exportPublicBase64(generateKeyset())
+        val signingKey = generateSigningPublicBase64()
+        assertEquals(PeerKeyStoreResult.Stored, store.store("wiring-peer", encryptionKey))
+        assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("wiring-peer", signingKey))
+
+        val restartedStore = CryptoModule.providePeerPublicKeyStore(context)
+        assertNotNull(restartedStore.getIfKnown("wiring-peer"))
+        assertEquals(encryptionKey, exportKeyBase64(restartedStore.getIfKnown("wiring-peer")!!))
+        assertEquals(signingKey, exportKeyBase64(restartedStore.getSigningKeyIfKnown("wiring-peer")!!))
+        assertEquals(PeerKeyStoreResult.AlreadyPinned, restartedStore.store("wiring-peer", encryptionKey))
     }
 
     @Test
     fun provideMessageCipher_returnsTinkMessageCipher_wiredToTheGivenIdentity() =
         runTest {
             val identity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
-            val store = CryptoModule.providePeerPublicKeyStore()
+            val store = CryptoModule.providePeerPublicKeyStore(context)
             val cipher: MessageCipher = CryptoModule.provideMessageCipher(identity, store)
             assertTrue(cipher is TinkMessageCipher)
 

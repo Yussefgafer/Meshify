@@ -14,6 +14,7 @@
 - [Security] The public key store accepts only ECIES public keysets and rejects private or non-hybrid keys.
 - [Security] Room data is encrypted at rest with SQLCipher; the database passphrase is wrapped by an Android Keystore key, excluded from backup and device transfer, and a legacy plaintext database is deleted on first encrypted open.
 - [Security] Failed decryption shows a snackbar and keeps the marked message row; an unavailable device key shows a persistent chat banner and blocks send and retry until the app restarts with a working Keystore.
+- [Security] Pinned peer public keys persist across restarts, excluded from backup and device transfer; differing keys still require explicit confirmation.
 - [Fix] Reply notifications use an explicit receiver and a mutable `PendingIntent`, and the reply HMAC key is created through `AndroidKeyStore`, so inline replies no longer break incoming message saves on Android 14 and later.
 - [Fix] Outbound LAN sockets now read replies, so handshake answers, ACKs, and PONGs arrive on the same connection.
 - [Fix] TEXT messages always encrypt and fail closed when the cipher or peer key is unavailable; the plaintext path, consent dialog, and `forceUnencrypted` switch are removed and the wire format is V6.

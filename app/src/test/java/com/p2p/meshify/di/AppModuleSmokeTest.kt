@@ -115,7 +115,7 @@ class AppModuleSmokeTest {
         val settings = AppModule.provideSettingsRepository(context)
         val peerIds = AppModule.providePeerIdProvider(context)
         val identity = CryptoModule.provideDeviceIdentity(InMemoryKeysetProvider())
-        val store = CryptoModule.providePeerPublicKeyStore()
+        val store = CryptoModule.providePeerPublicKeyStore(context)
 
         val tm = AppModule.provideTransportManager(context, settings, peerIds, identity, store)
         assertNotNull(tm)
