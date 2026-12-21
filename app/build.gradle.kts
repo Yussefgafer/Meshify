@@ -21,10 +21,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
-
         resConfigs("en", "ar")
     }
 
@@ -60,6 +56,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
 
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+
             val releaseSigning = signingConfigs.findByName("release")
             if (releaseSigning != null) {
                 signingConfig = releaseSigning
@@ -73,6 +73,11 @@ android {
         debug {
             isMinifyEnabled = false
             isShrinkResources = false
+
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
