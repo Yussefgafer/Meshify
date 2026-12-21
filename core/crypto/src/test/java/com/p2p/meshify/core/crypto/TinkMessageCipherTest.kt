@@ -1,12 +1,15 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
+import com.google.crypto.tink.HybridDecrypt
 import com.google.crypto.tink.HybridEncrypt
-import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.PublicKeySign
-import com.google.crypto.tink.hybrid.HybridKeyTemplates
+import com.google.crypto.tink.PublicKeyVerify
+import com.google.crypto.tink.aead.AeadKeyTemplates
+import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,15 +24,15 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.Base64
 
-class TinkMessageCipherAdditionalTest {
+@Suppress("DEPRECATION")
+class TinkMessageCipherTest {
     private lateinit var deviceIdentity: DeviceIdentity
     private lateinit var store: PeerPublicKeyStore
     private lateinit var cipher: TinkMessageCipher
+    private val testPeerId = "test_peer"
     private val testMessageId = "test-message-1"
     private val domainBytes = "meshify-message-v1".toByteArray(Charsets.UTF_8)
 
@@ -39,14 +42,7 @@ class TinkMessageCipherAdditionalTest {
         deviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 300L)
         cipher = TinkMessageCipher(deviceIdentity, store)
-    }
-
-    private fun generateKeyset(): KeysetHandle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
-
-    private fun exportPublicBase64(handle: KeysetHandle): String {
-        val os = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(handle.publicKeysetHandle, JsonKeysetWriter.withOutputStream(os))
-        return Base64.getEncoder().encodeToString(os.toByteArray())
+        setupSelfPeer(testPeerId)
     }
 
     /**
@@ -125,6 +121,90 @@ class TinkMessageCipherAdditionalTest {
         val sender = TinkMessageCipher(deviceIdentity, recipientStore)
         return (sender.encryptFor(peerId, peerId, testMessageId, plaintext) as EncryptResult.Success).ciphertext
     }
+
+    private fun validFramedPayload(): ByteArray =
+        ByteBuffer
+            .allocate(1 + 16 + 4 + 1 + 1)
+            .put(1.toByte())
+            .put(ByteArray(16))
+            .putInt(1)
+            .put(ByteArray(1))
+            .put(ByteArray(1))
+            .array()
+
+    @Test
+    fun encryptAndDecrypt_roundtrip() =
+        runTest {
+            val peerId = testPeerId
+            val plaintext = "Hello Meshify!".toByteArray()
+            val result = cipher.encryptFor(peerId, peerId, testMessageId, plaintext)
+
+            assertTrue(result is EncryptResult.Success)
+            val ciphertext = (result as EncryptResult.Success).ciphertext
+            val decrypted = cipher.decrypt(ciphertext, peerId, peerId, testMessageId)
+
+            assertTrue(plaintext.contentEquals(decrypted))
+        }
+
+    @Test
+    fun encryptFor_unsupportedPeer_returnsDoesNotSupportEncryption() =
+        runTest {
+            val peerId = "unsupported"
+            store.markPeerAsUnsupported(peerId)
+
+            val result = cipher.encryptFor(peerId, peerId, testMessageId, "test".toByteArray())
+            assertSame(EncryptResult.PeerDoesNotSupportEncryption, result)
+        }
+
+    @Test
+    fun encryptFor_unknownPeer_returnsPublicKeyUnavailable() =
+        runTest {
+            val result = cipher.encryptFor("unknown_peer", "sender", testMessageId, "test".toByteArray())
+            assertSame(EncryptResult.PublicKeyUnavailable, result)
+        }
+
+    @Test
+    fun decrypt_unsignedHybridCiphertext_isRejectedBeforeDecryption() {
+        // A raw hybrid ciphertext has no signature frame, so it must be
+        // rejected as a verification failure rather than reaching decryption.
+        val otherKeyset = generateKeyset()
+        val encrypted =
+            otherKeyset.publicKeysetHandle
+                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
+                .encrypt("test".toByteArray(), ByteArray(0))
+
+        assertThrows(CryptoVerificationException::class.java) {
+            cipher.decrypt(encrypted, testPeerId, testPeerId, testMessageId)
+        }
+    }
+
+    @Test
+    fun encryptAndDecrypt_withEmptyMessage() =
+        runTest {
+            val peerId = testPeerId
+            val plaintext = ByteArray(0)
+            val result = cipher.encryptFor(peerId, peerId, testMessageId, plaintext)
+
+            assertTrue(result is EncryptResult.Success)
+            val ciphertext = (result as EncryptResult.Success).ciphertext
+            val decrypted = cipher.decrypt(ciphertext, peerId, peerId, testMessageId)
+
+            assertTrue(plaintext.contentEquals(decrypted))
+        }
+
+    @Test
+    fun encryptAndDecrypt_withLongMessage() =
+        runTest {
+            val peerId = testPeerId
+            val plaintext = "A".repeat(10000).toByteArray()
+            val result = cipher.encryptFor(peerId, peerId, testMessageId, plaintext)
+
+            assertTrue(result is EncryptResult.Success)
+            val ciphertext = (result as EncryptResult.Success).ciphertext
+            val decrypted = cipher.decrypt(ciphertext, peerId, peerId, testMessageId)
+
+            assertTrue(plaintext.contentEquals(decrypted))
+        }
 
     @Test
     fun encryptFor_unsupportedPeer_returnsImmediatelyWithoutWaiting() =
@@ -507,4 +587,126 @@ class TinkMessageCipherAdditionalTest {
             val dec = cipher.decrypt((second as EncryptResult.Success).ciphertext, peerId, peerId, testMessageId)
             assertEquals("second", String(dec))
         }
+
+    @Test
+    fun encryptFor_whenPrimitiveThrows_wrapsCauseAndNamesPeer() =
+        runTest {
+            deviceIdentity = mockk(relaxed = true)
+            val peerId = "peer-with-bad-key"
+            val cause = java.security.GeneralSecurityException("primitive exploded")
+
+            val badHandle = mockk<KeysetHandle>()
+            every { badHandle.getPrimitive(HybridEncrypt::class.java) } throws cause
+
+            val store = mockk<PeerPublicKeyStore>()
+            every { store.isKnownUnsupported(peerId) } returns false
+            coEvery { store.awaitKey(peerId) } returns badHandle
+
+            val result =
+                runCatching {
+                    TinkMessageCipher(deviceIdentity, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                }
+
+            assertTrue("encryptFor must throw when the primitive fails", result.isFailure)
+            val ex = result.exceptionOrNull()
+            assertTrue("Expected CryptoException, got ${ex?.javaClass?.simpleName}", ex is CryptoException)
+            assertEquals("Failed to encrypt message for peer $peerId", ex!!.message)
+            assertSame(cause, ex.cause)
+        }
+
+    @Test
+    fun encryptFor_wrongPrimitiveKeyset_wrapsWithRealTinkCause() =
+        runTest {
+            // The store rejects non-ECIES keys before pinning them. If a wrong
+            // keyset still reaches the cipher, it must fail closed with the
+            // original Tink GeneralSecurityException as the cause.
+            deviceIdentity = mockk(relaxed = true)
+            val peerId = "peer-with-aead-key"
+            val aeadKeyset = KeysetHandle.generateNew(AeadKeyTemplates.AES128_GCM)
+            val store = mockk<PeerPublicKeyStore>()
+            every { store.isKnownUnsupported(peerId) } returns false
+            coEvery { store.awaitKey(peerId) } returns aeadKeyset
+
+            val result =
+                runCatching {
+                    TinkMessageCipher(deviceIdentity, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                }
+
+            assertTrue("encryptFor must throw for a non-hybrid key", result.isFailure)
+            val ex = result.exceptionOrNull()
+            assertTrue("Expected CryptoException, got ${ex?.javaClass?.simpleName}", ex is CryptoException)
+            assertEquals("Failed to encrypt message for peer $peerId", ex!!.message)
+            assertNotNull(ex.cause)
+        }
+
+    @Test
+    fun encryptFor_whenPrimitiveThrowsOutOfMemoryError_rethrowsSameErrorUnwrapped() =
+        runTest {
+            deviceIdentity = mockk(relaxed = true)
+            val peerId = "peer-with-oom-key"
+            val error = OutOfMemoryError("primitive allocation failed")
+
+            val badHandle = mockk<KeysetHandle>()
+            every { badHandle.getPrimitive(HybridEncrypt::class.java) } throws error
+
+            val store = mockk<PeerPublicKeyStore>()
+            every { store.isKnownUnsupported(peerId) } returns false
+            coEvery { store.awaitKey(peerId) } returns badHandle
+
+            val result =
+                runCatching {
+                    TinkMessageCipher(deviceIdentity, store).encryptFor(peerId, "sender-id", "message-1", "secret".toByteArray())
+                }
+
+            assertTrue("encryptFor must throw when the primitive fails with an Error", result.isFailure)
+            assertSame(error, result.exceptionOrNull())
+        }
+
+    @Test
+    fun decrypt_whenVerifyPrimitiveThrowsOutOfMemoryError_rethrowsSameErrorUnwrapped() {
+        deviceIdentity = mockk(relaxed = true)
+        val senderId = "sender-with-bad-signing-key"
+        val error = OutOfMemoryError("verifier allocation failed")
+
+        val badSigningKey = mockk<KeysetHandle>()
+        every { badSigningKey.getPrimitive(PublicKeyVerify::class.java) } throws error
+
+        val store = mockk<PeerPublicKeyStore>()
+        every { store.getSigningKeyIfKnown(senderId) } returns badSigningKey
+
+        val result =
+            runCatching {
+                TinkMessageCipher(deviceIdentity, store).decrypt(validFramedPayload(), senderId, "recipient-id", "message-1")
+            }
+
+        assertTrue("decrypt must throw when the verifier fails with an Error", result.isFailure)
+        assertSame(error, result.exceptionOrNull())
+    }
+
+    @Test
+    fun decrypt_whenHybridDecryptPrimitiveThrowsOutOfMemoryError_rethrowsSameErrorUnwrapped() {
+        deviceIdentity = mockk(relaxed = true)
+        val senderId = "sender-with-good-signing-key"
+        val error = OutOfMemoryError("decryptor allocation failed")
+
+        val verifier = mockk<PublicKeyVerify>()
+        every { verifier.verify(any(), any()) } just Runs
+        val signingKey = mockk<KeysetHandle>()
+        every { signingKey.getPrimitive(PublicKeyVerify::class.java) } returns verifier
+
+        val badDecryptHandle = mockk<KeysetHandle>()
+        every { badDecryptHandle.getPrimitive(HybridDecrypt::class.java) } throws error
+        every { deviceIdentity.encryptionPrivateKeyset() } returns badDecryptHandle
+
+        val store = mockk<PeerPublicKeyStore>()
+        every { store.getSigningKeyIfKnown(senderId) } returns signingKey
+
+        val result =
+            runCatching {
+                TinkMessageCipher(deviceIdentity, store).decrypt(validFramedPayload(), senderId, "recipient-id", "message-1")
+            }
+
+        assertTrue("decrypt must throw when the decryptor fails with an Error", result.isFailure)
+        assertSame(error, result.exceptionOrNull())
+    }
 }

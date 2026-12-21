@@ -1,9 +1,5 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
-import com.google.crypto.tink.JsonKeysetWriter
-import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.signature.SignatureKeyTemplates
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,9 +9,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
-import java.util.Base64
 
 /**
  * Sender authentication: a signing key pins alongside the encryption key and
@@ -26,25 +20,6 @@ import java.util.Base64
 class SenderAuthenticationTest {
     private val testMessageId = "auth-test-message"
 
-    private class TestDevice(
-        val id: String,
-    ) {
-        val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-        val identity: DeviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
-        val cipher: TinkMessageCipher = TinkMessageCipher(identity, store)
-
-        val publicKey: String
-            get() = identity.publicKeyBase64
-
-        val signingPublicKey: String
-            get() = identity.signingPublicKeyBase64
-
-        fun learnPeer(peer: TestDevice) {
-            store.store(peer.id, peer.publicKey)
-            store.storeSigningKey(peer.id, peer.signingPublicKey)
-        }
-    }
-
     private fun expectVerificationException(block: () -> Unit): CryptoVerificationException {
         try {
             block()
@@ -52,15 +27,6 @@ class SenderAuthenticationTest {
             return e
         }
         throw AssertionError("Expected CryptoVerificationException")
-    }
-
-    private fun exportPrivateSigningKeyBase64(): String {
-        val output = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(
-            KeysetHandle.generateNew(SignatureKeyTemplates.ED25519),
-            JsonKeysetWriter.withOutputStream(output),
-        )
-        return Base64.getEncoder().encodeToString(output.toByteArray())
     }
 
     @Before
@@ -71,8 +37,8 @@ class SenderAuthenticationTest {
     @Test
     fun signedMessage_betweenIndependentDevices_decryptsAfterKeyExchange() =
         runTest {
-            val alice = TestDevice("alice")
-            val bob = TestDevice("bob")
+            val alice = CryptoTestDevice("alice")
+            val bob = CryptoTestDevice("bob")
             alice.learnPeer(bob)
             bob.learnPeer(alice)
 
@@ -89,9 +55,9 @@ class SenderAuthenticationTest {
     @Test
     fun forgedMessage_claimingAnotherSender_isRejected() =
         runTest {
-            val alice = TestDevice("alice")
-            val bob = TestDevice("bob")
-            val attacker = TestDevice("attacker")
+            val alice = CryptoTestDevice("alice")
+            val bob = CryptoTestDevice("bob")
+            val attacker = CryptoTestDevice("attacker")
             bob.learnPeer(alice)
             // The attacker only needs the recipient's public key, which is not secret.
             attacker.store.store(bob.id, bob.publicKey)
@@ -109,8 +75,8 @@ class SenderAuthenticationTest {
     @Test
     fun tamperedSignature_isRejectedBeforeDecryption() =
         runTest {
-            val alice = TestDevice("alice")
-            val bob = TestDevice("bob")
+            val alice = CryptoTestDevice("alice")
+            val bob = CryptoTestDevice("bob")
             alice.learnPeer(bob)
             bob.learnPeer(alice)
             val framed =
@@ -127,8 +93,8 @@ class SenderAuthenticationTest {
     @Test
     fun tamperedCiphertext_isRejectedBySignature() =
         runTest {
-            val alice = TestDevice("alice")
-            val bob = TestDevice("bob")
+            val alice = CryptoTestDevice("alice")
+            val bob = CryptoTestDevice("bob")
             alice.learnPeer(bob)
             bob.learnPeer(alice)
             val framed =
@@ -145,8 +111,8 @@ class SenderAuthenticationTest {
     @Test
     fun missingVerificationKey_isRejected() =
         runTest {
-            val alice = TestDevice("alice")
-            val bob = TestDevice("bob")
+            val alice = CryptoTestDevice("alice")
+            val bob = CryptoTestDevice("bob")
             alice.store.store(bob.id, bob.publicKey)
             // Bob has Alice's encryption key only; no verification key was exchanged.
             bob.store.store(alice.id, alice.publicKey)
@@ -163,8 +129,8 @@ class SenderAuthenticationTest {
     @Test
     fun storeSigningKey_pinsFirstKey_rejectsDifferingKeyAndKeepsOriginal() {
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-        val first = TestDevice("first").signingPublicKey
-        val second = TestDevice("second").signingPublicKey
+        val first = CryptoTestDevice("first").signingPublicKey
+        val second = CryptoTestDevice("second").signingPublicKey
 
         assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("peer", first))
         val pinned = store.getSigningKeyIfKnown("peer")
@@ -178,7 +144,7 @@ class SenderAuthenticationTest {
     fun storeSigningKey_rejectsPrivateKeysetAndMalformedInput() {
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
 
-        assertEquals(PeerKeyStoreResult.Invalid, store.storeSigningKey("private", exportPrivateSigningKeyBase64()))
+        assertEquals(PeerKeyStoreResult.Invalid, store.storeSigningKey("private", generatePrivateSigningKeyBase64()))
         assertNull(store.getSigningKeyIfKnown("private"))
         assertEquals(PeerKeyStoreResult.Invalid, store.storeSigningKey("malformed", "not-a-keyset"))
         assertNull(store.getSigningKeyIfKnown("malformed"))
@@ -187,7 +153,7 @@ class SenderAuthenticationTest {
     @Test
     fun markPeerAsUnsupported_clearsSigningKeyWhenNoEncryptionKeyIsPinned() {
         val store = PeerPublicKeyStore(defaultWaitTimeoutMs = 100L)
-        val signingKey = TestDevice("signer").signingPublicKey
+        val signingKey = CryptoTestDevice("signer").signingPublicKey
 
         store.storeSigningKey("signing_only", signingKey)
         assertNotNull(store.getSigningKeyIfKnown("signing_only"))

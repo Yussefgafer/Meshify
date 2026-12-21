@@ -1,10 +1,7 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
-import com.google.crypto.tink.JsonKeysetWriter
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.aead.AeadKeyTemplates
-import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import com.p2p.meshify.core.config.AppConfig
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -12,9 +9,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -27,11 +21,10 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class PeerPublicKeyStoreAdditionalTest {
+class PeerPublicKeyStoreTest {
     private lateinit var store: PeerPublicKeyStore
 
     @Before
@@ -40,17 +33,141 @@ class PeerPublicKeyStoreAdditionalTest {
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
     }
 
-    private fun generateKeyset(): KeysetHandle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
+    @Test
+    fun storeAndGetIfKnown_returnsPublicKey() {
+        val peerId = "peer1"
+        val publicKey = generatePublicKeyset()
+        val publicKeyBase64 = exportKeyBase64(publicKey)
 
-    private fun exportKeyBase64(handle: KeysetHandle): String {
-        val os = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(os))
-        return Base64.getEncoder().encodeToString(os.toByteArray())
+        store.store(peerId, publicKeyBase64)
+
+        val retrieved = store.getIfKnown(peerId)
+        assertNotNull(retrieved)
     }
 
-    private fun exportPublicBase64(handle: KeysetHandle): String = exportKeyBase64(handle.publicKeysetHandle)
+    @Test
+    fun awaitKey_returnsNullForUnknownPeer() =
+        runTest {
+            val result = store.awaitKey("unknown_peer")
+            assertNull(result)
+        }
 
-    // --- hasKnownKey / getIfKnown ---
+    @Test
+    fun awaitKey_returnsImmediatelyWhenKeyKnown() =
+        runTest {
+            val peerId = "peer1"
+            val publicKey = generatePublicKeyset()
+            val publicKeyBase64 = exportKeyBase64(publicKey)
+
+            store.store(peerId, publicKeyBase64)
+
+            val result = store.awaitKey(peerId)
+            assertNotNull(result)
+        }
+
+    @Test
+    fun awaitKey_completesWhenKeyArrivesDuringWait() =
+        runTest {
+            val peerId = "peer2"
+
+            coroutineScope {
+                val deferredResult = async { store.awaitKey(peerId) }
+                delay(50)
+
+                val publicKey = generatePublicKeyset()
+                store.store(peerId, exportKeyBase64(publicKey))
+
+                val result = deferredResult.await()
+                assertNotNull(result)
+            }
+        }
+
+    @Test
+    fun markPeerAsUnsupported_preventsEncryption() =
+        runTest {
+            val peerId = "unsupported_peer"
+            store.markPeerAsUnsupported(peerId)
+
+            assertTrue(store.isKnownUnsupported(peerId))
+            assertNull(store.awaitKey(peerId))
+        }
+
+    @Test
+    fun getIfKnown_returnsNullForUnknownPeer() {
+        val result = store.getIfKnown("unknown")
+        assertNull(result)
+    }
+
+    @Test
+    fun store_differentKeysForDifferentPeers_keepsBothAvailable() {
+        val firstPeer = "peer1"
+        val secondPeer = "peer2"
+        store.store(firstPeer, exportKeyBase64(generatePublicKeyset()))
+        store.store(secondPeer, exportKeyBase64(generatePublicKeyset()))
+
+        assertNotNull(store.getIfKnown(firstPeer))
+        assertNotNull(store.getIfKnown(secondPeer))
+        assertNotEquals(store.getIfKnown(firstPeer), store.getIfKnown(secondPeer))
+    }
+
+    @Test
+    fun store_differentKeyForSamePeer_isRejected() {
+        val peerId = "same_peer"
+        val first = exportKeyBase64(generatePublicKeyset())
+        assertEquals(PeerKeyStoreResult.Stored, store.store(peerId, first))
+        val firstHandle = store.getIfKnown(peerId)
+        assertNotNull(firstHandle)
+
+        assertEquals(PeerKeyStoreResult.Conflict, store.store(peerId, exportKeyBase64(generatePublicKeyset())))
+        assertSame(firstHandle, store.getIfKnown(peerId))
+        assertEquals(first, exportKeyBase64(store.getIfKnown(peerId)!!))
+    }
+
+    @Test
+    fun awaitKey_timeouts_whenKeyNeverArrives() =
+        runTest {
+            val storeWithTimeout = PeerPublicKeyStore(defaultWaitTimeoutMs = 50L)
+            val result = storeWithTimeout.awaitKey("never_arrives")
+            assertNull(result)
+        }
+
+    @Test
+    fun concurrent_storeAndMarkUnsupported_consistentState() =
+        runTest {
+            val peerId = "race_peer"
+            val publicKey = generatePublicKeyset()
+            val publicKeyBase64 = exportKeyBase64(publicKey)
+            val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+            coroutineScope {
+                val markJob =
+                    launch {
+                        ready.await()
+                        store.markPeerAsUnsupported(peerId)
+                    }
+
+                val storeJob =
+                    launch {
+                        ready.await()
+                        store.store(peerId, publicKeyBase64)
+                    }
+
+                ready.complete(Unit)
+                markJob.join()
+                storeJob.join()
+            }
+
+            val keyExists = store.getIfKnown(peerId) != null
+            val unsupported = store.isKnownUnsupported(peerId)
+            assertTrue(
+                "State must be consistent: either key is stored or peer is unsupported, not both",
+                keyExists || unsupported,
+            )
+            assertFalse(
+                "Key and unsupported flag must not both be true",
+                keyExists && unsupported,
+            )
+        }
 
     @Test
     fun hasKnownKey_falseInitially_trueAfterStore() {

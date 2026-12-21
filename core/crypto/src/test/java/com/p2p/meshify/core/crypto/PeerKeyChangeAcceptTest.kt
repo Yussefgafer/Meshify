@@ -1,10 +1,5 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
-import com.google.crypto.tink.JsonKeysetWriter
-import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridKeyTemplates
-import com.google.crypto.tink.signature.SignatureKeyTemplates
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
@@ -18,8 +13,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.util.Base64
 
 /**
  * A differing key advertised for a pinned peer is retained as a pending change
@@ -35,23 +28,6 @@ class PeerKeyChangeAcceptTest {
     fun setUp() {
         TinkRegistration.register()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
-    }
-
-    private fun generateKeyset(): KeysetHandle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
-
-    private fun exportKeyBase64(handle: KeysetHandle): String {
-        val output = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(output))
-        return Base64.getEncoder().encodeToString(output.toByteArray())
-    }
-
-    private fun exportPublicBase64(handle: KeysetHandle): String = exportKeyBase64(handle.publicKeysetHandle)
-
-    private fun generateSigningPublicBase64(): String {
-        val handle = KeysetHandle.generateNew(SignatureKeyTemplates.ED25519)
-        val output = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(handle.publicKeysetHandle, JsonKeysetWriter.withOutputStream(output))
-        return Base64.getEncoder().encodeToString(output.toByteArray())
     }
 
     @Test

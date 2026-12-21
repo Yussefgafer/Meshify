@@ -1,9 +1,5 @@
 package com.p2p.meshify.core.crypto
 
-import com.google.crypto.tink.CleartextKeysetHandle
-import com.google.crypto.tink.JsonKeysetWriter
-import com.google.crypto.tink.KeysetHandle
-import com.google.crypto.tink.hybrid.HybridKeyTemplates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -23,8 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -50,16 +44,6 @@ class PeerPublicKeyStoreConcurrencyTest {
         TinkRegistration.register()
         store = PeerPublicKeyStore(defaultWaitTimeoutMs = 200L)
     }
-
-    private fun generateKeyset(): KeysetHandle = KeysetHandle.generateNew(HybridKeyTemplates.ECIES_P256_HKDF_HMAC_SHA256_AES128_GCM)
-
-    private fun exportKeyBase64(handle: KeysetHandle): String {
-        val output = ByteArrayOutputStream()
-        CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(output))
-        return Base64.getEncoder().encodeToString(output.toByteArray())
-    }
-
-    private fun exportPublicBase64(handle: KeysetHandle): String = exportKeyBase64(handle.publicKeysetHandle)
 
     /**
      * Blocks until [expected] waiters are registered for [peerId]. Registration
