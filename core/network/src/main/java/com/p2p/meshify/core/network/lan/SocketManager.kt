@@ -136,7 +136,6 @@ class SocketManager(
     private fun handleIncomingConnection(socket: java.net.Socket) {
         connectionScope.launch {
             val address = socket.inetAddress.hostAddress ?: "unknown"
-            val lock = connectionPool.getOrCreateConnectionLock(address)
             var storedConnection: PooledSocket? = null
 
             try {
@@ -149,76 +148,7 @@ class SocketManager(
                     return@launch
                 }
                 storedConnection = added
-
-                val pooledSocket = added.socket
-
-                val inputStream = DataInputStream(pooledSocket.getInputStream())
-                val buffer = ByteArray(AppConfig.DEFAULT_BUFFER_SIZE) // Use configured buffer size
-                
-                try {
-                    while (isRunning && !pooledSocket.isClosed) {
-                        try {
-                            // Read length first
-                            val length = inputStream.readInt()
-                            if (length <= 0 || length > AppConfig.MAX_PAYLOAD_SIZE_BYTES) {
-                                Logger.e("SocketManager -> Invalid payload length from $address: $length")
-                                break
-                            }
-
-                            // Read payload bytes
-                            val bytes = ByteArray(length)
-                            var totalRead = 0
-
-                            while (totalRead < length) {
-                                val remaining = length - totalRead
-                                val readSize = minOf(buffer.size, remaining)
-                                val bytesRead = inputStream.read(buffer, 0, readSize)
-
-                                if (bytesRead == -1) {
-                                    Logger.e("SocketManager -> End of stream from $address")
-                                    break
-                                }
-
-                                System.arraycopy(buffer, 0, bytes, totalRead, bytesRead)
-                                totalRead += bytesRead
-                            }
-
-                            // Short read = peer died mid-frame; the buffer tail
-                            // is zeros and deserializing it would emit a ghost
-                            // payload or save corrupt data. Close the connection.
-                            if (totalRead < length) {
-                                Logger.e("SocketManager -> Incomplete frame from $address ($totalRead/$length bytes) — discarding")
-                                break
-                            }
-
-                            // Update last used timestamp
-                            connectionPool.updateLastUsed(address)
-
-                            // Deserialize payload and emit
-                            val payload = PayloadSerializer.deserialize(bytes)
-                            _incomingPayloads.emit(address to payload)
-
-                        } catch (e: EOFException) {
-                            Logger.d("SocketManager -> Connection closed normally: $address")
-                            break
-                        } catch (e: SocketTimeoutException) {
-                            Logger.d("SocketManager -> Read timeout from $address")
-                            break
-                        } catch (e: SocketException) {
-                            Logger.d("SocketManager -> Connection reset from $address")
-                            break
-                        } catch (e: Exception) {
-                            Logger.e("SocketManager -> Read Error from $address", e)
-                            break
-                        }
-                    }
-                } finally {
-                    // Ensure cleanup
-                    try { inputStream.close() } catch (e: Exception) {
-                        Logger.w("SocketManager -> Failed to close inputStream for $address")
-                    }
-                    socketFactory.closeSocket(pooledSocket, "SocketManager")
-                }
+                readLoop(address, added)
             } catch (e: Exception) {
                 Logger.e("SocketManager -> Connection Error $address: ${e.message}")
                 Logger.d("SocketManager -> Exception details: ${e.stackTraceToString()}")
@@ -227,6 +157,99 @@ class SocketManager(
                 storedConnection?.let {
                     connectionPool.removePooledSocket(address, it, closeSocket = false)
                 }
+            }
+        }
+    }
+
+    /**
+     * Reads length-prefixed payloads from a pooled socket until it closes.
+     * Both accepted sockets and outbound client sockets need a reader: a TCP
+     * connection is bidirectional, and the peer replies (handshake answers,
+     * ACKs, PONGs) on the same socket it was given.
+     */
+    private suspend fun readLoop(address: String, pooledConnection: PooledSocket) {
+        val pooledSocket = pooledConnection.socket
+        val inputStream = DataInputStream(pooledSocket.getInputStream())
+        val buffer = ByteArray(AppConfig.DEFAULT_BUFFER_SIZE) // Use configured buffer size
+
+        try {
+            while (!pooledSocket.isClosed) {
+                try {
+                    // Read length first
+                    val length = inputStream.readInt()
+                    if (length <= 0 || length > AppConfig.MAX_PAYLOAD_SIZE_BYTES) {
+                        Logger.e("SocketManager -> Invalid payload length from $address: $length")
+                        break
+                    }
+
+                    // Read payload bytes
+                    val bytes = ByteArray(length)
+                    var totalRead = 0
+
+                    while (totalRead < length) {
+                        val remaining = length - totalRead
+                        val readSize = minOf(buffer.size, remaining)
+                        val bytesRead = inputStream.read(buffer, 0, readSize)
+
+                        if (bytesRead == -1) {
+                            Logger.e("SocketManager -> End of stream from $address")
+                            break
+                        }
+
+                        System.arraycopy(buffer, 0, bytes, totalRead, bytesRead)
+                        totalRead += bytesRead
+                    }
+
+                    // Short read = peer died mid-frame; the buffer tail
+                    // is zeros and deserializing it would emit a ghost
+                    // payload or save corrupt data. Close the connection.
+                    if (totalRead < length) {
+                        Logger.e("SocketManager -> Incomplete frame from $address ($totalRead/$length bytes) — discarding")
+                        break
+                    }
+
+                    // Update last used timestamp
+                    connectionPool.updateLastUsed(address)
+
+                    // Deserialize payload and emit
+                    val payload = PayloadSerializer.deserialize(bytes)
+                    _incomingPayloads.emit(address to payload)
+
+                } catch (e: EOFException) {
+                    Logger.d("SocketManager -> Connection closed normally: $address")
+                    break
+                } catch (e: SocketTimeoutException) {
+                    Logger.d("SocketManager -> Read timeout from $address")
+                    break
+                } catch (e: SocketException) {
+                    Logger.d("SocketManager -> Connection reset from $address")
+                    break
+                } catch (e: Exception) {
+                    Logger.e("SocketManager -> Read Error from $address", e)
+                    break
+                }
+            }
+        } finally {
+            // Ensure cleanup
+            try { inputStream.close() } catch (e: Exception) {
+                Logger.w("SocketManager -> Failed to close inputStream for $address")
+            }
+            socketFactory.closeSocket(pooledSocket, "SocketManager")
+            connectionPool.removePooledSocket(address, pooledConnection, closeSocket = false)
+        }
+    }
+
+    /**
+     * Attaches a reader to an outbound client socket. Only sockets created in
+     * sendPayload use this; accepted sockets already run their reader from
+     * handleIncomingConnection.
+     */
+    private fun startClientReader(address: String, pooledConnection: PooledSocket) {
+        connectionScope.launch {
+            try {
+                readLoop(address, pooledConnection)
+            } catch (e: Exception) {
+                Logger.e("SocketManager -> Client read loop failed for $address", e)
             }
         }
     }
@@ -259,13 +282,23 @@ class SocketManager(
                         Logger.e("SocketManager -> Failed to connect to $targetAddress", e)
                         return@withContext Result.failure(e)
                     }
-                    
-                    if (connectionPool.addConnection(targetAddress, socket) == null) {
+
+                    // Match the accepted-socket idle window so a client
+                    // connection is not closed by its reader between pings.
+                    socket.soTimeout = READ_TIMEOUT_MS.toInt()
+
+                    val added = connectionPool.addConnection(targetAddress, socket)
+                    if (added == null) {
                         socketFactory.closeSocket(socket, "SocketManager")
                         Logger.e("SocketManager -> Failed to add connection to pool for $targetAddress")
                         return@withContext Result.failure(Exception("Connection pool full"))
                     }
-                    
+
+                    // Outbound connections receive replies (handshake answers,
+                    // ACKs, PONGs) on the same socket. Without a reader those
+                    // frames sit unread and the peer stays unverified.
+                    startClientReader(targetAddress, added)
+
                     Logger.d("SocketManager -> Connection established to $targetAddress")
                 }
                 
