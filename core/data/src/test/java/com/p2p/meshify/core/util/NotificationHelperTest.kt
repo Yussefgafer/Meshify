@@ -6,12 +6,14 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.security.KeyStore
+import java.security.spec.AlgorithmParameterSpec
 import javax.crypto.KeyGenerator
 
 /**
@@ -34,9 +36,9 @@ import javax.crypto.KeyGenerator
  * Robolectric is on this module's classpath but no test here uses it.
  */
 class NotificationHelperTest {
-
     private lateinit var context: Context
     private lateinit var helper: NotificationHelper
+    private lateinit var fakeKeyGen: KeyGenerator
 
     @Before
     fun setUp() {
@@ -55,10 +57,14 @@ class NotificationHelperTest {
         // serialize correctly for the sign/verify round-trip.
         mockkStatic(Base64::class)
         every { Base64.encodeToString(any<ByteArray>(), Base64.NO_WRAP) } answers {
-            java.util.Base64.getEncoder().encodeToString(firstArg<ByteArray>())
+            java.util.Base64
+                .getEncoder()
+                .encodeToString(firstArg<ByteArray>())
         }
         every { Base64.decode(any<String>(), Base64.NO_WRAP) } answers {
-            java.util.Base64.getDecoder().decode(firstArg<String>())
+            java.util.Base64
+                .getDecoder()
+                .decode(firstArg<String>())
         }
 
         // AndroidKeyStore has no JCE provider on plain JVM. Back it with an
@@ -74,7 +80,15 @@ class NotificationHelperTest {
 
         mockkStatic(KeyGenerator::class)
         val realKeyGen = KeyGenerator.getInstance("HmacSHA256") // SunJCE, real key
-        every { KeyGenerator.getInstance("HmacSHA256", "AndroidKeyStore") } returns realKeyGen
+        fakeKeyGen = mockk<KeyGenerator>(relaxed = true)
+        every { fakeKeyGen.generateKey() } answers {
+            realKeyGen.generateKey().also { key ->
+                // AndroidKeyStore persists the generated key under its alias;
+                // keep the fake store consistent so later calls reuse it.
+                storeMap["meshify_reply_key"] = KeyStore.SecretKeyEntry(key)
+            }
+        }
+        every { KeyGenerator.getInstance("HmacSHA256", "AndroidKeyStore") } returns fakeKeyGen
 
         context = mockk(relaxed = true)
         // NotificationHelper persists the key-rotation timestamp in SharedPreferences.
@@ -105,5 +119,6 @@ class NotificationHelperTest {
         assertTrue("valid signature verifies", helper.verifyReplySignature(chatId, sig, ts))
         assertFalse("tampered chatId fails", helper.verifyReplySignature("other", sig, ts))
         assertFalse("tampered timestamp fails", helper.verifyReplySignature(chatId, sig, ts + 1))
+        verify { fakeKeyGen.init(any<AlgorithmParameterSpec>()) }
     }
 }
