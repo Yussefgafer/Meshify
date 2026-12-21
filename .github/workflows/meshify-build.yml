@@ -159,7 +159,6 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           release_apks=(artifacts/Meshify-Release-*.apk)
-          debug_apks=(artifacts/Meshify-Debug-*.apk)
           if [ "${#release_apks[@]}" -ne 1 ]; then
             echo "::error::Expected exactly one release APK, found ${#release_apks[@]}."
             ls -l artifacts || true
@@ -173,10 +172,6 @@ jobs:
           esac
           if [ ! -s "${release_apks[0]}" ]; then
             echo "::error::Release APK is empty."
-            exit 1
-          fi
-          if [ "${#debug_apks[@]}" -eq 0 ]; then
-            echo "::error::Debug APK is missing."
             exit 1
           fi
 
@@ -211,5 +206,5 @@ jobs:
           draft: false
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           body_path: release_body.md
-          files: artifacts/*.apk
+          files: artifacts/Meshify-Release-*.apk
           fail_on_unmatched_files: true
