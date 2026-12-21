@@ -11,8 +11,6 @@ import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerKeyEvent
 import com.p2p.meshify.core.crypto.PeerKeyStoreResult
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
-import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao

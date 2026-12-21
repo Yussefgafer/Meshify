@@ -14,8 +14,8 @@ import com.p2p.meshify.MeshifyApp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.common.util.RateLimiter
 import com.p2p.meshify.core.crypto.KeystoreUnavailableException
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
-import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
+import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
+import com.p2p.meshify.core.data.repository.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.core.util.Logger
 import kotlinx.coroutines.CoroutineScope

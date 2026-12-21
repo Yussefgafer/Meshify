@@ -77,11 +77,13 @@ fun MediaStagingChatInput(
     onFileClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     hasAttachments: Boolean = false,
-    isSending: Boolean = false
+    isSending: Boolean = false,
+    sendEnabled: Boolean = true
 ) {
     val haptics = LocalPremiumHaptics.current
     var showAttachSheet by remember { mutableStateOf(false) }
     val hasContent = textState.text.isNotBlank() || hasAttachments
+    val canSend = sendEnabled && hasContent && !isSending
 
     if (showAttachSheet) {
         ModalBottomSheet(onDismissRequest = { showAttachSheet = false }) {
@@ -174,13 +176,13 @@ fun MediaStagingChatInput(
                     ),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            if (hasContent && !isSending) {
+                            if (canSend) {
                                 haptics.perform(HapticPattern.Send)
                                 onSendClick()
                             }
                         },
                         onDone = {
-                            if (hasContent && !isSending) {
+                            if (canSend) {
                                 haptics.perform(HapticPattern.Send)
                                 onSendClick()
                             }
@@ -209,24 +211,27 @@ fun MediaStagingChatInput(
 
             IconButton(
                 onClick = {
-                    if (hasContent && !isSending) {
+                    if (canSend) {
                         haptics.perform(HapticPattern.Send)
                         onSendClick()
                     }
                 },
                 modifier = Modifier.size(AppConfig.ChatUi.ATTACH_BUTTON_SIZE_DP.dp),
+                enabled = sendEnabled,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = if (hasContent && !isSending) {
+                    containerColor = if (canSend) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
-                    contentColor = if (hasContent && !isSending) {
+                    contentColor = if (canSend) {
                         MaterialTheme.colorScheme.onPrimary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    },
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {

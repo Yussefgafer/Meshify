@@ -178,12 +178,10 @@ class PendingMessageRepository(
                                     pm.recipientId,
                                     pm.id,
                                     buildTextEnvelope(msg, pm.recipientId),
-                                ) ?: throw com.p2p.meshify.core.crypto
-                                    .PeerPublicKeyUnavailableException(pm.recipientId)
+                                ) ?: throw PeerPublicKeyUnavailableException(pm.recipientId)
                             } else {
                                 pm.encryptedPayload
-                                    ?: throw com.p2p.meshify.core.crypto
-                                        .PeerPublicKeyUnavailableException(pm.recipientId)
+                                    ?: throw PeerPublicKeyUnavailableException(pm.recipientId)
                             }
                         }
 

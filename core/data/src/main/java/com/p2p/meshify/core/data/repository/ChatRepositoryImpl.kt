@@ -7,12 +7,12 @@ import com.p2p.meshify.core.common.util.PeerNameParser
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
 import com.p2p.meshify.core.crypto.CryptoVerificationException
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.EncryptResult
+import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerKeyEvent
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
-import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
 import com.p2p.meshify.core.data.local.dao.MessageDao
@@ -66,12 +66,19 @@ import java.io.Closeable
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Stable, non-user-facing reason attached to a rejected-key security event. */
 private const val PEER_KEY_CONFLICT_REASON = "peer key conflict"
 
 /** Reason attached when an incoming message fails sender authentication. */
 private const val SIGNATURE_VERIFICATION_FAILED_REASON = "signature verification failed"
+
+/** Reason attached when an incoming message cannot be decrypted. */
+private const val DECRYPTION_FAILED_REASON = "decryption failed"
+
+/** Reason attached when this device's identity cannot be loaded. */
+private const val KEYSTORE_UNAVAILABLE_REASON = "device identity unavailable"
 
 /**
  * ChatRepositoryImpl - Facade pattern for chat operations.
@@ -97,6 +104,7 @@ class ChatRepositoryImpl(
     private val deleteUndoWindowMs: Long = AppConfig.ChatUi.DELETE_UNDO_WINDOW_MS,
     private val typingExpiryMs: Long = AppConfig.ChatUi.TYPING_EXPIRY_MS,
     private val peerPublicKeyStore: PeerPublicKeyStore = PeerPublicKeyStore(),
+    private val deviceIdentity: DeviceIdentity? = null,
 ) : IChatRepository,
     Closeable {
     private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
@@ -175,6 +183,9 @@ class ChatRepositoryImpl(
 
     // Replay one event so a conflict detected while no chat screen is open is
     // still delivered when a screen subscribes. Consumers scope by peer id.
+    // Stateful events (peer key change, Keystore unavailability) rely on this
+    // replay plus retained repository state; transient events carry a
+    // timestamp and consumers filter out stale replays from earlier screens.
     private val _securityEvents =
         MutableSharedFlow<SecurityEvent>(
             replay = 1,
@@ -182,6 +193,19 @@ class ChatRepositoryImpl(
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
     override val securityEvents: SharedFlow<SecurityEvent> = _securityEvents.asSharedFlow()
+
+    private val keystoreUnavailableReported = AtomicBoolean(false)
+
+    /** Emits the Keystore unavailability event exactly once per repository instance. */
+    private suspend fun reportKeystoreUnavailable() {
+        if (keystoreUnavailableReported.compareAndSet(false, true)) {
+            _securityEvents.emit(
+                SecurityEvent.keystoreUnavailable(
+                    reason = KEYSTORE_UNAVAILABLE_REASON,
+                ),
+            )
+        }
+    }
 
     /**
      * Media files whose owning message is soft-deleted but still undoable. The
@@ -241,6 +265,14 @@ class ChatRepositoryImpl(
                     )
                 }
             }.launchIn(scope)
+
+        deviceIdentity
+            ?.keystoreUnavailable
+            ?.onEach { unavailable ->
+                if (unavailable) {
+                    reportKeystoreUnavailable()
+                }
+            }?.launchIn(scope)
     }
 
     /**
@@ -271,6 +303,10 @@ class ChatRepositoryImpl(
     // A rejected frame is not ACKed, so the sender may redeliver it. Report the
     // security event once per payload instead of repeating the same alert.
     private val rejectedSignaturePayloadIds = ConcurrentHashMap.newKeySet<String>()
+
+    // A decryption failure stores its placeholder before reporting, so only a
+    // successfully saved placeholder is reported, and only once per payload.
+    private val reportedDecryptionPayloadIds = ConcurrentHashMap.newKeySet<String>()
 
     fun getAllChats(): Flow<List<ChatEntity>> = chatManagementRepository.getAllChats()
 
@@ -748,7 +784,7 @@ class ChatRepositoryImpl(
                         _securityEvents.emit(
                             SecurityEvent.signatureVerificationFailed(
                                 messageId = payload.id,
-                                peerId = payload.senderId,
+                                peerId = peerId,
                                 reason = SIGNATURE_VERIFICATION_FAILED_REASON,
                             ),
                         )
@@ -762,18 +798,29 @@ class ChatRepositoryImpl(
                         e,
                         tag = "ChatRepository",
                     )
-                    val placeholder = context.getString(R.string.error_decryption_failed)
-                    val saveResult =
-                        saveIncomingMessage(
-                            peerId = peerId,
-                            senderId = payload.senderId,
-                            text = placeholder,
-                            mediaPath = null,
-                            type = MessageType.TEXT,
-                            timestamp = payload.timestamp,
-                            messageId = payload.id,
-                            failureState = MessageFailureState.DECRYPTION_FAILED,
-                        )
+                    val saveResult = saveDecryptionPlaceholder(peerId, payload)
+                    if (saveResult.isSuccess) {
+                        if (reportedDecryptionPayloadIds.add(payload.id)) {
+                            _securityEvents.emit(
+                                SecurityEvent.decryptionFailed(
+                                    messageId = payload.id,
+                                    peerId = peerId,
+                                    reason = DECRYPTION_FAILED_REASON,
+                                ),
+                            )
+                        }
+                        Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
+                    }
+                    return saveResult.isSuccess
+                } catch (e: KeystoreUnavailableException) {
+                    Logger.e(
+                        "Device identity unavailable while decrypting incoming payload ${payload.id} from $peerId; " +
+                            "storing a visible placeholder instead of an unmarked processing failure.",
+                        e,
+                        tag = "ChatRepository",
+                    )
+                    reportKeystoreUnavailable()
+                    val saveResult = saveDecryptionPlaceholder(peerId, payload)
                     if (saveResult.isSuccess) {
                         Logger.w("Stored decryption-failed placeholder for ${payload.id}; skipping ACK")
                     }
@@ -1068,6 +1115,9 @@ class ChatRepositoryImpl(
      */
     fun hasPendingKeyChange(peerId: String): Boolean = peerPublicKeyStore.hasPendingKeyChange(peerId)
 
+    /** True once this device's identity has failed to load; the chat shows a persistent warning. */
+    fun isKeystoreUnavailable(): Boolean = deviceIdentity?.keystoreUnavailable?.value == true
+
     /**
      * Drops the retained key change for [peerId] after the user explicitly
      * dismissed the confirmation. The pinned key is kept; clearing the
@@ -1075,6 +1125,22 @@ class ChatRepositoryImpl(
      * dialog on the next chat entry.
      */
     fun rejectPeerKeyChange(peerId: String) = peerPublicKeyStore.rejectChangedKey(peerId)
+
+    /** Saves the visible placeholder row for an incoming TEXT message that could not be decrypted. */
+    private suspend fun saveDecryptionPlaceholder(
+        peerId: String,
+        payload: Payload,
+    ): Result<Unit> =
+        saveIncomingMessage(
+            peerId = peerId,
+            senderId = payload.senderId,
+            text = context.getString(R.string.error_decryption_failed),
+            mediaPath = null,
+            type = MessageType.TEXT,
+            timestamp = payload.timestamp,
+            messageId = payload.id,
+            failureState = MessageFailureState.DECRYPTION_FAILED,
+        )
 
     private suspend fun saveIncomingMessage(
         peerId: String,

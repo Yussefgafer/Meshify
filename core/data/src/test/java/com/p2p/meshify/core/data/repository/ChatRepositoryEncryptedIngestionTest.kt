@@ -2,9 +2,13 @@ package com.p2p.meshify.core.data.repository
 
 import android.content.Context
 import app.cash.turbine.test
+import com.google.crypto.tink.KeysetHandle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.crypto.CryptoDecryptionException
 import com.p2p.meshify.core.crypto.CryptoVerificationException
+import com.p2p.meshify.core.crypto.DeviceIdentity
+import com.p2p.meshify.core.crypto.KeysetProvider
+import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.local.dao.ChatDao
@@ -41,6 +45,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -116,7 +121,10 @@ class ChatRepositoryEncryptedIngestionTest {
         unmockkStatic(android.util.Log::class)
     }
 
-    private fun newRepo(cipher: MessageCipher): ChatRepositoryImpl =
+    private fun newRepo(
+        cipher: MessageCipher,
+        deviceIdentity: DeviceIdentity? = null,
+    ): ChatRepositoryImpl =
         ChatRepositoryImpl(
             context = context,
             database = database,
@@ -132,7 +140,14 @@ class ChatRepositoryEncryptedIngestionTest {
                 object : TransactionRunner {
                     override suspend fun <T> run(block: suspend () -> T): T = block()
                 },
+            deviceIdentity = deviceIdentity,
         ).also { repoUnderTest = it }
+
+    private class FailingKeysetProvider : KeysetProvider {
+        override fun encryptionKeyset(): KeysetHandle = throw KeystoreUnavailableException("keystore unavailable")
+
+        override fun signingKeyset(): KeysetHandle = throw KeystoreUnavailableException("keystore unavailable")
+    }
 
     private fun envelopeBytes(text: String): ByteArray =
         serializeMessageEnvelope(
@@ -195,7 +210,15 @@ class ChatRepositoryEncryptedIngestionTest {
                     data = ciphertext,
                 )
 
-            repo.handleIncomingPayload("peer-a", payload)
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.DECRYPTION_FAILED, event.type)
+                assertEquals("enc-fail", event.messageId)
+                assertEquals("peer-a", event.peerId)
+                assertEquals("decryption failed", event.reason)
+                cancelAndIgnoreRemainingEvents()
+            }
 
             val saved = slot<MessageEntity>()
             coVerify { messageDao.insertMessage(capture(saved)) }
@@ -226,7 +249,7 @@ class ChatRepositoryEncryptedIngestionTest {
                 repo.handleIncomingPayload("peer-a", payload)
                 val event = awaitItem()
                 assertEquals(SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED, event.type)
-                assertEquals("wire-sender", event.peerId)
+                assertEquals("peer-a", event.peerId)
                 assertEquals("enc-forged", event.messageId)
                 assertEquals("signature verification failed", event.reason)
                 cancelAndIgnoreRemainingEvents()
@@ -318,6 +341,137 @@ class ChatRepositoryEncryptedIngestionTest {
             repo.handleIncomingPayload("peer-a", payload)
 
             coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun keystoreUnavailableFromDeviceIdentity_emitsSecurityEventAndIsReported() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val identity = DeviceIdentity(FailingKeysetProvider())
+            val repo = newRepo(cipher, deviceIdentity = identity)
+
+            assertFalse(repo.isKeystoreUnavailable())
+
+            repo.securityEvents.test {
+                assertThrows(KeystoreUnavailableException::class.java) { identity.publicKeyBase64 }
+                assertTrue(repo.isKeystoreUnavailable())
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.KEYSTORE_UNAVAILABLE, event.type)
+                assertEquals("device identity unavailable", event.reason)
+                assertEquals("", event.peerId)
+                assertEquals("", event.messageId)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+            repo.close()
+        }
+
+    @Test
+    fun keystoreUnavailableOnDecrypt_savesMarkedPlaceholderAndEmitsKeystoreEventWithoutAck() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "undecryptable".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-keystore") } throws
+                KeystoreUnavailableException("keystore unavailable")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-keystore",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                )
+
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.KEYSTORE_UNAVAILABLE, event.type)
+                assertEquals("device identity unavailable", event.reason)
+                assertEquals("", event.peerId)
+                assertEquals("", event.messageId)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            val saved = slot<MessageEntity>()
+            coVerify(exactly = 1) { messageDao.insertMessage(capture(saved)) }
+            assertEquals("enc-keystore", saved.captured.id)
+            assertEquals("Decryption failed", saved.captured.text)
+            assertEquals(MessageFailureState.DECRYPTION_FAILED, saved.captured.failureState)
+            val savedChat = slot<ChatEntity>()
+            coVerify { chatDao.insertChat(capture(savedChat)) }
+            assertTrue(savedChat.captured.lastMessageFailed)
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun decryptionFailureSaveFails_emitsNoEventUntilRedeliverySaves() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "bad-cipher-retry".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-fail-retry") } throws
+                CryptoDecryptionException("bad key")
+            var successfulInserts = 0
+            coEvery { messageDao.insertMessage(any()) } throws RuntimeException("db down")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-fail-retry",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                )
+
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                expectNoEvents()
+
+                coEvery { messageDao.insertMessage(any()) } coAnswers {
+                    successfulInserts++
+                }
+                repo.handleIncomingPayload("peer-a", payload)
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.DECRYPTION_FAILED, event.type)
+                assertEquals("enc-fail-retry", event.messageId)
+                assertEquals("peer-a", event.peerId)
+                assertEquals("decryption failed", event.reason)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            assertEquals(1, successfulInserts)
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun decryptionFailureRedeliveredAfterSuccess_emitsOneEventAndSavesOnce() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "bad-cipher-repeat".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-fail-repeat") } throws
+                CryptoDecryptionException("bad key")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-fail-repeat",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                )
+
+            repo.securityEvents.test {
+                repo.handleIncomingPayload("peer-a", payload)
+                val event = awaitItem()
+                assertEquals(SecurityEvent.EventType.DECRYPTION_FAILED, event.type)
+                assertEquals("enc-fail-repeat", event.messageId)
+                assertEquals("peer-a", event.peerId)
+                repo.handleIncomingPayload("peer-a", payload)
+                expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            coVerify(exactly = 1) { messageDao.insertMessage(any()) }
             coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
         }
 }

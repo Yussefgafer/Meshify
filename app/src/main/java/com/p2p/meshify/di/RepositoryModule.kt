@@ -1,6 +1,7 @@
 package com.p2p.meshify.di
 
 import android.content.Context
+import com.p2p.meshify.core.crypto.DeviceIdentity
 import com.p2p.meshify.core.crypto.MessageCipher
 import com.p2p.meshify.core.crypto.PeerPublicKeyStore
 import com.p2p.meshify.core.data.local.MeshifyDatabase
@@ -49,6 +50,7 @@ object RepositoryModule {
         settingsRepository: ISettingsRepository,
         messageCipher: MessageCipher?,
         peerPublicKeyStore: PeerPublicKeyStore,
+        deviceIdentity: DeviceIdentity,
     ): ChatRepositoryImpl =
         ChatRepositoryImpl(
             context = context,
@@ -62,6 +64,7 @@ object RepositoryModule {
             settingsRepository = settingsRepository,
             messageCipher = messageCipher,
             peerPublicKeyStore = peerPublicKeyStore,
+            deviceIdentity = deviceIdentity,
         )
 
     @Provides

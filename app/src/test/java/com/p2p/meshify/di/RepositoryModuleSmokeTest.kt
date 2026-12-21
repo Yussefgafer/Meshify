@@ -94,6 +94,7 @@ class RepositoryModuleSmokeTest {
                 com.p2p.meshify.domain.repository.ISettingsRepository::class.java,
                 com.p2p.meshify.core.crypto.MessageCipher::class.java,
                 com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
+                com.p2p.meshify.core.crypto.DeviceIdentity::class.java,
             )
         assertNotNull(mRepo.getAnnotation(Singleton::class.java))
 
@@ -131,6 +132,7 @@ class RepositoryModuleSmokeTest {
                 settingsRepository = settings,
                 messageCipher = cipher,
                 peerPublicKeyStore = store,
+                deviceIdentity = identity,
             )
         assertNotNull(repo)
 

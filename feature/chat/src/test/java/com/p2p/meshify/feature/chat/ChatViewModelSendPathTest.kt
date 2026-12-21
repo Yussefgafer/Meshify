@@ -5,10 +5,10 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.coEvery
 import io.mockk.coVerify

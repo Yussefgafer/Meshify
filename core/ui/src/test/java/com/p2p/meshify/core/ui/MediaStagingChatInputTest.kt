@@ -1,11 +1,14 @@
 package com.p2p.meshify.core.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.input.TextFieldValue
 import com.p2p.meshify.core.ui.components.MediaStagingChatInput
 import com.p2p.meshify.core.ui.hooks.HapticPattern
@@ -31,7 +34,7 @@ class MediaStagingChatInputTest {
                     onSendClick = {},
                     onGalleryClick = {},
                     onVideoClick = {},
-                    hasAttachments = false
+                    hasAttachments = false,
                 )
             }
         }
@@ -47,7 +50,7 @@ class MediaStagingChatInputTest {
                     onSendClick = {},
                     onGalleryClick = {},
                     onVideoClick = {},
-                    hasAttachments = false
+                    hasAttachments = false,
                 )
             }
         }
@@ -63,7 +66,7 @@ class MediaStagingChatInputTest {
                     onSendClick = {},
                     onGalleryClick = {},
                     onVideoClick = {},
-                    hasAttachments = true
+                    hasAttachments = true,
                 )
             }
         }
@@ -79,7 +82,7 @@ class MediaStagingChatInputTest {
                     onSendClick = {},
                     onGalleryClick = {},
                     onVideoClick = {},
-                    onFileClick = {}
+                    onFileClick = {},
                 )
             }
         }
@@ -101,7 +104,7 @@ class MediaStagingChatInputTest {
                     onTextChange = {},
                     onSendClick = {},
                     onGalleryClick = { galleryClicked = true },
-                    onVideoClick = {}
+                    onVideoClick = {},
                 )
             }
         }
@@ -121,7 +124,7 @@ class MediaStagingChatInputTest {
                     onTextChange = {},
                     onSendClick = {},
                     onGalleryClick = {},
-                    onVideoClick = { videoClicked = true }
+                    onVideoClick = { videoClicked = true },
                 )
             }
         }
@@ -142,7 +145,7 @@ class MediaStagingChatInputTest {
                     onSendClick = {},
                     onGalleryClick = {},
                     onVideoClick = {},
-                    onFileClick = { fileClicked = true }
+                    onFileClick = { fileClicked = true },
                 )
             }
         }
@@ -162,7 +165,7 @@ class MediaStagingChatInputTest {
                     onTextChange = {},
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
-                    onVideoClick = {}
+                    onVideoClick = {},
                 )
             }
         }
@@ -182,7 +185,7 @@ class MediaStagingChatInputTest {
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
                     onVideoClick = {},
-                    hasAttachments = false
+                    hasAttachments = false,
                 )
             }
         }
@@ -201,12 +204,31 @@ class MediaStagingChatInputTest {
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
                     onVideoClick = {},
-                    hasAttachments = true
+                    hasAttachments = true,
                 )
             }
         }
         rule.onNodeWithContentDescription("Send").performClick()
         assertTrue(sendClicked)
+    }
+
+    @Test fun `send disabled when sendEnabled is false`() {
+        var sendClicked = false
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue("hi"),
+                    onTextChange = {},
+                    onSendClick = { sendClicked = true },
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    sendEnabled = false,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Send").performTouchInput { click() }
+        assertTrue(!sendClicked)
     }
 
     @Test fun `send disabled when isSending`() {
@@ -219,7 +241,7 @@ class MediaStagingChatInputTest {
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
                     onVideoClick = {},
-                    isSending = true
+                    isSending = true,
                 )
             }
         }
@@ -237,7 +259,7 @@ class MediaStagingChatInputTest {
                     onTextChange = {},
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
-                    onVideoClick = {}
+                    onVideoClick = {},
                 )
             }
         }
@@ -253,7 +275,7 @@ class MediaStagingChatInputTest {
                     onTextChange = {},
                     onSendClick = {},
                     onGalleryClick = {},
-                    onVideoClick = {}
+                    onVideoClick = {},
                 )
             }
         }
@@ -272,7 +294,7 @@ class MediaStagingChatInputTest {
                     onSendClick = { sendClicked = true },
                     onGalleryClick = {},
                     onVideoClick = {},
-                    isSending = true
+                    isSending = true,
                 )
             }
         }

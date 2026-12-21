@@ -1,6 +1,11 @@
 package com.p2p.meshify.feature.chat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,7 +70,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -299,6 +306,20 @@ fun ChatScreen(
         }
     }
 
+    // Incoming decryption failures use their own channel so the message never
+    // claims a send failed or offers a retry for the user's outgoing message.
+    // The token restarts this effect when a second failure reuses the same text.
+    LaunchedEffect(uiState.decryptionError, uiState.decryptionErrorToken) {
+        uiState.decryptionError?.let { error ->
+            snackbarHostState.showSnackbar(
+                message = error,
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+            viewModel.clearDecryptionError()
+        }
+    }
+
     LaunchedEffect(uiState.uploadError) {
         uiState.uploadError?.let { error ->
             snackbarHostState.showSnackbar(error)
@@ -335,6 +356,7 @@ fun ChatScreen(
     LaunchedEffect(
         uiState.pendingUndoDelete?.token,
         uiState.sendError,
+        uiState.decryptionError,
         uiState.uploadError,
         uiState.successMessage,
         uiState.deleteError,
@@ -343,6 +365,7 @@ fun ChatScreen(
         val undoMessage = if (pending.count == 1) undoSingleText else undoMultipleText
         if (
             uiState.sendError != null ||
+            uiState.decryptionError != null ||
             uiState.uploadError != null ||
             uiState.successMessage != null ||
             uiState.deleteError != null
@@ -467,87 +490,124 @@ fun ChatScreen(
         contentWindowInsets = WindowInsets.systemBars,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            if (selectedMessages.isNotEmpty()) {
-                SelectionModeTopBar(
-                    selectedCount = selectedMessages.size,
-                    onBackClick = { viewModel.clearSelection() },
-                    onDeleteClick = {
-                        val selected = selectedMessages
-                        if (selected.isNotEmpty()) {
-                            pendingDeleteAction = DeleteAction.Multiple(selected)
-                        }
-                    },
-                    onCopyClick = {
-                        viewModel.copySelectedMessagesToClipboard(clipboard)
-                    },
-                )
-            } else if (isSearching) {
-                // Search mode top bar
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = searchTextField,
-                            onValueChange = {
-                                searchTextField = it
-                                viewModel.updateSearchQuery(it.text)
-                            },
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .focusRequester(searchFocusRequester)
-                                    .padding(horizontal = MeshifyDesignSystem.Spacing.Sm, vertical = MeshifyDesignSystem.Spacing.Xs),
-                            placeholder = { Text(stringResource(R.string.search_in_chat_hint)) },
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.large,
-                            colors =
-                                androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                ),
-                        )
-                        IconButton(
-                            onClick = {
-                                viewModel.stopSearch()
-                                searchTextField = TextFieldValue("")
-                            },
-                            shapes = IconButtonDefaults.shapes(),
+            Column {
+                if (selectedMessages.isNotEmpty()) {
+                    SelectionModeTopBar(
+                        selectedCount = selectedMessages.size,
+                        onBackClick = { viewModel.clearSelection() },
+                        onDeleteClick = {
+                            val selected = selectedMessages
+                            if (selected.isNotEmpty()) {
+                                pendingDeleteAction = DeleteAction.Multiple(selected)
+                            }
+                        },
+                        onCopyClick = {
+                            viewModel.copySelectedMessagesToClipboard(clipboard)
+                        },
+                    )
+                } else if (isSearching) {
+                    // Search mode top bar
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.content_desc_close_search),
+                            OutlinedTextField(
+                                value = searchTextField,
+                                onValueChange = {
+                                    searchTextField = it
+                                    viewModel.updateSearchQuery(it.text)
+                                },
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .focusRequester(searchFocusRequester)
+                                        .padding(horizontal = MeshifyDesignSystem.Spacing.Sm, vertical = MeshifyDesignSystem.Spacing.Xs),
+                                placeholder = { Text(stringResource(R.string.search_in_chat_hint)) },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.large,
+                                colors =
+                                    androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    ),
+                            )
+                            IconButton(
+                                onClick = {
+                                    viewModel.stopSearch()
+                                    searchTextField = TextFieldValue("")
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.content_desc_close_search),
+                                )
+                            }
+                        }
+                        // Results count indicator
+                        if (searchQuery.isNotBlank() && searchResults.isNotEmpty()) {
+                            Text(
+                                text =
+                                    pluralStringResource(
+                                        R.plurals.search_results_count,
+                                        searchResults.size,
+                                        searchResults.size,
+                                    ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md),
                             )
                         }
                     }
-                    // Results count indicator
-                    if (searchQuery.isNotBlank() && searchResults.isNotEmpty()) {
-                        Text(
-                            text =
-                                pluralStringResource(
-                                    R.plurals.search_results_count,
-                                    searchResults.size,
-                                    searchResults.size,
-                                ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md),
+                } else {
+                    key(uiState.avatarRevision) {
+                        ChatTopBar(
+                            peerName = peerName,
+                            avatarHash = uiState.avatarHash,
+                            isOnline = uiState.isOnline,
+                            isPeerTyping = uiState.isPeerTyping,
+                            onBackClick = onBackClick,
+                            onSearchClick = {
+                                viewModel.startSearch()
+                            },
                         )
                     }
                 }
-            } else {
-                key(uiState.avatarRevision) {
-                    ChatTopBar(
-                        peerName = peerName,
-                        avatarHash = uiState.avatarHash,
-                        isOnline = uiState.isOnline,
-                        isPeerTyping = uiState.isPeerTyping,
-                        onBackClick = onBackClick,
-                        onSearchClick = {
-                            viewModel.startSearch()
-                        },
-                    )
+                AnimatedVisibility(
+                    visible = uiState.keystoreUnavailable,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Surface(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs)
+                                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Column(
+                            modifier =
+                                Modifier.padding(
+                                    horizontal = MeshifyDesignSystem.Spacing.Md,
+                                    vertical = MeshifyDesignSystem.Spacing.Xs,
+                                ),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.error_device_identity_unavailable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                text = stringResource(R.string.error_device_identity_unavailable_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -577,6 +637,7 @@ fun ChatScreen(
                         onStageAttachment = viewModel::stageAttachment,
                         isStaging = uiState.isStagingAttachment,
                         isSending = uiState.isSending,
+                        sendEnabled = !uiState.keystoreUnavailable,
                     )
                 }
             }

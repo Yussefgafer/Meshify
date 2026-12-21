@@ -42,44 +42,10 @@ class CryptoExceptionTest {
     }
 
     @Test
-    fun peerUnsupportedEncryptionException_defaultMessageIncludesPeerId() {
-        val ex = PeerUnsupportedEncryptionException("peer-123")
-        assertTrue(ex is CryptoException)
-        assertEquals("peer-123", ex.peerId)
-        assertEquals("Peer peer-123 does not support encryption", ex.message)
-        assertNull(ex.cause)
-    }
-
-    @Test
-    fun peerUnsupportedEncryptionException_customMessagePreserved() {
-        val ex = PeerUnsupportedEncryptionException("peer-xyz", "custom")
-        assertEquals("peer-xyz", ex.peerId)
-        assertEquals("custom", ex.message)
-    }
-
-    @Test
-    fun peerPublicKeyUnavailableException_defaultMessageIncludesPeerId() {
-        val ex = PeerPublicKeyUnavailableException("peer-abc")
-        assertTrue(ex is CryptoException)
-        assertEquals("peer-abc", ex.peerId)
-        assertEquals("Encryption key for peer peer-abc is not yet available", ex.message)
-        assertNull(ex.cause)
-    }
-
-    @Test
-    fun peerPublicKeyUnavailableException_customMessagePreserved() {
-        val ex = PeerPublicKeyUnavailableException("peer-abc", "pending")
-        assertEquals("pending", ex.message)
-        assertEquals("peer-abc", ex.peerId)
-    }
-
-    @Test
     fun hierarchy_allCryptoExceptionsCanBeCaughtAsCryptoException() {
         val variants: List<CryptoException> = listOf(
             CryptoException("a"),
-            CryptoDecryptionException("b"),
-            PeerUnsupportedEncryptionException("p1"),
-            PeerPublicKeyUnavailableException("p2")
+            CryptoDecryptionException("b")
         )
         variants.forEach { ex ->
             var caught = false

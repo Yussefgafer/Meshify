@@ -342,6 +342,7 @@
     <string name="error_message_send_failed">فشل إرسال الرسالة: %s</string>
     <string name="error_signature_verification_failed">فشل التحقق من هوية مرسل رسالة واردة، وقد تم تجاهلها.</string>
     <string name="error_device_identity_unavailable">تعذّر على هذا الجهاز تحميل مفتاح الأمان الخاص به. لا يمكن إرسال الرسائل حتى يعمل تخزين الجهاز مرة أخرى.</string>
+    <string name="error_device_identity_unavailable_hint">أعد تشغيل التطبيق لمحاولة تحميل مفتاح الجهاز مرة أخرى.</string>
     <string name="error_file_send_failed">فشل إرسال الملف: %s</string>
     <string name="error_unknown">خطأ غير معروف</string>
     <string name="error_decryption_failed">[فشل فك التشفير: خطأ أمني]</string>

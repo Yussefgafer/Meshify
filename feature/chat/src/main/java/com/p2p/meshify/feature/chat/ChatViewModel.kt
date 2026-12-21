@@ -9,12 +9,12 @@ import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.KeystoreUnavailableException
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
-import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
+import com.p2p.meshify.core.data.repository.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.ui.model.StagedAttachment
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.AppConstants
@@ -107,6 +107,11 @@ data class ChatUiState(
     val isSending: Boolean = false,
     val sendError: String? = null,
     val failedMessageId: String? = null,
+    /** An incoming message could not be decrypted. Kept separate from sendError
+     *  so it never clears the user's outgoing retry state. */
+    val decryptionError: String? = null,
+    /** Bumped per decryption failure so a repeated snackbar message restarts its effect. */
+    val decryptionErrorToken: Long = 0L,
     val uploadError: String? = null,
     val transportUsed: Map<String, TransportType> = emptyMap(),
     val successMessage: String? = null,
@@ -119,6 +124,8 @@ data class ChatUiState(
     /** A pinned peer advertised a different key; the confirmation dialog waits
      *  for the user's decision before anything is replaced. */
     val pendingKeyChange: Boolean = false,
+    /** This device's security key could not be loaded; drives a persistent warning banner. */
+    val keystoreUnavailable: Boolean = false,
     /** One-shot undo for the latest successful DELETE_FOR_ME batch. */
     val pendingUndoDelete: PendingUndoDelete? = null,
     /** Delete/undo failures, kept separate from sendError so the Snackbar is accurate. */
@@ -233,6 +240,11 @@ class ChatViewModel
         private val _historyPrepends = MutableSharedFlow<HistoryPrepended>(extraBufferCapacity = 8)
         val historyPrepends: SharedFlow<HistoryPrepended> = _historyPrepends.asSharedFlow()
 
+        // The shared security flow replays its last event to a new subscriber.
+        // Transient events stamped before this ViewModel existed belong to an
+        // earlier screen and must not alert again on chat entry.
+        private val createdAtNanos = System.nanoTime()
+
         init {
             initialDraft?.takeIf { it.isNotBlank() }?.let { draft ->
                 _uiState.update { it.copy(inputText = draft, draftText = draft) }
@@ -244,6 +256,9 @@ class ChatViewModel
                 // even when no fresh conflict event arrives for this ViewModel.
                 if (chatRepo.hasPendingKeyChange(peerId)) {
                     showPendingKeyChangeDialog()
+                }
+                if (chatRepo.isKeystoreUnavailable()) {
+                    _uiState.update { it.copy(keystoreUnavailable = true) }
                 }
 
                 // Windowed paging: observe only the latest MESSAGE_PAGE_SIZE messages;
@@ -326,6 +341,9 @@ class ChatViewModel
                     repository.securityEvents.collect { event ->
                         // Key conflicts arrive from every transport, not just this chat.
                         if (event.peerId.isNotBlank() && event.peerId != peerId) return@collect
+                        // Defensive else: a new EventType added in core:domain
+                        // must still be logged instead of silently ignored.
+                        @Suppress("REDUNDANT_ELSE_IN_WHEN")
                         when (event.type) {
                             SecurityEvent.EventType.MESSAGE_SEND_FAILED -> {
                                 _uiState.update {
@@ -356,6 +374,10 @@ class ChatViewModel
                             }
 
                             SecurityEvent.EventType.SIGNATURE_VERIFICATION_FAILED -> {
+                                if (event.timestampNanos < createdAtNanos) {
+                                    Logger.w("ChatViewModel -> Ignoring a replayed signature verification failure: ${event.messageId}")
+                                    return@collect
+                                }
                                 _uiState.update {
                                     it.copy(
                                         sendError = context.getString(R.string.error_signature_verification_failed),
@@ -364,6 +386,29 @@ class ChatViewModel
                                     )
                                 }
                                 Logger.e("ChatViewModel -> Rejected an unverified message: ${event.messageId}")
+                            }
+
+                            SecurityEvent.EventType.DECRYPTION_FAILED -> {
+                                if (event.timestampNanos < createdAtNanos) {
+                                    Logger.w("ChatViewModel -> Ignoring a replayed decryption failure: ${event.messageId}")
+                                    return@collect
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        decryptionError = context.getString(R.string.chat_message_decryption_failed),
+                                        decryptionErrorToken = it.decryptionErrorToken + 1,
+                                    )
+                                }
+                                Logger.e("ChatViewModel -> Could not decrypt a message: ${event.messageId}")
+                            }
+
+                            SecurityEvent.EventType.KEYSTORE_UNAVAILABLE -> {
+                                _uiState.update { it.copy(keystoreUnavailable = true) }
+                                Logger.e("ChatViewModel -> Device security key is unavailable")
+                            }
+
+                            else -> {
+                                Logger.w("ChatViewModel -> Unhandled security event type: ${event.type}")
                             }
                         }
                     }
@@ -504,6 +549,9 @@ class ChatViewModel
 
         fun sendMessage() {
             val state = _uiState.value
+            // This device cannot load its own security key, so no send is
+            // attempted. The persistent banner names the cause.
+            if (state.keystoreUnavailable) return
             val hasText = state.inputText.isNotBlank()
             val hasAttachments = state.stagedAttachments.isNotEmpty()
 
@@ -554,6 +602,7 @@ class ChatViewModel
                                         inputText = state.inputText,
                                         draftText = state.inputText,
                                         replyTo = state.replyTo,
+                                        keystoreUnavailable = true,
                                     )
                                 }
                                 return@launch
@@ -647,6 +696,7 @@ class ChatViewModel
                             sendError = errorMessage,
                             inputText = state.inputText, // Restore text on failure
                             failedMessageId = failedId,
+                            keystoreUnavailable = it.keystoreUnavailable || e is KeystoreUnavailableException,
                         )
                     }
                 } finally {
@@ -662,6 +712,7 @@ class ChatViewModel
          * sits in the input box. Input text and staged attachments are untouched.
          */
         fun retryFailedMessage(messageId: String) {
+            if (_uiState.value.keystoreUnavailable) return
             if (_uiState.value.isSending) return // Same concurrent-send guard as sendMessage()
 
             viewModelScope.launch {
@@ -672,7 +723,12 @@ class ChatViewModel
                         val cause = result.exceptionOrNull()
                         val errorMessage = sendFailureMessage(cause)
                         _uiState.update {
-                            it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
+                            it.copy(
+                                isSending = false,
+                                sendError = errorMessage,
+                                failedMessageId = messageId,
+                                keystoreUnavailable = it.keystoreUnavailable || cause is KeystoreUnavailableException,
+                            )
                         }
                     } else {
                         _uiState.update { it.copy(isSending = false, failedMessageId = null) }
@@ -683,7 +739,12 @@ class ChatViewModel
                     Logger.e("ChatViewModel -> Retry failed for message $messageId", e)
                     val errorMessage = sendFailureMessage(e)
                     _uiState.update {
-                        it.copy(isSending = false, sendError = errorMessage, failedMessageId = messageId)
+                        it.copy(
+                            isSending = false,
+                            sendError = errorMessage,
+                            failedMessageId = messageId,
+                            keystoreUnavailable = it.keystoreUnavailable || e is KeystoreUnavailableException,
+                        )
                     }
                 }
             }
@@ -815,6 +876,9 @@ class ChatViewModel
             fileType: MessageType,
             caption: String = "",
         ) {
+            // Same device-identity guard as sendMessage and retryFailedMessage:
+            // while this device's own key cannot load, no send path may start.
+            if (_uiState.value.keystoreUnavailable) return
             val job =
                 viewModelScope.launch {
                     try {
@@ -1233,6 +1297,11 @@ class ChatViewModel
          */
         fun clearError() {
             _uiState.update { it.copy(sendError = null, pendingKeyRetry = null) }
+        }
+
+        /** Clears the decryption failure message after it has been shown. */
+        fun clearDecryptionError() {
+            _uiState.update { it.copy(decryptionError = null) }
         }
 
         /**

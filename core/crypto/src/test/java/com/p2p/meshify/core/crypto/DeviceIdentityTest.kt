@@ -6,11 +6,13 @@ import com.google.crypto.tink.HybridDecrypt
 import com.google.crypto.tink.HybridEncrypt
 import com.google.crypto.tink.JsonKeysetReader
 import com.google.crypto.tink.JsonKeysetWriter
+import com.google.crypto.tink.KeysetHandle
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -19,13 +21,54 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 
-class DeviceIdentityAdditionalTest {
+class DeviceIdentityTest {
+    private lateinit var identity: DeviceIdentity
+
     @Before
     fun setUp() {
         TinkRegistration.register()
+        identity = DeviceIdentity(InMemoryKeysetProvider())
     }
 
     private fun createIdentity(): DeviceIdentity = DeviceIdentity(InMemoryKeysetProvider())
+
+    @Test
+    fun publicKeyBase64_returnsNonEmptyString() {
+        val publicKey = identity.publicKeyBase64
+        assertTrue("Public key should not be empty", publicKey.isNotEmpty())
+    }
+
+    @Test
+    fun encryptionPrivateKeyset_returnsNonNull() {
+        val handle = identity.encryptionPrivateKeyset()
+        assertNotNull(handle)
+    }
+
+    @Test
+    fun publicAndPrivateHandlesAreConsistent() {
+        val privateKeyHandle = identity.encryptionPrivateKeyset()
+        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
+
+        val plaintext = "hello meshify".toByteArray()
+        val encrypted =
+            publicKeyHandle
+                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
+                .encrypt(plaintext, ByteArray(0))
+
+        val decrypted =
+            privateKeyHandle
+                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
+                .decrypt(encrypted, ByteArray(0))
+
+        assertEquals(String(plaintext), String(decrypted))
+    }
+
+    @Test
+    fun publicAndPrivateHandlesAreDifferent() {
+        val privateKeyHandle = identity.encryptionPrivateKeyset()
+        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
+        assertNotSame(privateKeyHandle, publicKeyHandle)
+    }
 
     @Test
     fun publicKeyBase64_isValidBase64AndJson() {
@@ -105,7 +148,7 @@ class DeviceIdentityAdditionalTest {
         val identity = createIdentity()
         val priv = identity.encryptionPrivateKeyset()
         val pub = identity.encryptionPrivateKeyset().publicKeysetHandle
-        assertTrue(priv !== pub)
+        assertNotSame(priv, pub)
         val plaintext = "link-test".toByteArray()
         val ciphertext =
             pub
@@ -230,5 +273,138 @@ class DeviceIdentityAdditionalTest {
         assertTrue(pubBytes.isNotEmpty())
         assertTrue(privBytes.isNotEmpty())
         assertFalse(pubBytes.contentEquals(privBytes))
+    }
+
+    private class FailingKeysetProvider(
+        private val failEncryption: Boolean = true,
+        private val failSigning: Boolean = true,
+    ) : KeysetProvider {
+        private val delegate = InMemoryKeysetProvider()
+
+        override fun encryptionKeyset(): KeysetHandle =
+            if (failEncryption) {
+                throw KeystoreUnavailableException("keystore unavailable")
+            } else {
+                delegate.encryptionKeyset()
+            }
+
+        override fun signingKeyset(): KeysetHandle =
+            if (failSigning) {
+                throw KeystoreUnavailableException("keystore unavailable")
+            } else {
+                delegate.signingKeyset()
+            }
+    }
+
+    @Test
+    fun keystoreUnavailable_startsFalseAndStaysFalseAfterSuccessfulAccess() {
+        val identity = createIdentity()
+
+        assertFalse(identity.keystoreUnavailable.value)
+        assertNotNull(identity.encryptionPrivateKeyset())
+        assertNotNull(identity.signingPrivateKeyset())
+        assertTrue(identity.publicKeyBase64.isNotEmpty())
+        assertTrue(identity.signingPublicKeyBase64.isNotEmpty())
+        assertFalse(identity.keystoreUnavailable.value)
+    }
+
+    @Test
+    fun encryptionPrivateKeyset_keystoreFailure_latchesUnavailableAndRethrows() {
+        val identity = DeviceIdentity(FailingKeysetProvider())
+
+        assertFalse(identity.keystoreUnavailable.value)
+        assertThrows(KeystoreUnavailableException::class.java) { identity.encryptionPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+        // The failure stays latched and later calls keep failing closed.
+        assertThrows(KeystoreUnavailableException::class.java) { identity.encryptionPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+    }
+
+    @Test
+    fun publicKeyBase64_keystoreFailure_latchesUnavailableAndRethrows() {
+        val identity = DeviceIdentity(FailingKeysetProvider())
+
+        assertThrows(KeystoreUnavailableException::class.java) { identity.publicKeyBase64 }
+        assertTrue(identity.keystoreUnavailable.value)
+        assertThrows(KeystoreUnavailableException::class.java) { identity.publicKeyBase64 }
+        assertTrue(identity.keystoreUnavailable.value)
+    }
+
+    @Test
+    fun signingPrivateKeyset_keystoreFailure_latchesUnavailableAndRethrows() {
+        val identity = DeviceIdentity(FailingKeysetProvider(failEncryption = false))
+
+        assertFalse(identity.keystoreUnavailable.value)
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+    }
+
+    @Test
+    fun signingPublicKeyBase64_keystoreFailure_latchesUnavailableAndRethrows() {
+        val identity = DeviceIdentity(FailingKeysetProvider(failEncryption = false))
+
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPublicKeyBase64 }
+        assertTrue(identity.keystoreUnavailable.value)
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPublicKeyBase64 }
+        assertTrue(identity.keystoreUnavailable.value)
+    }
+
+    /** Throws on the first call of each accessor and would succeed afterwards. */
+    private class FlakyKeysetProvider : KeysetProvider {
+        private val delegate = InMemoryKeysetProvider()
+
+        var encryptionCalls = 0
+            private set
+
+        var signingCalls = 0
+            private set
+
+        override fun encryptionKeyset(): KeysetHandle {
+            encryptionCalls++
+            if (encryptionCalls == 1) throw KeystoreUnavailableException("keystore unavailable")
+            return delegate.encryptionKeyset()
+        }
+
+        override fun signingKeyset(): KeysetHandle {
+            signingCalls++
+            if (signingCalls == 1) throw KeystoreUnavailableException("keystore unavailable")
+            return delegate.signingKeyset()
+        }
+    }
+
+    @Test
+    fun encryptionPrivateKeyset_failureIsTerminalCached_providerNotRequeried() {
+        val provider = FlakyKeysetProvider()
+        val identity = DeviceIdentity(provider)
+
+        assertThrows(KeystoreUnavailableException::class.java) { identity.encryptionPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+        assertEquals(1, provider.encryptionCalls)
+
+        // The provider would succeed now, but the cached failure is rethrown
+        // without re-querying it, for either keyset.
+        assertThrows(KeystoreUnavailableException::class.java) { identity.encryptionPrivateKeyset() }
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPrivateKeyset() }
+        assertEquals(1, provider.encryptionCalls)
+        assertEquals(0, provider.signingCalls)
+        assertTrue(identity.keystoreUnavailable.value)
+    }
+
+    @Test
+    fun signingPrivateKeyset_failureIsTerminalCached_providerNotRequeried() {
+        val provider = FlakyKeysetProvider()
+        val identity = DeviceIdentity(provider)
+
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPrivateKeyset() }
+        assertTrue(identity.keystoreUnavailable.value)
+        assertEquals(1, provider.signingCalls)
+
+        assertThrows(KeystoreUnavailableException::class.java) { identity.signingPrivateKeyset() }
+        assertThrows(KeystoreUnavailableException::class.java) { identity.encryptionPrivateKeyset() }
+        assertEquals(1, provider.signingCalls)
+        assertEquals(0, provider.encryptionCalls)
+        assertTrue(identity.keystoreUnavailable.value)
     }
 }

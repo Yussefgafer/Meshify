@@ -1,15 +1,18 @@
 package com.p2p.meshify.feature.chat
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.CryptoException
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
-import com.p2p.meshify.core.crypto.PeerUnsupportedEncryptionException
+import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
+import com.p2p.meshify.core.data.repository.PeerUnsupportedEncryptionException
+import com.p2p.meshify.core.ui.model.StagedAttachment
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.security.model.SecurityEvent
@@ -394,7 +397,11 @@ class ChatViewModelTest {
                 "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
                     ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
             assertEquals(expected, vm.uiState.value.sendError)
-            assertFalse(vm.uiState.value.sendError.orEmpty().contains("peer-1"))
+            assertFalse(
+                vm.uiState.value.sendError
+                    .orEmpty()
+                    .contains("peer-1"),
+            )
         }
 
     @Test
@@ -417,7 +424,11 @@ class ChatViewModelTest {
                 "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
                     ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
             assertEquals(expected, vm.uiState.value.sendError)
-            assertFalse(vm.uiState.value.sendError.orEmpty().contains("peer-1"))
+            assertFalse(
+                vm.uiState.value.sendError
+                    .orEmpty()
+                    .contains("peer-1"),
+            )
         }
 
     // ===== retryFailedMessage =====
@@ -673,7 +684,11 @@ class ChatViewModelTest {
                 "str_${com.p2p.meshify.core.common.R.string.error_file_send_failed}" +
                     ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
             assertEquals(expected, vm.uiState.value.uploadError)
-            assertFalse(vm.uiState.value.uploadError.orEmpty().contains("peer-1"))
+            assertFalse(
+                vm.uiState.value.uploadError
+                    .orEmpty()
+                    .contains("peer-1"),
+            )
         }
 
     @Test
@@ -695,7 +710,11 @@ class ChatViewModelTest {
                 "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}" +
                     ":str_${com.p2p.meshify.core.common.R.string.error_unknown}"
             assertEquals(expected, vm.uiState.value.uploadError)
-            assertFalse(vm.uiState.value.uploadError.orEmpty().contains("peer-1"))
+            assertFalse(
+                vm.uiState.value.uploadError
+                    .orEmpty()
+                    .contains("peer-1"),
+            )
         }
 
     @Test
@@ -1402,6 +1421,358 @@ class ChatViewModelTest {
                 vm.uiState.value.sendError,
             )
             assertNull(vm.uiState.value.failedMessageId)
+        }
+
+    @Test
+    fun `DECRYPTION_FAILED event sets its own error and preserves outgoing retry state`() =
+        runTest {
+            val failed = messageEntity(id = "msg-failed", isFromMe = true, status = MessageStatus.FAILED)
+            latestMessagesFlow.value = listOf(failed)
+            coEvery {
+                repository.sendMessage(any(), any(), any(), any())
+            } returns Result.failure(RuntimeException("boom"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+            vm.onInputChanged("will-fail")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertEquals("msg-failed", vm.uiState.value.failedMessageId)
+            val sendFailure =
+                "str_${com.p2p.meshify.core.common.R.string.error_message_send_failed}"
+            assertEquals(sendFailure, vm.uiState.value.sendError)
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-1", "peer-1", "decryption failed"),
+            )
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.chat_message_decryption_failed}",
+                vm.uiState.value.decryptionError,
+            )
+            // The incoming failure must not disturb the outgoing retry state.
+            assertEquals(sendFailure, vm.uiState.value.sendError)
+            assertEquals("msg-failed", vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+
+            // Same preservation for a key-pending retry target.
+            vm.clearDecryptionError()
+            coEvery {
+                repository.sendMessage(any(), any(), any(), any())
+            } returns Result.failure(PeerPublicKeyUnavailableException("peer-1"))
+            vm.onInputChanged("retry-me")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.pendingKeyRetry)
+            val keyPendingError = vm.uiState.value.sendError
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-2", "peer-1", "decryption failed"),
+            )
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.chat_message_decryption_failed}",
+                vm.uiState.value.decryptionError,
+            )
+            assertEquals(keyPendingError, vm.uiState.value.sendError)
+            assertNotNull(vm.uiState.value.pendingKeyRetry)
+            assertEquals(
+                "retry-me",
+                vm.uiState.value.pendingKeyRetry
+                    ?.text,
+            )
+            assertNull(vm.uiState.value.failedMessageId)
+        }
+
+    @Test
+    fun `second DECRYPTION_FAILED event bumps the alert token before it is cleared`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-1", "peer-1", "decryption failed"),
+            )
+            advanceUntilIdle()
+            val firstToken = vm.uiState.value.decryptionErrorToken
+            assertEquals(1L, firstToken)
+            assertNotNull(vm.uiState.value.decryptionError)
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-2", "peer-1", "decryption failed"),
+            )
+            advanceUntilIdle()
+
+            assertEquals(firstToken + 1, vm.uiState.value.decryptionErrorToken)
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.chat_message_decryption_failed}",
+                vm.uiState.value.decryptionError,
+            )
+        }
+
+    @Test
+    fun `DECRYPTION_FAILED for another peer does not surface in this chat`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-1", "peer-2", "decryption failed"),
+            )
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.decryptionError)
+            assertNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+        }
+
+    @Test
+    fun `KEYSTORE_UNAVAILABLE event sets the banner state without changing the send error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent.signatureVerificationFailed("msg-9", "peer-1", "signature verification failed"),
+            )
+            advanceUntilIdle()
+            val expectedError =
+                "str_${com.p2p.meshify.core.common.R.string.error_signature_verification_failed}"
+            assertEquals(expectedError, vm.uiState.value.sendError)
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+
+            securityEventsFlow.emit(
+                SecurityEvent.keystoreUnavailable("device identity unavailable"),
+            )
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+            assertEquals(expectedError, vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `stale DECRYPTION_FAILED replay from before this screen is ignored`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent
+                    .decryptionFailed("msg-1", "peer-1", "decryption failed")
+                    .copy(timestampNanos = 0L),
+            )
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.decryptionError)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `stale SIGNATURE_VERIFICATION_FAILED replay from before this screen is ignored`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent
+                    .signatureVerificationFailed("msg-1", "peer-1", "signature verification failed")
+                    .copy(timestampNanos = 0L),
+            )
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.decryptionError)
+            assertNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertNull(vm.uiState.value.pendingKeyRetry)
+        }
+
+    @Test
+    fun `clearDecryptionError clears only the decryption error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            securityEventsFlow.emit(
+                SecurityEvent.decryptionFailed("msg-1", "peer-1", "decryption failed"),
+            )
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.decryptionError)
+
+            vm.clearDecryptionError()
+            advanceUntilIdle()
+
+            assertNull(vm.uiState.value.decryptionError)
+            assertNull(vm.uiState.value.sendError)
+        }
+
+    @Test
+    fun `sendMessage does nothing while the device identity is unavailable`() =
+        runTest {
+            every { repository.isKeystoreUnavailable() } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+
+            vm.onInputChanged("hello")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { repository.sendMessage(any(), any(), any(), any()) }
+            coVerify(exactly = 0) { repository.sendGroupedMessage(any(), any(), any(), any(), any()) }
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `sendMessage with staged attachments does nothing while the device identity is unavailable`() =
+        runTest {
+            every { repository.isKeystoreUnavailable() } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+
+            injectChatState(
+                vm,
+                "_uiState",
+                vm.uiState.value.copy(
+                    stagedAttachments =
+                        listOf(
+                            StagedAttachment(
+                                mockk<Uri>(relaxed = true),
+                                byteArrayOf(1, 2, 3),
+                                DomainMessageType.IMAGE,
+                            ),
+                        ),
+                ),
+            )
+
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { repository.sendGroupedMessage(any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { repository.sendMessage(any(), any(), any(), any()) }
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `sendMessage failure from an unavailable identity sets the banner state`() =
+        runTest {
+            coEvery {
+                repository.sendMessage(any(), any(), any(), any())
+            } returns Result.failure(KeystoreUnavailableException("keystore unavailable"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+
+            vm.onInputChanged("hello")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_device_identity_unavailable}",
+                vm.uiState.value.sendError,
+            )
+            assertEquals("hello", vm.uiState.value.inputText)
+        }
+
+    @Test
+    fun `retryFailedMessage does nothing while the device identity is unavailable`() =
+        runTest {
+            every { repository.isKeystoreUnavailable() } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { repository.retryFailedMessage(any(), any()) }
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `retryFailedMessage failure from an unavailable identity sets the banner state`() =
+        runTest {
+            coEvery {
+                repository.retryFailedMessage(any(), any())
+            } returns Result.failure(KeystoreUnavailableException("keystore unavailable"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_device_identity_unavailable}",
+                vm.uiState.value.sendError,
+            )
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `retryFailedMessage exception from an unavailable identity sets the banner state`() =
+        runTest {
+            coEvery {
+                repository.retryFailedMessage(any(), any())
+            } answers { throw KeystoreUnavailableException("keystore unavailable") }
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.keystoreUnavailable)
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_device_identity_unavailable}",
+                vm.uiState.value.sendError,
+            )
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `sendFileWithProgress does nothing while the device identity is unavailable`() =
+        runTest {
+            every { repository.isKeystoreUnavailable() } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+
+            vm.sendFileWithProgress("upload-blocked", File("photo.jpg"), DomainMessageType.IMAGE)
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) {
+                repository.sendFileWithProgress(any(), any(), any(), any(), any(), any(), any(), any())
+            }
+            assertNull(vm.uiState.value.uploadError)
+        }
+
+    @Test
+    fun `init with an unavailable device identity starts with the banner state set`() =
+        runTest {
+            every { repository.isKeystoreUnavailable() } returns true
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.keystoreUnavailable)
+            assertNull(vm.uiState.value.sendError)
         }
 
     @Test

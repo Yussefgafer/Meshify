@@ -37,6 +37,7 @@ fun ChatInputBar(
     onStageAttachment: (Uri, MessageType) -> Unit,
     isSending: Boolean = false,
     isStaging: Boolean = false,
+    sendEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // Image picker launcher
@@ -88,7 +89,8 @@ fun ChatInputBar(
             onVideoClick = { videoLauncher.launch("video/*") },
             onFileClick = { fileLauncher.launch("*/*") },
             hasAttachments = stagedAttachments.isNotEmpty(),
-            isSending = isSending
+            isSending = isSending,
+            sendEnabled = sendEnabled
         )
     }
 }

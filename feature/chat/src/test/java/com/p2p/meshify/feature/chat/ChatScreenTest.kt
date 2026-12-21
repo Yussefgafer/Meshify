@@ -60,6 +60,132 @@ class ChatScreenTest {
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
 
+    @Test fun `decryption failure shows a dismissible snackbar`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = emptyList(),
+                decryptionError = "Couldn't decrypt this message",
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+
+        compose.onNodeWithText("Couldn't decrypt this message").assertIsDisplayed()
+    }
+
+    @Test fun `keystore unavailable banner shows when device identity is unavailable`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(isLoading = false, messages = emptyList(), keystoreUnavailable = true),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+        compose
+            .onNodeWithText(
+                "This device could not load its own security key. Messages cannot be sent until the device storage is working again.",
+            ).assertIsDisplayed()
+        compose
+            .onNodeWithText("Restart the app to try loading the device key again.")
+            .assertIsDisplayed()
+    }
+
+    @Test fun `keystore unavailable banner shows over a non-empty message list`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages =
+                    listOf(
+                        MessageEntity(
+                            id = "m1",
+                            chatId = "p1",
+                            senderId = "peer",
+                            text = "Hi",
+                            timestamp = 1,
+                            isFromMe = false,
+                        ),
+                    ),
+                keystoreUnavailable = true,
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+        compose
+            .onNodeWithText(
+                "This device could not load its own security key. Messages cannot be sent until the device storage is working again.",
+            ).assertIsDisplayed()
+        compose.onNodeWithText("Hi").assertIsDisplayed()
+    }
+
+    @Test fun `keystore unavailable banner is absent when device identity is available`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(isLoading = false, messages = emptyList(), keystoreUnavailable = false),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+        compose
+            .onNodeWithText(
+                "This device could not load its own security key. Messages cannot be sent until the device storage is working again.",
+            ).assertDoesNotExist()
+        compose
+            .onNodeWithText("Restart the app to try loading the device key again.")
+            .assertDoesNotExist()
+    }
+
+    @Test fun `send button does not send when the device identity is unavailable`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = emptyList(),
+                draftText = "hello",
+                inputText = "hello",
+                keystoreUnavailable = true,
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+
+        // The send button is disabled in this state, so tap it with a raw touch
+        // instead of the semantics click action.
+        compose
+            .onNodeWithContentDescription("Send")
+            .performTouchInput { click() }
+        compose.runOnIdle { }
+
+        org.junit.Assert.assertFalse(vm.uiState.value.isSending)
+    }
+
+    @Test fun `send button sends when the device identity is available`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = emptyList(),
+                draftText = "hello",
+                inputText = "hello",
+                keystoreUnavailable = false,
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+
+        compose.onNodeWithContentDescription("Send").performClick()
+
+        // sendMessage marks the send in flight synchronously, before its
+        // coroutine runs on the (still unadvanced) test dispatcher.
+        org.junit.Assert.assertTrue(vm.uiState.value.isSending)
+    }
+
     @Test fun `load error owns empty chat without mixing with no-messages state`() {
         val vm = createVm()
         injectChatState(

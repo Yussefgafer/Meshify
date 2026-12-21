@@ -50,11 +50,13 @@ interface IChatRepository {
 
     /**
      * Flow of security events that should be shown to the user.
-     * Currently only emits MessageSendFailed events.
      *
-     * TODO: Remove if unused after 2026-07
-     *       Consumed by ChatMessagesViewModel and ChatViewModel.
-     *       If both consumers migrate to direct error handling, this can be removed.
+     * Emitted for message send failures, rejected peer key changes, failed
+     * sender signature verification, decryption failures, and device identity
+     * (Keystore) unavailability. The flow replays its latest event to a new
+     * subscriber, so consumers must ignore stale replays of transient events;
+     * stateful events (peer key change, Keystore unavailability) are also
+     * observable through retained repository state.
      */
     val securityEvents: SharedFlow<SecurityEvent>
 

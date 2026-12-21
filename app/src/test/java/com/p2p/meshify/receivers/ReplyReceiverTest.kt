@@ -8,9 +8,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.MeshifyApp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.crypto.CryptoException
-import com.p2p.meshify.core.crypto.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.core.util.Logger
 import io.mockk.coEvery

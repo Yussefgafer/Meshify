@@ -20,54 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-class DeviceIdentityTest {
-    private lateinit var identity: DeviceIdentity
-
-    @Before
-    fun setUp() {
-        TinkRegistration.register()
-        identity = DeviceIdentity(InMemoryKeysetProvider())
-    }
-
-    @Test
-    fun publicKeyBase64_returnsNonEmptyString() {
-        val publicKey = identity.publicKeyBase64
-        assertTrue("Public key should not be empty", publicKey.isNotEmpty())
-    }
-
-    @Test
-    fun encryptionPrivateKeyset_returnsNonNull() {
-        val handle = identity.encryptionPrivateKeyset()
-        assertNotNull(handle)
-    }
-
-    @Test
-    fun publicAndPrivateHandlesAreConsistent() {
-        val privateKeyHandle = identity.encryptionPrivateKeyset()
-        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
-
-        val plaintext = "hello meshify".toByteArray()
-        val encrypted =
-            publicKeyHandle
-                .getPrimitive(com.google.crypto.tink.HybridEncrypt::class.java)
-                .encrypt(plaintext, ByteArray(0))
-
-        val decrypted =
-            privateKeyHandle
-                .getPrimitive(com.google.crypto.tink.HybridDecrypt::class.java)
-                .decrypt(encrypted, ByteArray(0))
-
-        assertEquals(String(plaintext), String(decrypted))
-    }
-
-    @Test
-    fun publicAndPrivateHandlesAreDifferent() {
-        val privateKeyHandle = identity.encryptionPrivateKeyset()
-        val publicKeyHandle = privateKeyHandle.publicKeysetHandle
-        assert(privateKeyHandle !== publicKeyHandle)
-    }
-}
-
 class PeerPublicKeyStoreTest {
     private lateinit var store: PeerPublicKeyStore
 
