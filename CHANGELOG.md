@@ -39,6 +39,7 @@
 - [Build] Gradle 9.9.4, AGP 9.5.3, Kotlin 2.5.0, and latest stable dependency versions; `compileSdk` 37.2 and `targetSdk` 37.
 - [Build] JDK 27 toolchain across all modules and CI; Java and Kotlin bytecode target 26.
 - [Build] Debug APKs include the x86_64 ABI for emulator testing.
+- [Build] Gradle daemon heap is capped at 1 GB, Kotlin compiles inside the daemon, and at most two test tasks per build run at once so builds leave memory for the desktop; the daemon stops after two idle minutes.
 - [CI] Build workflow hardened: `contents: write` limited to the release job, release signing only on `v*` tags, explicit failure on missing signing secrets or a missing signed APK, tag-to-`versionName` verification, and robust non-empty release-note extraction.
 - [CI] GitHub releases attach only the signed release APK; the debug APK is published as a workflow artifact.
 - [Docs] Domain, crypto, and handshake comments now describe message encryption accurately.
