@@ -357,6 +357,8 @@
     <string name="discovery_transport_ble">BLE</string>
     <string name="discovery_transport_lan">LAN</string>
     <string name="discovery_transport_both">Both</string>
+    <string name="discovery_peer_local_network">On the same network</string>
+    <string name="discovery_peer_address_unavailable">Address unavailable</string>
     <string name="content_desc_transport_badge">Transport method badge</string>
 
     <!-- P0-4: Discovery Error State -->

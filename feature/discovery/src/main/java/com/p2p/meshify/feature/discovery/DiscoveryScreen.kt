@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.ui.components.MeshifyAvatar
@@ -241,10 +242,20 @@ private fun PeerListItem(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                // Presentation only: strip any IPv6 zone suffix and use a
+                // friendly label for link-local peers instead of the raw,
+                // wrapping address. The peer address itself is unchanged.
+                val subtitle = when (val display = formatPeerAddressForDisplay(peer.address)) {
+                    is PeerAddressDisplay.Address -> display.text
+                    PeerAddressDisplay.LocalNetwork -> stringResource(R.string.discovery_peer_local_network)
+                    PeerAddressDisplay.Unavailable -> stringResource(R.string.discovery_peer_address_unavailable)
+                }
                 Text(
-                    text = peer.address,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

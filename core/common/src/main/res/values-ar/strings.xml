@@ -380,6 +380,8 @@
     <string name="discovery_transport_ble">بلوتوث</string>
     <string name="discovery_transport_lan">شبكة محلية</string>
     <string name="discovery_transport_both">كلاهما</string>
+    <string name="discovery_peer_local_network">على نفس الشبكة</string>
+    <string name="discovery_peer_address_unavailable">العنوان غير متوفر</string>
     <string name="content_desc_transport_badge">شارة طريقة النقل</string>
     <string name="chat_content_desc_transport_icon">أيقونة طريقة النقل</string>
 

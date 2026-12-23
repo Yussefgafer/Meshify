@@ -1,6 +1,9 @@
 package com.p2p.meshify.feature.discovery
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -8,6 +11,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.domain.model.PeerDevice
@@ -20,6 +24,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -95,9 +100,73 @@ class DiscoveryScreenTest {
         compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
         compose.onNodeWithText("Alice").assertIsDisplayed()
         compose.onNodeWithText("Bob").assertIsDisplayed()
+        compose.onNodeWithText("192.168.1.2").assertIsDisplayed()
         compose.onNodeWithText("BLE").assertIsDisplayed()
         compose.onNodeWithText("LAN").assertIsDisplayed()
         compose.onNodeWithText("Both").assertIsDisplayed()
+    }
+
+    @Test fun ipv6LinkLocalWithZoneShowsLocalNetworkSubtitle() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "ZonePeer", address = "fe80::8809:9f3a:933b:dd3d%wlan0", transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onNodeWithText("ZonePeer").assertIsDisplayed()
+        compose.onNodeWithText("On the same network").assertIsDisplayed()
+        compose.onNodeWithText("fe80::8809:9f3a:933b:dd3d%wlan0").assertDoesNotExist()
+        compose.onNodeWithText("fe80::8809:9f3a:933b:dd3d").assertDoesNotExist()
+    }
+
+    @Test fun emptyAddressShowsUnavailableSubtitle() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "NoAddressPeer", address = "", transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onNodeWithText("NoAddressPeer").assertIsDisplayed()
+        compose.onNodeWithText("Address unavailable").assertIsDisplayed()
+    }
+
+    @Test fun longGlobalIpv6StaysOneLineAndClearOfLanBadgeAtConstrainedWidth() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "LongAddressPeer", address = "2001:0db8:85a3:0000:0000:8a2e:0370:7334", transportType = TransportType.LAN)
+        )
+        compose.setContent {
+            DxThemeTestDisc {
+                Box(modifier = Modifier.width(280.dp)) {
+                    PeerList(peers = peers, onPeerClick = {})
+                }
+            }
+        }
+        compose.onNodeWithText("LongAddressPeer").assertIsDisplayed()
+        compose.onNodeWithText("LAN").assertIsDisplayed()
+        // Unmerged nodes give the actual text bounds instead of the merged clickable row bounds.
+        val subtitle = compose.onNodeWithText("2001:0db8:85a3", substring = true, useUnmergedTree = true)
+        subtitle.assertIsDisplayed()
+        val subtitleBounds = subtitle.fetchSemanticsNode().boundsInRoot
+        val nameBounds = compose.onNodeWithText("LongAddressPeer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val badgeBounds = compose.onNodeWithText("LAN", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        // One line: a single bodySmall line is no taller than the one-line titleSmall name;
+        // a wrapped second line would exceed it. Rect bounds are in pixels, so this is density-independent.
+        assertTrue(subtitleBounds.height <= nameBounds.height)
+        // No overlap: the subtitle ends before the LAN badge begins.
+        assertTrue(subtitleBounds.right <= badgeBounds.left)
+    }
+
+    @Test fun rtlPeerRowShowsLocalNetworkSubtitle() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "RtlPeer", address = "fe80::8809:9f3a:933b:dd3d%wlan0", transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) }
+            }
+        }
+        compose.onNodeWithText("RtlPeer").assertIsDisplayed()
+        compose.onNodeWithText("On the same network").assertIsDisplayed()
+        compose.onNodeWithText("fe80::8809:9f3a:933b:dd3d%wlan0").assertDoesNotExist()
     }
 
     @Test fun refreshEnabledGatingShowsRefreshIcon() {

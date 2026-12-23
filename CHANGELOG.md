@@ -30,6 +30,7 @@
 - [Fix] Album messages no longer crash the chat list due to a nested lazy grid.
 - [Fix] Opening Settings no longer crashes while the device identity is being loaded.
 - [Fix] The chat composer shows a message placeholder when empty and uses the caption placeholder only when media is staged.
+- [Fix] Discovery rows show a clean peer address or a friendly local-network label without the IPv6 zone suffix, on one line clear of the transport badge.
 - [Perf] Device identity public keys are exported once and cached instead of serialized on every handshake.
 - [Refactor] The peer key store uses 64 striped locks so lock memory stays bounded.
 - [Refactor] Send-path exceptions now live in `:core:data`, leaving `:core:crypto` with cryptographic errors only.
