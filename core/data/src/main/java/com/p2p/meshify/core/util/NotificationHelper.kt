@@ -40,6 +40,97 @@ class NotificationHelper(
         private const val KEY_ROTATION_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000L // 30 days
         private const val KEY_TIMESTAMP_KEY = "meshify_key_timestamp"
         private const val PREFS_NAME = "notification_helper"
+
+        /**
+         * The single notification id used for a chat's message notification.
+         * [showMessageNotification] posts under this id, and a reply
+         * outcome (sent or failed) must post under the same id so Android
+         * replaces the original notification (including its RemoteInput
+         * reply action) instead of leaving it beside a second notification.
+         */
+        fun messageNotificationId(chatId: String): Int = chatId.hashCode()
+
+        /**
+         * The message channel variant for the user's sound/vibrate choice.
+         * Shared by [showMessageNotification] and reply-outcome
+         * replacements so an update never re-alerts on a louder channel
+         * than the one the user selected.
+         */
+        fun messageChannelId(
+            playSound: Boolean,
+            vibrate: Boolean,
+        ): String =
+            when {
+                playSound && vibrate -> CHANNEL_ID_MESSAGES
+                playSound -> CHANNEL_ID_MESSAGES_NO_VIBRATE
+                vibrate -> CHANNEL_ID_MESSAGES_NO_SOUND
+                else -> CHANNEL_ID_MESSAGES_SILENT
+            }
+
+        /**
+         * The channel of the currently posted message notification for
+         * [chatId], when one is active. Reply outcomes reuse it so the
+         * replacement honours the sound/vibrate choice the original was
+         * posted with.
+         *
+         * Returns [ExistingMessageChannel.Absent] when no active
+         * notification exists for the chat (for example the user
+         * dismissed it) and [ExistingMessageChannel.Unavailable] when
+         * the lookup cannot be performed. Callers must not substitute a
+         * louder default channel for either: an absent success
+         * confirmation is skipped entirely instead of resurrecting a
+         * dismissed notification, and errors fall back to the silent
+         * channel.
+         */
+        fun existingMessageNotificationChannel(
+            context: Context,
+            chatId: String,
+        ): ExistingMessageChannel {
+            val manager =
+                try {
+                    context.getSystemService(NotificationManager::class.java)
+                } catch (e: Exception) {
+                    Logger.e("NotificationHelper -> Failed to read existing notification channel", e)
+                    return ExistingMessageChannel.Unavailable
+                } ?: return ExistingMessageChannel.Unavailable
+
+            val activeNotifications =
+                try {
+                    manager.activeNotifications
+                } catch (e: Exception) {
+                    Logger.e("NotificationHelper -> Failed to read existing notification channel", e)
+                    return ExistingMessageChannel.Unavailable
+                } ?: return ExistingMessageChannel.Unavailable
+
+            val notification =
+                activeNotifications
+                    .firstOrNull { it.id == messageNotificationId(chatId) }
+                    ?.notification
+                    ?: return ExistingMessageChannel.Absent
+
+            val channelId = notification.channelId?.takeIf { it.isNotBlank() }
+                ?: return ExistingMessageChannel.Unavailable
+
+            return ExistingMessageChannel.Available(channelId)
+        }
+    }
+
+    /**
+     * Result of looking up the channel of a chat's active message
+     * notification. [Absent] (the user dismissed it) and [Unavailable]
+     * (the lookup itself failed, which some OEM builds throw on) must
+     * stay distinct: an absent notification needs no action, while an
+     * unavailable lookup leaves a possibly-present notification that
+     * the caller must still clear.
+     */
+    sealed interface ExistingMessageChannel {
+        data class Available(
+            val channelId: String,
+        ) : ExistingMessageChannel
+
+        data object Absent : ExistingMessageChannel
+
+        data object Unavailable : ExistingMessageChannel
     }
 
     fun createNotificationChannels() {
@@ -179,13 +270,7 @@ class NotificationHelper(
         playSound: Boolean = true,
         vibrate: Boolean = true,
     ) {
-        val channelId =
-            when {
-                playSound && vibrate -> CHANNEL_ID_MESSAGES
-                playSound -> CHANNEL_ID_MESSAGES_NO_VIBRATE
-                vibrate -> CHANNEL_ID_MESSAGES_NO_SOUND
-                else -> CHANNEL_ID_MESSAGES_SILENT
-            }
+        val channelId = messageChannelId(playSound, vibrate)
         val timestamp = System.currentTimeMillis()
         val signature = generateReplySignature(message.chatId, timestamp)
 
@@ -208,7 +293,7 @@ class NotificationHelper(
         val replyPendingIntent =
             PendingIntent.getBroadcast(
                 context,
-                message.chatId.hashCode(),
+                messageNotificationId(message.chatId),
                 replyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
             )
@@ -243,7 +328,7 @@ class NotificationHelper(
         val pendingIntent =
             PendingIntent.getActivity(
                 context,
-                message.chatId.hashCode(),
+                messageNotificationId(message.chatId),
                 chatIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -274,7 +359,7 @@ class NotificationHelper(
                 .build()
 
         try {
-            NotificationManagerCompat.from(context).notify(message.chatId.hashCode(), notification)
+            NotificationManagerCompat.from(context).notify(messageNotificationId(message.chatId), notification)
         } catch (e: SecurityException) {
             Logger.e("NotificationHelper -> Permission denied for notification")
         }
