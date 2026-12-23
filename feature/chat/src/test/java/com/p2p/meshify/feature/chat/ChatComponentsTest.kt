@@ -1,5 +1,6 @@
 package com.p2p.meshify.feature.chat
 
+import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageFailureState
 import com.p2p.meshify.core.data.local.entity.MessageStatus
+import com.p2p.meshify.core.ui.model.StagedAttachment
+import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.feature.chat.components.*
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -547,6 +550,9 @@ class ChatComponentsTest {
                     stagedAttachments = emptyList(),
                     onRemoveAttachment = {},
                     onStageAttachment = { _, _ -> },
+                    onStageAttachments = { _, _ -> },
+                    onAttachmentLimitReached = {},
+                    onMissingPickerConfig = {},
                 )
             }
         }
@@ -563,12 +569,49 @@ class ChatComponentsTest {
                     stagedAttachments = emptyList(),
                     onRemoveAttachment = {},
                     onStageAttachment = { _, _ -> },
+                    onStageAttachments = { _, _ -> },
+                    onAttachmentLimitReached = {},
+                    onMissingPickerConfig = {},
                     isSending = false,
                     isStaging = false,
                 )
             }
         }
         rule.onNode(hasText("hello")).assertIsDisplayed()
+    }
+
+    @Test fun `ChatInputBar staged remove is disabled while sending`() {
+        var removeCalls = 0
+        val staged =
+            listOf(
+                StagedAttachment(
+                    uri = Uri.parse("content://media/sending"),
+                    bytes = byteArrayOf(1, 2, 3),
+                    type = MessageType.IMAGE,
+                ),
+            )
+        rule.setContent {
+            DxTestThemeChat {
+                ChatInputBar(
+                    textState = TextFieldValue(""),
+                    onTextChange = {},
+                    onSendClick = {},
+                    stagedAttachments = staged,
+                    onRemoveAttachment = { removeCalls++ },
+                    onStageAttachment = { _, _ -> },
+                    onStageAttachments = { _, _ -> },
+                    onAttachmentLimitReached = {},
+                    onMissingPickerConfig = {},
+                    isSending = true,
+                    isStaging = false,
+                )
+            }
+        }
+        // The send already captured these bytes: the X must not pretend the
+        // item can still be pulled out of the in-flight message.
+        rule.onNode(hasContentDescription("Remove attachment")).assertIsNotEnabled()
+        rule.onNode(hasContentDescription("Remove attachment")).performTouchInput { click() }
+        assertEquals(0, removeCalls)
     }
 
     @Test fun `RTL MessageBubble no crash`() {

@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
@@ -14,6 +15,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -80,6 +82,7 @@ class ChatViewModelSendPathTest {
         every { context.getString(any<Int>()) } answers { "str_${firstArg<Int>()}" }
         every { context.getString(any<Int>(), any()) } answers { "str_${firstArg<Int>()}" }
         every { context.getString(any<Int>(), any(), any()) } answers { "str_${firstArg<Int>()}" }
+        every { context.getString(any<Int>(), any(), any(), any()) } answers { "str_${firstArg<Int>()}" }
         every { context.applicationContext } returns context
 
         contentResolver = mockk(relaxed = true)
@@ -268,6 +271,10 @@ class ChatViewModelSendPathTest {
                 vm.uiState.value.stagedAttachments
                     .isEmpty(),
             )
+            assertEquals(
+                "str_${R.string.chat_attachment_read_failed}",
+                vm.uiState.value.uploadError,
+            )
         }
 
     @Test
@@ -286,6 +293,295 @@ class ChatViewModelSendPathTest {
             assertTrue(
                 vm.uiState.value.stagedAttachments
                     .isEmpty(),
+            )
+            assertEquals(
+                "str_${R.string.chat_attachment_read_failed}",
+                vm.uiState.value.uploadError,
+            )
+        }
+
+    // ===== stageAttachments (batch) =====
+
+    @Test
+    fun `stageAttachments — stages the batch in selection order with its type`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            val uris = listOf(mockk<Uri>("batch_1"), mockk<Uri>("batch_2"), mockk<Uri>("batch_3"))
+            vm.stageAttachments(uris, DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertEquals(
+                uris,
+                vm.uiState.value.stagedAttachments
+                    .map { it.uri },
+            )
+            assertTrue(
+                vm.uiState.value.stagedAttachments
+                    .all { it.type == DomainMessageType.IMAGE },
+            )
+            assertNull(vm.uiState.value.uploadError)
+            assertFalse(vm.uiState.value.isStagingAttachment)
+        }
+
+    @Test
+    fun `stageAttachments — empty batch is a no-op`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.stageAttachments(emptyList(), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertTrue(
+                vm.uiState.value.stagedAttachments
+                    .isEmpty(),
+            )
+            assertNull(vm.uiState.value.uploadError)
+            assertFalse(vm.uiState.value.isStagingAttachment)
+        }
+
+    @Test
+    fun `stageAttachments — caps the batch at the limit and surfaces the limit error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            repeat(9) { index ->
+                vm.stageAttachment(mockk<Uri>("seed_$index"), DomainMessageType.FILE)
+                awaitStagingSettled(vm, testScheduler)
+            }
+
+            val batch = listOf(mockk<Uri>("batch_a"), mockk<Uri>("batch_b"), mockk<Uri>("batch_c"))
+            vm.stageAttachments(batch, DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertEquals(MAX_STAGED_ATTACHMENTS, vm.uiState.value.stagedAttachments.size)
+            assertEquals(
+                batch.first(),
+                vm.uiState.value.stagedAttachments
+                    .last()
+                    .uri,
+            )
+            assertEquals(
+                "str_${R.string.chat_attachment_limit_reached}",
+                vm.uiState.value.uploadError,
+            )
+        }
+
+    @Test
+    fun `stageAttachments — unreadable item surfaces the read error and stages the rest`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            val badUri = mockk<Uri>("bad")
+            every { contentResolver.openInputStream(any()) } answers {
+                if (firstArg<Uri>() == badUri) null else ByteArray(8).inputStream()
+            }
+
+            val goodFirst = mockk<Uri>("good_1")
+            val goodLast = mockk<Uri>("good_2")
+            vm.stageAttachments(listOf(goodFirst, badUri, goodLast), DomainMessageType.VIDEO)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertEquals(
+                listOf(goodFirst, goodLast),
+                vm.uiState.value.stagedAttachments
+                    .map { it.uri },
+            )
+            assertTrue(
+                vm.uiState.value.stagedAttachments
+                    .all { it.type == DomainMessageType.VIDEO },
+            )
+            assertEquals(
+                "str_${R.string.chat_attachment_read_failed}",
+                vm.uiState.value.uploadError,
+            )
+            assertFalse(vm.uiState.value.isStagingAttachment)
+        }
+
+    @Test
+    fun `stageAttachments — batch that both fails to read and overflows reports both causes`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            repeat(MAX_STAGED_ATTACHMENTS - 1) { index ->
+                vm.stageAttachment(mockk<Uri>("seed_$index"), DomainMessageType.FILE)
+                awaitStagingSettled(vm, testScheduler)
+            }
+
+            val badUri = mockk<Uri>("bad")
+            every { contentResolver.openInputStream(any()) } answers {
+                if (firstArg<Uri>() == badUri) null else ByteArray(8).inputStream()
+            }
+            val goodUris = listOf(mockk<Uri>("good_1"), mockk<Uri>("good_2"), mockk<Uri>("good_3"))
+            vm.stageAttachments(listOf(badUri) + goodUris, DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertEquals(MAX_STAGED_ATTACHMENTS, vm.uiState.value.stagedAttachments.size)
+            assertEquals(
+                goodUris.first(),
+                vm.uiState.value.stagedAttachments
+                    .last()
+                    .uri,
+            )
+            assertEquals(
+                "str_${R.string.chat_attachment_read_failed_and_truncated}",
+                vm.uiState.value.uploadError,
+            )
+            assertFalse(vm.uiState.value.isStagingAttachment)
+        }
+
+    @Test
+    fun `stageAttachments — overlapping batches append in launch order, not completion order`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            val slowUri = mockk<Uri>("slow")
+            val fastUri = mockk<Uri>("fast")
+            every { contentResolver.openInputStream(any()) } answers {
+                if (firstArg<Uri>() == slowUri) Thread.sleep(300)
+                ByteArray(8).inputStream()
+            }
+
+            // The first batch reads slowly; without serialization the second
+            // batch would finish first and append ahead of it.
+            vm.stageAttachments(listOf(slowUri), DomainMessageType.IMAGE)
+            vm.stageAttachments(listOf(fastUri), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            assertEquals(
+                listOf(slowUri, fastUri),
+                vm.uiState.value.stagedAttachments.map { it.uri },
+            )
+            assertFalse(vm.uiState.value.isStagingAttachment)
+        }
+
+    @Test
+    fun `sendMessage — batch staged during a grouped send survives its success`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            val sentUri = mockk<Uri>("sent")
+            vm.stageAttachments(listOf(sentUri), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            val sendGate = CompletableDeferred<Unit>()
+            coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } coAnswers {
+                sendGate.await()
+                Result.success(Unit)
+            }
+
+            vm.onInputChanged("caption")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isSending)
+
+            val survivedUri = mockk<Uri>("survived")
+            vm.stageAttachments(listOf(survivedUri), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+            assertEquals(
+                listOf(sentUri, survivedUri),
+                vm.uiState.value.stagedAttachments.map { it.uri },
+            )
+
+            sendGate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(
+                listOf(survivedUri),
+                vm.uiState.value.stagedAttachments.map { it.uri },
+            )
+            assertEquals("", vm.uiState.value.inputText)
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `sendMessage — reply target set during a grouped send survives its success`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            val sentUri = mockk<Uri>("sent-reply")
+            vm.stageAttachments(listOf(sentUri), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+
+            val sendGate = CompletableDeferred<Unit>()
+            coEvery { repository.sendGroupedMessage(any(), any(), any(), any(), any()) } coAnswers {
+                sendGate.await()
+                Result.success(Unit)
+            }
+
+            vm.setReplyTo(messageEntity(id = "m-original"))
+            vm.onInputChanged("caption")
+            vm.sendMessage()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isSending)
+
+            // The user starts replying to something else while the send flies.
+            vm.setReplyTo(messageEntity(id = "m-next"))
+
+            sendGate.complete(Unit)
+            advanceUntilIdle()
+
+            // The sent reply target clears; the newly set one is preserved.
+            assertEquals("m-next", vm.uiState.value.replyTo?.id)
+            assertTrue(vm.uiState.value.stagedAttachments.isEmpty())
+            assertEquals("", vm.uiState.value.inputText)
+            assertFalse(vm.uiState.value.isSending)
+        }
+
+    @Test
+    fun `onAttachmentLimitReached — surfaces the limit error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.onAttachmentLimitReached()
+
+            assertEquals(
+                "str_${R.string.chat_attachment_limit_reached}",
+                vm.uiState.value.uploadError,
+            )
+        }
+
+    @Test
+    fun `removeStagedAttachment — removes exactly one copy of a duplicated URI`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            every { contentResolver.openInputStream(any()) } answers { ByteArray(8).inputStream() }
+
+            val duplicateUri = mockk<Uri>("duplicate")
+            val otherUri = mockk<Uri>("other")
+            vm.stageAttachments(listOf(duplicateUri, otherUri, duplicateUri), DomainMessageType.IMAGE)
+            awaitStagingSettled(vm, testScheduler)
+            assertEquals(3, vm.uiState.value.stagedAttachments.size)
+
+            vm.removeStagedAttachment(duplicateUri)
+            advanceUntilIdle()
+
+            // Only the first copy is removed; the later duplicate keeps its place.
+            assertEquals(2, vm.uiState.value.stagedAttachments.size)
+            assertEquals(
+                listOf(otherUri, duplicateUri),
+                vm.uiState.value.stagedAttachments.map { it.uri },
             )
         }
 

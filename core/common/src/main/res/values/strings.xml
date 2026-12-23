@@ -123,6 +123,10 @@
     <string name="chat_search_result_jump_label">Jump to message</string>
     <string name="chat_action_cancel_upload">Cancel upload</string>
     <string name="chat_cancel_upload_failed">Couldn\'t finish cancelling the upload</string>
+    <string name="chat_attachment_limit_reached">You can attach up to %1$d files</string>
+    <string name="chat_attachment_read_failed">Couldn\'t add one or more attachments</string>
+    <string name="chat_attachment_read_failed_and_truncated">Couldn\'t add %1$d attachment(s), and %2$d more would exceed the %3$d-file limit</string>
+    <string name="chat_attachment_picker_result_lost">Couldn\'t add the picked attachment. Please try again.</string>
     <string name="chat_jump_unavailable">This message is no longer available</string>
     <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
     <string name="chat_reaction_thumbs_up">👍</string>

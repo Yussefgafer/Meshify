@@ -1,6 +1,7 @@
 package com.p2p.meshify.feature.chat
 
 import android.content.Context
+import android.net.Uri
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
@@ -12,6 +13,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageFailureState
+import com.p2p.meshify.core.ui.model.StagedAttachment
+import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.every
 import io.mockk.mockk
@@ -329,5 +332,91 @@ class ChatScreenTest {
         // picker on a healthy message, so its absence on a failure row is the
         // guard working, not a dead gesture.
         compose.onNodeWithContentDescription("Thumbs up").assertIsDisplayed()
+    }
+
+    @Test fun `top bar back arrow asks to discard an unsaved draft with staged attachments`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = emptyList(),
+                draftText = "unsent draft",
+                inputText = "unsent draft",
+                stagedAttachments =
+                    listOf(
+                        StagedAttachment(
+                            uri = Uri.parse("content://media/staged"),
+                            bytes = byteArrayOf(1, 2, 3),
+                            type = MessageType.IMAGE,
+                        ),
+                    ),
+            ),
+        )
+        var backClicks = 0
+        compose.setContent {
+            DxTestThemeChat {
+                ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = { backClicks++ })
+            }
+        }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { }
+
+        // The arrow takes the same path as system back: confirmation first,
+        // and only the dialog's Discard action actually leaves.
+        compose.onNodeWithText("Discard Message?").assertIsDisplayed()
+        org.junit.Assert.assertEquals(0, backClicks)
+
+        compose.onNodeWithText("Discard").performClick()
+        compose.runOnIdle { }
+        org.junit.Assert.assertEquals(1, backClicks)
+    }
+
+    @Test fun `top bar back arrow asks to discard while staging is in flight`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages = emptyList(),
+                isStagingAttachment = true,
+            ),
+        )
+        var backClicks = 0
+        compose.setContent {
+            DxTestThemeChat {
+                ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = { backClicks++ })
+            }
+        }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { }
+
+        compose.onNodeWithText("Discard Message?").assertIsDisplayed()
+        org.junit.Assert.assertEquals(0, backClicks)
+    }
+
+    @Test fun `top bar back arrow leaves a clean chat without confirmation`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(isLoading = false, messages = emptyList()),
+        )
+        var backClicks = 0
+        compose.setContent {
+            DxTestThemeChat {
+                ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = { backClicks++ })
+            }
+        }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { }
+
+        org.junit.Assert.assertEquals(1, backClicks)
+        compose.onNodeWithText("Discard Message?").assertDoesNotExist()
     }
 }

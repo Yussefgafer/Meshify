@@ -61,6 +61,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -69,6 +70,9 @@ private const val SEARCH_DEBOUNCE_MS = 300L
 
 /** Messages loaded per page: initial window and every "load older" page */
 private const val MESSAGE_PAGE_SIZE = 100
+
+/** Maximum number of attachments that can be staged before sending */
+internal const val MAX_STAGED_ATTACHMENTS = 10
 
 /**
  * One-shot event emitted after older history is prepended, carrying the number
@@ -185,6 +189,10 @@ class ChatViewModel
         private var undoToken = 0L
 
         private val stageMutex = Mutex()
+
+        // Number of staging operations in flight; isStagingAttachment stays true
+        // until the last one finishes so overlapping batches cannot clear it early.
+        private val activeStagingOperations = AtomicInteger(0)
 
         // Multi-select mode
         private val _selectedMessages = MutableStateFlow<Set<String>>(emptySet())
@@ -585,7 +593,29 @@ class ChatViewModel
                             }
                             return@launch
                         }
-                        _uiState.update { it.copy(inputText = "", draftText = "", replyTo = null, stagedAttachments = emptyList()) }
+                        // Remove only the snapshot that was sent, under the staging
+                        // mutex, so a batch staged while this send was in flight
+                        // survives. Identity matching keeps a newly staged item
+                        // that reuses a sent URI. The caption clears as it did
+                        // for the sent message; the reply target clears only
+                        // when it is still the one that was sent, so a target
+                        // set during the send survives for the next message.
+                        val sentAttachments = state.stagedAttachments
+                        stageMutex.withLock {
+                            _uiState.update { current ->
+                                val remaining =
+                                    current.stagedAttachments.filterNot { staged ->
+                                        sentAttachments.any { it === staged }
+                                    }
+                                current.copy(
+                                    inputText = "",
+                                    draftText = "",
+                                    replyTo =
+                                        if (current.replyTo?.id == state.replyTo?.id) null else current.replyTo,
+                                    stagedAttachments = remaining,
+                                )
+                            }
+                        }
                     } else {
                         // Send text message
                         val result = repository.sendMessage(peerId, peerName, state.inputText, state.replyTo?.id)
@@ -794,22 +824,93 @@ class ChatViewModel
             uri: Uri,
             type: MessageType,
         ) {
-            viewModelScope.launch {
-                _uiState.update { it.copy(isStagingAttachment = true) }
-                val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(uri) }
-                _uiState.update { it.copy(isStagingAttachment = false) }
-                if (bytes == null) {
-                    Logger.e("ChatViewModel -> Failed to read attachment: $uri")
-                    return@launch
-                }
-                stageMutex.withLock {
-                    val current = _uiState.value.stagedAttachments
-                    if (current.size >= 10) return@launch // Limit to 10 attachments
+            stageAttachments(listOf(uri), type)
+        }
 
-                    val newAttachment = StagedAttachment(uri, bytes, type)
-                    val updated = current + newAttachment
-                    _uiState.update { it.copy(stagedAttachments = updated) }
+        /**
+         * Stages a batch of attachments in selection order. The whole
+         * operation (sequential byte reads plus the capped append) runs under
+         * [stageMutex], so overlapping batches append in launch order instead
+         * of completion order. Unreadable items and items dropped by the cap
+         * surface a message through the uploadError Snackbar channel; a batch
+         * that both fails to read and overflows the cap reports both causes.
+         */
+        fun stageAttachments(
+            uris: List<Uri>,
+            type: MessageType,
+        ) {
+            if (uris.isEmpty()) return
+            viewModelScope.launch {
+                beginStagingOperation()
+                try {
+                    stageMutex.withLock {
+                        val read = mutableListOf<StagedAttachment>()
+                        var failedCount = 0
+                        for (uri in uris) {
+                            val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(uri) }
+                            if (bytes == null) {
+                                failedCount++
+                                Logger.e("ChatViewModel -> Failed to read attachment: $uri")
+                            } else {
+                                read.add(StagedAttachment(uri, bytes, type))
+                            }
+                        }
+                        val current = _uiState.value.stagedAttachments
+                        val freeSlots = (MAX_STAGED_ATTACHMENTS - current.size).coerceAtLeast(0)
+                        val accepted = read.take(freeSlots)
+                        val truncatedCount = read.size - accepted.size
+                        if (accepted.isNotEmpty()) {
+                            _uiState.update { it.copy(stagedAttachments = current + accepted) }
+                        }
+                        if (failedCount > 0 && truncatedCount > 0) {
+                            _uiState.update {
+                                it.copy(
+                                    uploadError =
+                                        context.getString(
+                                            R.string.chat_attachment_read_failed_and_truncated,
+                                            failedCount,
+                                            truncatedCount,
+                                            MAX_STAGED_ATTACHMENTS,
+                                        ),
+                                )
+                            }
+                        } else if (failedCount > 0) {
+                            _uiState.update {
+                                it.copy(uploadError = context.getString(R.string.chat_attachment_read_failed))
+                            }
+                        } else if (truncatedCount > 0) {
+                            onAttachmentLimitReached()
+                        }
+                    }
+                } finally {
+                    endStagingOperation()
                 }
+            }
+        }
+
+        /** Surfaces the staging-limit message when an attach tap finds no free slot. */
+        fun onAttachmentLimitReached() {
+            _uiState.update {
+                it.copy(uploadError = context.getString(R.string.chat_attachment_limit_reached, MAX_STAGED_ATTACHMENTS))
+            }
+        }
+
+        /** Surfaces a picker result whose launch config was lost instead of dropping the pick silently. */
+        fun onMissingPickerConfig() {
+            _uiState.update {
+                it.copy(uploadError = context.getString(R.string.chat_attachment_picker_result_lost))
+            }
+        }
+
+        private fun beginStagingOperation() {
+            if (activeStagingOperations.incrementAndGet() == 1) {
+                _uiState.update { it.copy(isStagingAttachment = true) }
+            }
+        }
+
+        private fun endStagingOperation() {
+            if (activeStagingOperations.decrementAndGet() == 0) {
+                _uiState.update { it.copy(isStagingAttachment = false) }
             }
         }
 
@@ -847,16 +948,12 @@ class ChatViewModel
         fun removeStagedAttachment(uri: Uri) {
             viewModelScope.launch {
                 stageMutex.withLock {
-                    val updated = _uiState.value.stagedAttachments.filter { it.uri != uri }
-                    _uiState.update { it.copy(stagedAttachments = updated) }
-                }
-            }
-        }
-
-        fun clearStagedAttachments() {
-            viewModelScope.launch {
-                stageMutex.withLock {
-                    _uiState.update { it.copy(stagedAttachments = emptyList()) }
+                    val current = _uiState.value.stagedAttachments
+                    val index = current.indexOfFirst { it.uri == uri }
+                    if (index >= 0) {
+                        val updated = current.toMutableList().also { it.removeAt(index) }
+                        _uiState.update { it.copy(stagedAttachments = updated) }
+                    }
                 }
             }
         }

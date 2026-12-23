@@ -92,7 +92,10 @@ fun ChatTopBar(
         },
         navigationIcon = {
             IconButton(onClick = onBackClick, shapes = IconButtonDefaults.shapes()) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.content_desc_back),
+                )
             }
         },
         actions = {

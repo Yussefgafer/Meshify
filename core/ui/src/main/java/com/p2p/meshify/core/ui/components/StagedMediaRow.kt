@@ -28,6 +28,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -46,7 +48,8 @@ import java.io.File
 fun StagedMediaRow(
     attachments: List<StagedAttachment>,
     onRemoveClick: (Uri) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    removeEnabled: Boolean = true
 ) {
     if (attachments.isEmpty()) return
 
@@ -65,7 +68,8 @@ fun StagedMediaRow(
                 StagedMediaThumbnail(
                     attachment = attachment,
                     index = index + 1,
-                    onRemoveClick = onRemoveClick
+                    onRemoveClick = onRemoveClick,
+                    removeEnabled = removeEnabled
                 )
             }
         }
@@ -81,7 +85,8 @@ private fun StagedMediaThumbnail(
     attachment: StagedAttachment,
     index: Int,
     onRemoveClick: (Uri) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    removeEnabled: Boolean = true
 ) {
     val context = LocalContext.current
 
@@ -117,21 +122,27 @@ private fun StagedMediaThumbnail(
             }
         }
 
-        // Remove button (X icon at top-right)
+        // Remove button (X icon at top-right). Disabled while a send has
+        // captured these bytes or a staging read is in flight: removal then
+        // would erase a thumbnail for an item that is still being sent, or
+        // queue silently behind the staging mutex with no visible response.
+        val removeBackgroundAlpha = if (removeEnabled) 0.9f else 0.35f
+        val removeDescription = stringResource(R.string.content_desc_remove_attachment)
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(4.dp)
                 .size(20.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.9f))
-                .clickable { onRemoveClick(attachment.uri) },
+                .background(MaterialTheme.colorScheme.error.copy(alpha = removeBackgroundAlpha))
+                .semantics(mergeDescendants = true) { contentDescription = removeDescription }
+                .clickable(enabled = removeEnabled) { onRemoveClick(attachment.uri) },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Filled.Close,
-                contentDescription = stringResource(R.string.content_desc_remove_attachment),
-                tint = MaterialTheme.colorScheme.onError,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onError.copy(alpha = removeBackgroundAlpha),
                 modifier = Modifier.size(14.dp)
             )
         }

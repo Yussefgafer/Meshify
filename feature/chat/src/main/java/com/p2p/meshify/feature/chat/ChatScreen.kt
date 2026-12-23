@@ -434,17 +434,11 @@ fun ChatScreen(
             }
     }
 
-    // Exactly one back handler. Overlays consume back themselves, so it is
-    // disabled while one is open; otherwise the precedence below decides what
-    // the user actually exits. No arbitrary draft-length heuristic.
-    val hasOverlay =
-        pendingDeleteAction != null ||
-            menuMessage != null ||
-            selectedFullImage != null ||
-            reactionPickerFor != null ||
-            showBackConfirmationDialog ||
-            uiState.pendingKeyChange
-    BackHandler(enabled = !hasOverlay) {
+    // One back path for system back and the top-bar arrow alike: selection
+    // and search consume back first, then unsaved work (draft text, staged
+    // or still-staging attachments, a reply target) asks for confirmation,
+    // and only a clean chat exits. No arbitrary draft-length heuristic.
+    val requestBack: () -> Unit = {
         when {
             selectedMessages.isNotEmpty() -> {
                 viewModel.clearSelection()
@@ -457,6 +451,7 @@ fun ChatScreen(
 
             textState.text.isNotBlank() ||
                 uiState.stagedAttachments.isNotEmpty() ||
+                uiState.isStagingAttachment ||
                 uiState.replyTo != null -> {
                 showBackConfirmationDialog = true
             }
@@ -466,6 +461,17 @@ fun ChatScreen(
             }
         }
     }
+
+    // Exactly one back handler. Overlays consume back themselves, so it is
+    // disabled while one is open; otherwise requestBack decides the exit.
+    val hasOverlay =
+        pendingDeleteAction != null ||
+            menuMessage != null ||
+            selectedFullImage != null ||
+            reactionPickerFor != null ||
+            showBackConfirmationDialog ||
+            uiState.pendingKeyChange
+    BackHandler(enabled = !hasOverlay) { requestBack() }
 
     // The full-image viewer is a full-screen Box, not a Dialog: it does not
     // consume system back on its own. Give it its own handler so back closes
@@ -567,7 +573,7 @@ fun ChatScreen(
                             avatarHash = uiState.avatarHash,
                             isOnline = uiState.isOnline,
                             isPeerTyping = uiState.isPeerTyping,
-                            onBackClick = onBackClick,
+                            onBackClick = requestBack,
                             onSearchClick = {
                                 viewModel.startSearch()
                             },
@@ -635,6 +641,9 @@ fun ChatScreen(
                         stagedAttachments = uiState.stagedAttachments,
                         onRemoveAttachment = viewModel::removeStagedAttachment,
                         onStageAttachment = viewModel::stageAttachment,
+                        onStageAttachments = viewModel::stageAttachments,
+                        onAttachmentLimitReached = viewModel::onAttachmentLimitReached,
+                        onMissingPickerConfig = viewModel::onMissingPickerConfig,
                         isStaging = uiState.isStagingAttachment,
                         isSending = uiState.isSending,
                         sendEnabled = !uiState.keystoreUnavailable,

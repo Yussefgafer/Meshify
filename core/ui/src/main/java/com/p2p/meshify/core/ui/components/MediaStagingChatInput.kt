@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +52,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.R
-import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
+import com.p2p.meshify.core.ui.designsystem.components.LocalDxSettingsGroup
+import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
+import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsGroupState
+import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsRowPosition
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
@@ -78,21 +80,27 @@ fun MediaStagingChatInput(
     modifier: Modifier = Modifier,
     hasAttachments: Boolean = false,
     isSending: Boolean = false,
+    isStaging: Boolean = false,
     sendEnabled: Boolean = true
 ) {
     val haptics = LocalPremiumHaptics.current
     var showAttachSheet by remember { mutableStateOf(false) }
     val hasContent = textState.text.isNotBlank() || hasAttachments
-    val canSend = sendEnabled && hasContent && !isSending
+    val canSend = sendEnabled && hasContent && !isSending && !isStaging
 
     if (showAttachSheet) {
+        // The attach options form one connected group, so row corners are
+        // derived from each row's registered position (28dp outer, 8dp inner
+        // seams, 2dp gaps) instead of a uniform radius per row.
+        val attachGroup = rememberDxSettingsGroupState()
         ModalBottomSheet(onDismissRequest = { showAttachSheet = false }) {
+            CompositionLocalProvider(LocalDxSettingsGroup provides attachGroup) {
             Column(
                 Modifier
                     .navigationBarsPadding()
                     .padding(horizontal = MeshifyDesignSystem.Spacing.Md)
                     .padding(bottom = MeshifyDesignSystem.Spacing.Lg),
-                verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xxs)
+                verticalArrangement = Arrangement.spacedBy(AppConfig.SettingsUi.ROW_SEAM_DP.dp)
             ) {
                 AttachOption(
                     icon = Icons.Outlined.Image,
@@ -116,6 +124,7 @@ fun MediaStagingChatInput(
                     haptics = haptics
                 )
             }
+            }
         }
     }
 
@@ -136,6 +145,7 @@ fun MediaStagingChatInput(
                     haptics.perform(HapticPattern.Pop)
                     showAttachSheet = true
                 },
+                enabled = !isStaging,
                 modifier = Modifier.size(AppConfig.ChatUi.ATTACH_BUTTON_SIZE_DP.dp),
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.iconButtonColors(
@@ -267,6 +277,7 @@ private fun AttachOption(
     onDismiss: () -> Unit,
     haptics: com.p2p.meshify.core.ui.hooks.PremiumHaptics
 ) {
+    val position = rememberDxSettingsRowPosition()
     ListItem(
         headlineContent = { Text(label) },
         leadingContent = { Icon(icon, contentDescription = null) },
@@ -274,7 +285,7 @@ private fun AttachOption(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         modifier = Modifier
-            .clip(DxShape.Small)
+            .clip(connectedRowShape(position))
             .semantics(mergeDescendants = true) { contentDescription = label }
             .clickable {
                 haptics.perform(HapticPattern.Pop)
@@ -282,6 +293,5 @@ private fun AttachOption(
                 onDismiss()
             }
     )
-    Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xxs))
 }
 

@@ -323,6 +323,41 @@ class MediaStagingChatInputTest {
         assertTrue(!sendClicked)
     }
 
+    @Test fun `send disabled and does nothing while staging`() {
+        var sendClicked = false
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue("hi"),
+                    onTextChange = {},
+                    onSendClick = { sendClicked = true },
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    isStaging = true,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Send").performTouchInput { click() }
+        assertTrue(!sendClicked)
+    }
+
+    @Test fun `attach disabled while staging`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue(""),
+                    onTextChange = {},
+                    onSendClick = {},
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    isStaging = true,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Add attachment").assertIsNotEnabled()
+    }
+
     @Test fun `text field reflects provided value`() {
         rule.setContent {
             DxTestTheme(dynamicColor = false) {

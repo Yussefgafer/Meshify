@@ -9,6 +9,7 @@
 - [Feat] Double-tapping a message opens an inline quick-reaction picker.
 - [Feat] Delete-for-me is reversible through an Undo snackbar; delete-for-everyone remains immediate.
 - [Feat] Peer avatars from `avatarHash` appear in recent chats and the chat top bar, and swap from initials to photo when the image arrives.
+- [Feat] The chat composer uses the system Photo Picker with multi-select for images and videos, staging selections in order and reporting unreadable or over-limit items without storage permissions.
 - [Security] Encrypted messages are bound to sender, recipient, message id, and protocol version, and signed with the device ED25519 key; forged, unsigned, or tampered messages are dropped without an ACK.
 - [Security] Peer keys are pinned on first receipt; changed keys require explicit confirmation, and keyless handshakes cannot clear a pinned key.
 - [Security] The public key store accepts only ECIES public keysets and rejects private or non-hybrid keys.

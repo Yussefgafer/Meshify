@@ -128,6 +128,10 @@
     <string name="chat_search_result_jump_label">الانتقال إلى الرسالة</string>
     <string name="chat_action_cancel_upload">إلغاء الرفع</string>
     <string name="chat_cancel_upload_failed">تعذر إنهاء إلغاء الرفع</string>
+    <string name="chat_attachment_limit_reached">يمكنك إرفاق %1$d ملفات كحد أقصى</string>
+    <string name="chat_attachment_read_failed">تعذر إضافة مرفق أو أكثر</string>
+    <string name="chat_attachment_read_failed_and_truncated">تعذر إضافة %1$d مرفق، وتجاوز %2$d مرفق آخر حد %3$d ملفات</string>
+    <string name="chat_attachment_picker_result_lost">تعذر إضافة المرفق المحدد. حاول مرة أخرى.</string>
     <string name="chat_jump_unavailable">لم تعد هذه الرسالة متاحة</string>
     <!-- Quick reactions: stored value (emoji protocol) and its spoken label. -->
     <string name="chat_reaction_thumbs_up">👍</string>
