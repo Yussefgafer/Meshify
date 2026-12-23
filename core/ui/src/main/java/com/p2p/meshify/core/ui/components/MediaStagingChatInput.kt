@@ -194,9 +194,15 @@ fun MediaStagingChatInput(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            if (textState.text.isEmpty() && !hasAttachments) {
+                            if (textState.text.isBlank()) {
                                 Text(
-                                    text = stringResource(R.string.chat_input_caption_placeholder),
+                                    text = stringResource(
+                                        if (hasAttachments) {
+                                            R.string.chat_input_caption_placeholder
+                                        } else {
+                                            R.string.chat_input_message_placeholder
+                                        }
+                                    ),
                                     color = LocalContentColor.current.copy(
                                         alpha = AppConfig.ChatUi.INPUT_PLACEHOLDER_ALPHA
                                     ),
@@ -217,7 +223,7 @@ fun MediaStagingChatInput(
                     }
                 },
                 modifier = Modifier.size(AppConfig.ChatUi.ATTACH_BUTTON_SIZE_DP.dp),
-                enabled = sendEnabled,
+                enabled = canSend,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = if (canSend) {

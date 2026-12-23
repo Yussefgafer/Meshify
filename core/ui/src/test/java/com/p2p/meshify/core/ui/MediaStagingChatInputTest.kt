@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class MediaStagingChatInputTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun `shows placeholder when empty and no attachments`() {
+    @Test fun `shows message placeholder when empty and no attachments`() {
         rule.setContent {
             DxTestTheme(dynamicColor = false) {
                 MediaStagingChatInput(
@@ -38,7 +38,8 @@ class MediaStagingChatInputTest {
                 )
             }
         }
-        rule.onNodeWithText("Add a caption…").assertIsDisplayed()
+        rule.onNodeWithText("Type a message…").assertIsDisplayed()
+        rule.onNodeWithText("Add a caption…").assertDoesNotExist()
     }
 
     @Test fun `placeholder hidden when text present`() {
@@ -54,10 +55,11 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithText("Type a message…").assertDoesNotExist()
         rule.onNodeWithText("Add a caption…").assertDoesNotExist()
     }
 
-    @Test fun `placeholder hidden when hasAttachments`() {
+    @Test fun `shows caption placeholder when empty and hasAttachments`() {
         rule.setContent {
             DxTestTheme(dynamicColor = false) {
                 MediaStagingChatInput(
@@ -70,7 +72,59 @@ class MediaStagingChatInputTest {
                 )
             }
         }
+        rule.onNodeWithText("Add a caption…").assertIsDisplayed()
+        rule.onNodeWithText("Type a message…").assertDoesNotExist()
+    }
+
+    @Test fun `placeholder hidden when text present and hasAttachments`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue("hello"),
+                    onTextChange = {},
+                    onSendClick = {},
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    hasAttachments = true,
+                )
+            }
+        }
+        rule.onNodeWithText("Type a message…").assertDoesNotExist()
         rule.onNodeWithText("Add a caption…").assertDoesNotExist()
+    }
+
+    @Test fun `shows message placeholder when whitespace only and no attachments`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue("   "),
+                    onTextChange = {},
+                    onSendClick = {},
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    hasAttachments = false,
+                )
+            }
+        }
+        rule.onNodeWithText("Type a message…").assertIsDisplayed()
+        rule.onNodeWithText("Add a caption…").assertDoesNotExist()
+    }
+
+    @Test fun `shows caption placeholder when whitespace only and hasAttachments`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MediaStagingChatInput(
+                    textState = TextFieldValue("   "),
+                    onTextChange = {},
+                    onSendClick = {},
+                    onGalleryClick = {},
+                    onVideoClick = {},
+                    hasAttachments = true,
+                )
+            }
+        }
+        rule.onNodeWithText("Add a caption…").assertIsDisplayed()
+        rule.onNodeWithText("Type a message…").assertDoesNotExist()
     }
 
     @Test fun `renders gallery video file and send buttons by contentDescription`() {
@@ -189,7 +243,8 @@ class MediaStagingChatInputTest {
                 )
             }
         }
-        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Send").performTouchInput { click() }
         assertTrue(!sendClicked)
         assertTrue(!fake.calls.contains(HapticPattern.Send))
     }
@@ -263,7 +318,8 @@ class MediaStagingChatInputTest {
                 )
             }
         }
-        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithContentDescription("Send").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Send").performTouchInput { click() }
         assertTrue(!sendClicked)
     }
 

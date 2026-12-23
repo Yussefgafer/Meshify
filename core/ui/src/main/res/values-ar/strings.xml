@@ -26,6 +26,7 @@
 
     <!-- Chat Input -->
     <string name="chat_input_caption_placeholder">أضف تعليقاً…</string>
+    <string name="chat_input_message_placeholder">اكتب رسالة…</string>
     <string name="chat_input_gallery">المعرض</string>
     <string name="chat_input_video">فيديو</string>
     <string name="chat_input_file">ملف</string>
