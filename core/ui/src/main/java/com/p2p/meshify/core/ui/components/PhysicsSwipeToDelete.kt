@@ -35,6 +35,20 @@ import kotlin.math.roundToInt
 enum class ItemPosition { ONLY, FIRST, MIDDLE, LAST }
 
 /**
+ * Corner radius for a swipe row edge, interpolated toward the group radius
+ * while the row is unlocked. The underdamped spring can overshoot below
+ * zero when a row changes position (for example FIRST to MIDDLE), and
+ * RoundedCornerShape rejects negative corners, so the result is clamped.
+ */
+internal fun clampedSwipeCornerRadiusPx(
+    animatedRadiusPx: Float,
+    groupRadiusPx: Float,
+    unlockProgress: Float,
+): Float =
+    (animatedRadiusPx + (groupRadiusPx - animatedRadiusPx) * unlockProgress)
+        .coerceAtLeast(0f)
+
+/**
  * Enhanced PhysicsSwipeToDelete with magnetic neighbor effect.
  * When swiping, adjacent items subtly shift and scale to create a magnetic pull effect.
  */
@@ -48,7 +62,7 @@ fun PhysicsSwipeToDelete(
     itemCornerRadius: Dp = 0.dp,
     itemIndex: Int = -1,
     onSwipeProgress: ((Int, Float) -> Unit)? = null,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val haptics = LocalPremiumHaptics.current
@@ -78,22 +92,24 @@ fun PhysicsSwipeToDelete(
         }
     }
 
-    val shape by remember { derivedStateOf {
-        val finalTop = animatedTopRadius + (groupRadiusPx - animatedTopRadius) * unlockProgress
-        val finalBottom = animatedBottomRadius + (groupRadiusPx - animatedBottomRadius) * unlockProgress
-        RoundedCornerShape(
-            topStart = with(density) { finalTop.toDp() },
-            topEnd = with(density) { finalTop.toDp() },
-            bottomEnd = with(density) { finalBottom.toDp() },
-            bottomStart = with(density) { finalBottom.toDp() }
-        )
-    } }
+    val shape by remember(density, groupRadiusPx) {
+        derivedStateOf {
+            val finalTop = clampedSwipeCornerRadiusPx(animatedTopRadius, groupRadiusPx, unlockProgress)
+            val finalBottom = clampedSwipeCornerRadiusPx(animatedBottomRadius, groupRadiusPx, unlockProgress)
+            RoundedCornerShape(
+                topStart = with(density) { finalTop.toDp() },
+                topEnd = with(density) { finalTop.toDp() },
+                bottomEnd = with(density) { finalBottom.toDp() },
+                bottomStart = with(density) { finalBottom.toDp() },
+            )
+        }
+    }
 
     Box(modifier.fillMaxWidth()) {
         Row(
             Modifier.matchParentSize().padding(end = 12.dp),
             Arrangement.spacedBy(12.dp, Alignment.End),
-            Alignment.CenterVertically
+            Alignment.CenterVertically,
         ) {
             if (deleteEnabled) {
                 PhysicsSwipeActionButton(
@@ -106,7 +122,7 @@ fun PhysicsSwipeToDelete(
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    alpha = unlockProgress
+                    alpha = unlockProgress,
                 ) {
                     Icon(Icons.Rounded.Close, stringResource(R.string.content_desc_close), Modifier.size(22.dp))
                 }
@@ -116,13 +132,13 @@ fun PhysicsSwipeToDelete(
                         onDelete()
                     },
                     containerColor = MaterialTheme.colorScheme.errorContainer,
-                    alpha = unlockProgress
+                    alpha = unlockProgress,
                 ) {
                     Icon(
                         Icons.Rounded.Delete,
                         stringResource(R.string.content_desc_delete),
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -154,11 +170,12 @@ fun PhysicsSwipeToDelete(
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             if (dragAmount < 0 || offsetX.value < 0) {
-                                val friction = if (offsetX.value.absoluteValue < unlockThresholdPx && !isUnlocked) {
-                                    dragFriction * (1f - magneticPullStrength * (offsetX.value.absoluteValue / unlockThresholdPx))
-                                } else {
-                                    dragFriction
-                                }
+                                val friction =
+                                    if (offsetX.value.absoluteValue < unlockThresholdPx && !isUnlocked) {
+                                        dragFriction * (1f - magneticPullStrength * (offsetX.value.absoluteValue / unlockThresholdPx))
+                                    } else {
+                                        dragFriction
+                                    }
                                 val newOffset = (offsetX.value + dragAmount * friction).coerceIn(-revealDistancePx * 1.2f, 0f)
                                 scope.launch {
                                     offsetX.snapTo(newOffset)
@@ -168,9 +185,9 @@ fun PhysicsSwipeToDelete(
                                     haptics.perform(HapticPattern.Pop)
                                 }
                             }
-                        }
+                        },
                     )
-                }
+                },
         ) { content() }
     }
 }
@@ -183,39 +200,46 @@ fun MagneticChatItem(
     index: Int,
     swipingIndex: Int,
     swipeProgress: Float,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
     // Calculate magnetic effect based on distance from swiping item
     val distance = (index - swipingIndex).absoluteValue
     val isAffected = swipingIndex >= 0 && distance in 1..2 && swipeProgress > 0f
 
-    val targetOffsetX = if (isAffected) {
-        val strength = swipeProgress * (1f / distance) * 12f
-        -strength
-    } else 0f
+    val targetOffsetX =
+        if (isAffected) {
+            val strength = swipeProgress * (1f / distance) * 12f
+            -strength
+        } else {
+            0f
+        }
 
-    val targetScale = if (isAffected) {
-        1f - (swipeProgress * (1f / distance) * 0.015f)
-    } else 1f
+    val targetScale =
+        if (isAffected) {
+            1f - (swipeProgress * (1f / distance) * 0.015f)
+        } else {
+            1f
+        }
 
     val animatedOffsetX by animateFloatAsState(
         targetValue = targetOffsetX,
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 300f),
-        label = "magnetic_offset"
+        label = "magnetic_offset",
     )
 
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 300f),
-        label = "magnetic_scale"
+        label = "magnetic_scale",
     )
 
     Box(
-        modifier = Modifier.graphicsLayer {
-            translationX = animatedOffsetX
-            scaleX = animatedScale
-            scaleY = animatedScale
-        }
+        modifier =
+            Modifier.graphicsLayer {
+                translationX = animatedOffsetX
+                scaleX = animatedScale
+                scaleY = animatedScale
+            },
     ) {
         content()
     }
@@ -226,7 +250,7 @@ private fun PhysicsSwipeActionButton(
     onClick: () -> Unit,
     containerColor: Color,
     alpha: Float,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -235,12 +259,13 @@ private fun PhysicsSwipeActionButton(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
-        modifier = Modifier.size(44.dp).graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            this.alpha = alpha
-        },
-        interactionSource = interactionSource
+        modifier =
+            Modifier.size(44.dp).graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            },
+        interactionSource = interactionSource,
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
     }
