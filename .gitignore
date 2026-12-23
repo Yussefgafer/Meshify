@@ -31,14 +31,3 @@ log_device1.txt
 # ===== Secrets / keystores / credentials =====
 *.jks
 *.keystore
-
-# ===== Agents / notes / tooling / sessions (untracked by design) =====
-.ignored
-TODO.md
-AGENTS.md
-.qwen*
-.openclaude
-.opencode
-opencode.*
-.lsp.json
-.editorconfig
