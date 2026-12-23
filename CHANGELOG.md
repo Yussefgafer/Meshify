@@ -37,6 +37,7 @@
 - [Fix] The chat composer shows a message placeholder when empty and uses the caption placeholder only when media is staged.
 - [Fix] Discovery rows show a clean peer address or a friendly local-network label without the IPv6 zone suffix, on one line clear of the transport badge.
 - [Fix] Home swipe rows clamp the animated corner radius to zero so spring overshoot when a chat changes position no longer crashes.
+- [Fix] Home swipe-to-delete now mirrors in RTL: a rightward swipe moves the row right with the finger and reveals Delete/Close on the left, and neighbouring rows shift in the same physical direction.
 - [Fix] Inline reply notifications finalize the original message notification in place, replacing the reply spinner with the sent state or a retryable error instead of posting a second stale notice.
 - [Perf] Device identity public keys are exported once and cached instead of serialized on every handshake.
 - [Refactor] The peer key store uses 64 striped locks so lock memory stays bounded.

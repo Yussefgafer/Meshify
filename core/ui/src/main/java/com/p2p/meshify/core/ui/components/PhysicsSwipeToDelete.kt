@@ -21,9 +21,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.ui.hooks.HapticPattern
@@ -65,6 +67,7 @@ fun PhysicsSwipeToDelete(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val haptics = LocalPremiumHaptics.current
     val scope = rememberCoroutineScope()
     val dragFriction = if (deleteEnabled) 0.6f else 0.15f
@@ -149,7 +152,7 @@ fun PhysicsSwipeToDelete(
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .pointerInput(Unit) {
+                .pointerInput(layoutDirection) {
                     detectHorizontalDragGestures(
                         onDragStart = { },
                         onDragEnd = {
@@ -169,14 +172,20 @@ fun PhysicsSwipeToDelete(
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            if (dragAmount < 0 || offsetX.value < 0) {
+                            // Physical drag amounts are not mirrored, but the revealed
+                            // direction is: offsetX stays negative and Modifier.offset is
+                            // layout-direction aware, so in RTL a rightward physical drag
+                            // must decrease offsetX to move the row right with the finger.
+                            val layoutDrag =
+                                if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                            if (layoutDrag < 0 || offsetX.value < 0) {
                                 val friction =
                                     if (offsetX.value.absoluteValue < unlockThresholdPx && !isUnlocked) {
                                         dragFriction * (1f - magneticPullStrength * (offsetX.value.absoluteValue / unlockThresholdPx))
                                     } else {
                                         dragFriction
                                     }
-                                val newOffset = (offsetX.value + dragAmount * friction).coerceIn(-revealDistancePx * 1.2f, 0f)
+                                val newOffset = (offsetX.value + layoutDrag * friction).coerceIn(-revealDistancePx * 1.2f, 0f)
                                 scope.launch {
                                     offsetX.snapTo(newOffset)
                                     reportSwipeProgress((newOffset.absoluteValue / unlockThresholdPx).coerceIn(0f, 1f))
@@ -205,11 +214,14 @@ fun MagneticChatItem(
     // Calculate magnetic effect based on distance from swiping item
     val distance = (index - swipingIndex).absoluteValue
     val isAffected = swipingIndex >= 0 && distance in 1..2 && swipeProgress > 0f
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val targetOffsetX =
         if (isAffected) {
             val strength = swipeProgress * (1f / distance) * 12f
-            -strength
+            // graphicsLayer translationX is physical, unlike Modifier.offset, so the
+            // magnetic shift must mirror in RTL to follow the swiped row.
+            if (isRtl) strength else -strength
         } else {
             0f
         }
