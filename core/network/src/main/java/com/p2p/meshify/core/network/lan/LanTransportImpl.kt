@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.ConnectException
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.util.Collections.newSetFromMap
 import java.util.concurrent.ConcurrentHashMap
@@ -160,6 +161,65 @@ class LanTransportImpl(
             serviceName: String,
             myId: String,
         ): Boolean = myId.isNotEmpty() && peerIdFromServiceName(serviceName) == myId
+
+        /**
+         * Whether [address] can be used as a peer route. Only IP literals
+         * qualify: a hostname would trigger a DNS lookup here, and routes
+         * stored in peerMap (NSD host, accepted socket source) are always
+         * literals. Loopback, unspecified, multicast, and broadcast
+         * addresses can never be a remote peer: behind a local proxy or
+         * port forward the accepted socket source is 127.0.0.1, and routing
+         * replies there would hit this device's own server socket instead
+         * of the peer.
+         */
+        internal fun isUsablePeerAddress(address: String): Boolean {
+            val literal = address.substringBefore('%').trim()
+            val isIpLiteral =
+                if (':' in literal) {
+                    literal.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+                } else {
+                    literal.count { it == '.' } == 3 && literal.all { it.isDigit() || it == '.' }
+                }
+            if (!isIpLiteral) return false
+            val parsed =
+                try {
+                    InetAddress.getByName(literal)
+                } catch (e: Exception) {
+                    return false
+                }
+            if (parsed.isLoopbackAddress || parsed.isAnyLocalAddress || parsed.isMulticastAddress) {
+                return false
+            }
+            val bytes = parsed.address
+            // 255.255.255.255 (and the all-ones IPv6 form) pass every
+            // InetAddress flag above but can never be a unicast peer.
+            if (bytes.all { it == (-1).toByte() }) return false
+            // IPv4 embedded in IPv6: the compatible form (::127.0.0.1)
+            // reports isLoopbackAddress=false, and the mapped form
+            // (::ffff:127.0.0.1) is only flagged when the stack converts
+            // it to Inet4Address. Judge the embedded IPv4 directly.
+            val embeddedIpv4 =
+                when {
+                    bytes.size == 16 && bytes.copyOfRange(0, 12).all { it == 0.toByte() } ->
+                        bytes.copyOfRange(12, 16)
+                    bytes.size == 16 &&
+                        bytes.copyOfRange(0, 10).all { it == 0.toByte() } &&
+                        bytes[10] == (-1).toByte() &&
+                        bytes[11] == (-1).toByte() ->
+                        bytes.copyOfRange(12, 16)
+                    else -> null
+                }
+            if (embeddedIpv4 != null && isUnusableIpv4(embeddedIpv4)) return false
+            return bytes.any { it != 0.toByte() }
+        }
+
+        private fun isUnusableIpv4(bytes: ByteArray): Boolean {
+            val first = bytes[0].toInt() and 0xFF
+            return first == 127 || // loopback 127.0.0.0/8
+                bytes.all { it == 0.toByte() } || // unspecified 0.0.0.0
+                bytes.all { it == (-1).toByte() } || // broadcast 255.255.255.255
+                (first and 0xF0) == 0xE0 // multicast 224.0.0.0/4
+        }
     }
 
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -255,10 +315,49 @@ class LanTransportImpl(
                     if (senderId == myDeviceId && payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
                         return@collect
                     }
+                    // A usable NSD-resolved address is authoritative for a
+                    // known peer. The accepted socket source only fills a
+                    // missing route, and only when usable: behind a proxy,
+                    // port forward, or NAT bridge the source is the proxy
+                    // itself (often 127.0.0.1), and overwriting the resolved
+                    // route with it would send every outbound payload to the
+                    // proxy or back into this device's own server socket.
+                    // A stored route that is itself unusable (written before
+                    // this validation existed, or by a broken resolver) is
+                    // never preserved: it is replaced by a usable source or
+                    // dropped, otherwise every reply would loop back into
+                    // this device's own listener and succeed silently.
+                    var routeAddress: String? = null
                     if (payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
-                        peerMapMutex.withLock {
-                            peerMap[senderId] = address
-                        }
+                        routeAddress =
+                            peerMapMutex.withLock {
+                                val existing = peerMap[senderId]
+                                when {
+                                    existing != null && isUsablePeerAddress(existing) -> existing
+                                    isUsablePeerAddress(address) -> {
+                                        if (existing != null) {
+                                            Logger.w(
+                                                "LanTransport -> Discarding unusable stored route $existing for $senderId; using source address $address",
+                                            )
+                                        }
+                                        peerMap[senderId] = address
+                                        address
+                                    }
+                                    else -> {
+                                        if (existing != null) {
+                                            peerMap.remove(senderId)
+                                            Logger.w(
+                                                "LanTransport -> Discarding unusable stored route $existing for $senderId; source address $address is also unusable",
+                                            )
+                                        } else {
+                                            Logger.w(
+                                                "LanTransport -> Ignoring unusable source address $address from $senderId; no known peer route",
+                                            )
+                                        }
+                                        null
+                                    }
+                                }
+                            }
                         updateOnlinePeers()
                     }
 
@@ -266,7 +365,7 @@ class LanTransportImpl(
                         when (payload.type) {
                             Payload.PayloadType.SYSTEM_CONTROL -> handleSystemCommand(senderId, String(payload.data), payload)
 
-                            Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, payload)
+                            Payload.PayloadType.HANDSHAKE -> handleHandshake(senderId, address, routeAddress, payload)
 
                             Payload.PayloadType.AVATAR_REQUEST -> handleAvatarRequest(senderId, String(payload.data))
 
@@ -346,7 +445,8 @@ class LanTransportImpl(
 
     private suspend fun handleHandshake(
         senderId: String,
-        address: String,
+        sourceAddress: String,
+        routeAddress: String?,
         payload: Payload,
     ) {
         // A handshake carrying our own id is a loopback of our own packet;
@@ -374,12 +474,15 @@ class LanTransportImpl(
 
         HandshakeProtocol.absorb(peerPublicKeyStore, senderId, handshake)
 
-        // Always answer a fresh handshake. The inbound collector registers
-        // senderId in peerMap BEFORE dispatching (see start()), so the old
-        // `!peerMap.containsKey(senderId)` gate was always false: the reply
-        // carrying our public key was never sent, the initiating peer stayed
-        // keyless, its first encrypted message failed with PublicKeyUnavailable
-        // and the placeholder row was rolled back.
+        // Always answer a fresh handshake at its effective route: the
+        // NSD-resolved address when one is known, otherwise the socket
+        // source when that source is a usable peer address (the inbound
+        // collector registers that fallback in peerMap BEFORE dispatching,
+        // see start()). The old `!peerMap.containsKey(senderId)` gate was
+        // always false, so the reply carrying our public key was never sent,
+        // the initiating peer stayed keyless, its first encrypted message
+        // failed with PublicKeyUnavailable and the placeholder row was
+        // rolled back.
         if (HandshakeProtocol.requiresReply(handshake)) {
             val reply =
                 HandshakeProtocol.buildPayload(
@@ -390,32 +493,48 @@ class LanTransportImpl(
                     isReply = true,
                 )
             if (reply != null) {
-                // Never await a TCP connect inside the single ingress collector:
-                // SocketManager can block ~5s opening a socket to a dead peer and
-                // that would stall every other peer's payloads. One bounded retry
-                // covers a transient failure; the next fresh handshake re-keys us.
-                sendHandshakeReplyWithRetry(address, senderId, reply)
+                if (routeAddress != null) {
+                    // Never await a TCP connect inside the single ingress collector:
+                    // SocketManager can block ~5s opening a socket to a dead peer and
+                    // that would stall every other peer's payloads. One bounded retry
+                    // covers a transient failure; the next fresh handshake re-keys us.
+                    sendHandshakeReplyWithRetry(routeAddress, senderId, reply)
+                } else {
+                    Logger.w(
+                        "LanTransport -> No usable route to $senderId (source $sourceAddress); cannot answer handshake",
+                    )
+                }
             }
         }
 
         // The handshake carries the peer's real display name and avatar hash;
         // the resolver only knows "Peer_<id>". Surface both so discovery can
-        // replace the placeholder identity with the real one.
-        val rssi = getPeerRssi(address)
-        _events.emit(
-            TransportEvent.DeviceDiscovered(
-                senderId,
-                name,
-                address,
-                hash,
-                rssi,
-                com.p2p.meshify.domain.model.TransportType.LAN,
-            ),
-        )
+        // replace the placeholder identity with the real one. The emitted
+        // address is the effective route, never an unusable socket source:
+        // behind a proxy that source is 127.0.0.1, and discovery would adopt
+        // it as the peer address. With no usable route there is nothing
+        // truthful to emit, so the payload event below still surfaces the peer.
+        if (routeAddress != null) {
+            val rssi = getPeerRssi(routeAddress)
+            _events.emit(
+                TransportEvent.DeviceDiscovered(
+                    senderId,
+                    name,
+                    routeAddress,
+                    hash,
+                    rssi,
+                    com.p2p.meshify.domain.model.TransportType.LAN,
+                ),
+            )
+        } else {
+            Logger.w(
+                "LanTransport -> Handshake from $senderId has no usable route (source $sourceAddress); skipping DeviceDiscovered",
+            )
+        }
 
         // Auto-request avatar if we don't have it. This is a network send, so
         // it must not be awaited inside the single ingress collector.
-        if (hash != null) {
+        if (hash != null && routeAddress != null) {
             val existingPath = FileUtils.getFilePath(context, hash, "avatars")
             if (existingPath == null) {
                 Logger.i("LanTransport -> Requesting missing avatar: $hash from $senderId")
@@ -439,9 +558,10 @@ class LanTransportImpl(
     }
 
     /**
-     * Answers a fresh handshake directly at the socket address that delivered
-     * it (never through `peerMap`, which can lag for inbound-only peers), on a
-     * child coroutine so a dead peer cannot stall the ingress collector.
+     * Answers a fresh handshake at the peer's effective route (the
+     * NSD-resolved address, or the usable socket source the ingress collector
+     * registered for an inbound-only peer), on a child coroutine so a dead
+     * peer cannot stall the ingress collector.
      */
     private fun sendHandshakeReplyWithRetry(
         address: String,
@@ -1005,6 +1125,14 @@ class LanTransportImpl(
                 }
                 @Suppress("DEPRECATION")
                 val address = info.host?.hostAddress ?: return
+                // A resolver on a bridged/proxied segment can report a
+                // loopback or otherwise unusable host. Storing it would pin
+                // every later reply to our own listener, where writes
+                // succeed silently and failure eviction never fires.
+                if (!isUsablePeerAddress(address)) {
+                    Logger.w("LanTransport -> Ignoring resolved address $address for $peerId: not a usable peer address")
+                    return
+                }
 
                 scope.launch {
                     val myId = settingsRepository.getDeviceId()

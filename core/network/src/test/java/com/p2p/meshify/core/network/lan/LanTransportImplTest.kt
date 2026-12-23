@@ -809,6 +809,502 @@ class LanTransportImplTest {
             delay(100)
         }
 
+    // Inbound-source regression coverage: behind a proxy, port forward, or
+    // NAT bridge the accepted socket source is the proxy itself (often
+    // 127.0.0.1). That source must never overwrite the NSD-resolved peer
+    // route, and it must only become a route when no resolved address
+    // exists and the source is a usable peer address.
+
+    @Test
+    fun isUsablePeerAddress_rejectsLoopbackUnspecifiedMulticastAndNonLiterals() {
+        assertFalse(LanTransportImpl.isUsablePeerAddress("127.0.0.1"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("127.0.1.5"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("::1"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("0.0.0.0"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("::"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("224.0.0.1"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("255.255.255.255"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("::127.0.0.1"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("::ffff:127.0.0.1"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("unknown"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress(""))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("phone.local"))
+        assertFalse(LanTransportImpl.isUsablePeerAddress("999.1.1.1"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("192.168.1.5"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("10.0.0.2"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("8.8.8.8"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("fe80::1%wlan0"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("fd00::1"))
+        assertTrue(LanTransportImpl.isUsablePeerAddress("::ffff:192.168.1.5"))
+    }
+
+    @Test
+    fun ingress_loopbackSource_doesNotOverwriteResolvedRoute() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            // Route the peer's real address was resolved to before the
+            // proxied payload arrived.
+            peerMapOf(t)["peerProxied"] = "192.168.1.5"
+            val payload = Payload(senderId = "peerProxied", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("127.0.0.1" to payload)
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerProxied" }
+                ) {
+                    delay(20)
+                }
+            }
+            assertEquals("192.168.1.5", peerMapOf(t)["peerProxied"])
+            assertTrue(t.onlinePeers.value.contains("peerProxied"))
+            val result =
+                t.sendPayload(
+                    "peerProxied",
+                    Payload(senderId = "self-device-id", type = Payload.PayloadType.TEXT, data = "reply".toByteArray()),
+                )
+            assertTrue(result.isSuccess)
+            coVerify { socketManager.sendPayload("192.168.1.5", any()) }
+            coVerify(exactly = 0) { socketManager.sendPayload("127.0.0.1", any()) }
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun ingress_gatewaySource_doesNotOverwriteResolvedRoute() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            peerMapOf(t)["peerProxied"] = "192.168.1.5"
+            val payload = Payload(senderId = "peerProxied", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            // The LAN gateway address is a well-formed IP literal, so only
+            // preserving the resolved route protects against it.
+            incomingFlow.emit("192.168.1.1" to payload)
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerProxied" }
+                ) {
+                    delay(20)
+                }
+            }
+            assertEquals("192.168.1.5", peerMapOf(t)["peerProxied"])
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    /**
+     * Documented accepted risk, counterpart to the test above: with no
+     * resolved route a gateway/proxy source is a well-formed IP literal
+     * indistinguishable from a real peer, so it is pinned as the fallback
+     * route. Excluding the DHCP gateway specifically would need live
+     * network state in the ingress path. Recovery relies on a later NSD
+     * resolution overwriting the route, or on connection failures evicting
+     * it through the failure tracker.
+     */
+    @Test
+    fun ingress_gatewaySourceWithoutRoute_becomesFallbackRoute_documentedRisk() =
+        runBlocking {
+            val t = newTransport()
+            t.start()
+            delay(300)
+            val payload = Payload(senderId = "peerViaGateway", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("192.168.1.1" to payload)
+            withTimeout(3000) { while (!t.onlinePeers.value.contains("peerViaGateway")) delay(20) }
+            assertEquals("192.168.1.1", peerMapOf(t)["peerViaGateway"])
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun ingress_loopbackSourceWithoutRoute_createsNoRoute() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            val payload = Payload(senderId = "peerUnknown", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("127.0.0.1" to payload)
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerUnknown" }
+                ) {
+                    delay(20)
+                }
+            }
+            delay(300)
+            assertFalse(peerMapOf(t).containsKey("peerUnknown"))
+            assertFalse(t.onlinePeers.value.contains("peerUnknown"))
+            val result =
+                t.sendPayload(
+                    "peerUnknown",
+                    Payload(senderId = "self-device-id", type = Payload.PayloadType.TEXT, data = "reply".toByteArray()),
+                )
+            assertTrue(result.isFailure)
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun ingress_usableSourceWithoutRoute_becomesFallbackRoute() =
+        runBlocking {
+            val t = newTransport()
+            t.start()
+            delay(300)
+            val payload = Payload(senderId = "peerInbound", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("192.168.1.99" to payload)
+            withTimeout(3000) { while (!t.onlinePeers.value.contains("peerInbound")) delay(20) }
+            assertEquals("192.168.1.99", peerMapOf(t)["peerInbound"])
+            val result =
+                t.sendPayload(
+                    "peerInbound",
+                    Payload(senderId = "self-device-id", type = Payload.PayloadType.TEXT, data = "reply".toByteArray()),
+                )
+            assertTrue(result.isSuccess)
+            coVerify { socketManager.sendPayload("192.168.1.99", any()) }
+            t.stop()
+            delay(100)
+        }
+
+    // A route already stored in peerMap is not trusted either: a loopback
+    // entry written before route validation existed (or by a resolver on a
+    // bridged segment) must be replaced by a usable source, never preserved.
+    // Preserving it would route every reply into this device's own listener,
+    // where the write succeeds, the failure tracker resets, and eviction
+    // never fires.
+
+    @Test
+    fun ingress_unusableStoredLoopbackRoute_replacedByUsableSource() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            peerMapOf(t)["peerPoisoned"] = "127.0.0.1"
+            val payload = Payload(senderId = "peerPoisoned", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("192.168.1.20" to payload)
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerPoisoned" }
+                ) {
+                    delay(20)
+                }
+            }
+            assertEquals("192.168.1.20", peerMapOf(t)["peerPoisoned"])
+            assertTrue(t.onlinePeers.value.contains("peerPoisoned"))
+            val result =
+                t.sendPayload(
+                    "peerPoisoned",
+                    Payload(senderId = "self-device-id", type = Payload.PayloadType.TEXT, data = "reply".toByteArray()),
+                )
+            assertTrue(result.isSuccess)
+            coVerify { socketManager.sendPayload("192.168.1.20", any()) }
+            coVerify(exactly = 0) { socketManager.sendPayload("127.0.0.1", any()) }
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun ingress_unusableStoredRouteAndSource_entryRemoved() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            peerMapOf(t)["peerPoisoned"] = "127.0.0.1"
+            val payload = Payload(senderId = "peerPoisoned", type = Payload.PayloadType.TEXT, data = "hi".toByteArray())
+            incomingFlow.emit("127.0.0.1" to payload)
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "peerPoisoned" }
+                ) {
+                    delay(20)
+                }
+            }
+            delay(300)
+            assertFalse(peerMapOf(t).containsKey("peerPoisoned"))
+            assertFalse(t.onlinePeers.value.contains("peerPoisoned"))
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun handshake_unusableStoredLoopbackRoute_replacedAndNeverDiscoveredAsLoopback() =
+        runBlocking {
+            val sent = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Payload>>())
+            val aliceSocket = mockk<SocketManager>(relaxed = true)
+            val aliceIncoming = MutableSharedFlow<Pair<String, Payload>>(replay = 1, extraBufferCapacity = 64)
+            every { aliceSocket.incomingPayloads } returns aliceIncoming
+            coEvery { aliceSocket.startListening() } returns Unit
+            coEvery { aliceSocket.stopListening() } returns Unit
+            coEvery { aliceSocket.sendPayload(any(), any()) } answers {
+                sent.add(firstArg<String>() to secondArg<Payload>())
+                Result.success(Unit)
+            }
+            val alice =
+                LanTransportImpl(
+                    context,
+                    aliceSocket,
+                    FakeSettings().apply { deviceIdValue = "alice-device-id" },
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                )
+            peerMapOf(alice)["bob-device-id"] = "127.0.0.1"
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { alice.events.collect { events.add(it) } }
+            alice.start()
+            delay(300)
+
+            val bobHandshake =
+                checkNotNull(
+                    HandshakeProtocol.buildPayload(
+                        senderId = "bob-device-id",
+                        name = "Bob",
+                        avatarHash = null,
+                        identity = null,
+                        isReply = false,
+                    ),
+                )
+            aliceIncoming.emit("192.168.1.20" to bobHandshake)
+
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                        .none { it.deviceId == "bob-device-id" }
+                ) {
+                    delay(20)
+                }
+            }
+            val discovered =
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                    .filter { it.deviceId == "bob-device-id" }
+            assertTrue(discovered.isNotEmpty())
+            assertTrue(discovered.all { it.address != "127.0.0.1" })
+            assertEquals("192.168.1.20", discovered.first().address)
+            assertEquals("192.168.1.20", peerMapOf(alice)["bob-device-id"])
+
+            val reply =
+                withTimeout(3000) {
+                    var found: Pair<String, Payload>? = null
+                    while (found == null) {
+                        found = synchronized(sent) { sent.firstOrNull { it.second.type == Payload.PayloadType.HANDSHAKE } }
+                        if (found == null) delay(20)
+                    }
+                    found
+                }
+            assertEquals("192.168.1.20", reply.first)
+            assertTrue(
+                synchronized(sent) { sent.toList() }.none { it.first == "127.0.0.1" },
+            )
+
+            collector.cancel()
+            alice.stop()
+            delay(100)
+        }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun discovery_onServiceResolved_loopbackAddress_ignoredWithoutRouteOrHandshake() =
+        runBlocking {
+            val resolveListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.ResolveListener>())
+            every {
+                nsdManager.resolveService(any<NsdServiceInfo>(), any<NsdManager.ResolveListener>())
+            } answers {
+                resolveListeners += secondArg<NsdManager.ResolveListener>()
+            }
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            listener.onServiceFound(nsdServiceInfo("Meshify_remote-peer-1"))
+            withTimeout(3000) {
+                while (resolveListeners.isEmpty()) delay(20)
+            }
+            resolveListeners[0].onServiceResolved(nsdServiceInfo("Meshify_remote-peer-1", "127.0.0.1"))
+            delay(600)
+            assertFalse(peerMapOf(t).containsKey("remote-peer-1"))
+            assertFalse(t.onlinePeers.value.contains("remote-peer-1"))
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                    .none { it.deviceId == "remote-peer-1" },
+            )
+            coVerify(exactly = 0) {
+                socketManager.sendPayload(any(), match { it.type == Payload.PayloadType.HANDSHAKE })
+            }
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun handshake_loopbackSourceWithResolvedRoute_repliesAndDiscoversAtResolvedAddress() =
+        runBlocking {
+            val sent = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Payload>>())
+            val aliceSocket = mockk<SocketManager>(relaxed = true)
+            val aliceIncoming = MutableSharedFlow<Pair<String, Payload>>(replay = 1, extraBufferCapacity = 64)
+            every { aliceSocket.incomingPayloads } returns aliceIncoming
+            coEvery { aliceSocket.startListening() } returns Unit
+            coEvery { aliceSocket.stopListening() } returns Unit
+            coEvery { aliceSocket.sendPayload(any(), any()) } answers {
+                sent.add(firstArg<String>() to secondArg<Payload>())
+                Result.success(Unit)
+            }
+            val alice =
+                LanTransportImpl(
+                    context,
+                    aliceSocket,
+                    FakeSettings().apply { deviceIdValue = "alice-device-id" },
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                )
+            peerMapOf(alice)["bob-device-id"] = "192.168.1.5"
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { alice.events.collect { events.add(it) } }
+            alice.start()
+            delay(300)
+
+            val bobIdentity = mockk<DeviceIdentity>(relaxed = true)
+            every { bobIdentity.publicKeyBase64 } returns "bob-public-key"
+            val bobHandshake =
+                checkNotNull(
+                    HandshakeProtocol.buildPayload(
+                        senderId = "bob-device-id",
+                        name = "Bob",
+                        avatarHash = null,
+                        identity = bobIdentity,
+                        isReply = false,
+                    ),
+                )
+            aliceIncoming.emit("127.0.0.1" to bobHandshake)
+
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                        .none { it.deviceId == "bob-device-id" }
+                ) {
+                    delay(20)
+                }
+            }
+            val discovered =
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                    .first { it.deviceId == "bob-device-id" }
+            assertEquals("192.168.1.5", discovered.address)
+
+            val reply =
+                withTimeout(3000) {
+                    var found: Pair<String, Payload>? = null
+                    while (found == null) {
+                        found = synchronized(sent) { sent.firstOrNull { it.second.type == Payload.PayloadType.HANDSHAKE } }
+                        if (found == null) delay(20)
+                    }
+                    found
+                }
+            assertEquals("192.168.1.5", reply.first)
+            assertEquals("192.168.1.5", peerMapOf(alice)["bob-device-id"])
+            assertTrue(
+                synchronized(sent) { sent.toList() }.none { it.first == "127.0.0.1" },
+            )
+
+            collector.cancel()
+            alice.stop()
+            delay(100)
+        }
+
+    @Test
+    fun handshake_loopbackSourceWithoutRoute_skipsDeviceDiscoveredAndReply() =
+        runBlocking {
+            val sent = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Payload>>())
+            val aliceSocket = mockk<SocketManager>(relaxed = true)
+            val aliceIncoming = MutableSharedFlow<Pair<String, Payload>>(replay = 1, extraBufferCapacity = 64)
+            every { aliceSocket.incomingPayloads } returns aliceIncoming
+            coEvery { aliceSocket.startListening() } returns Unit
+            coEvery { aliceSocket.stopListening() } returns Unit
+            coEvery { aliceSocket.sendPayload(any(), any()) } answers {
+                sent.add(firstArg<String>() to secondArg<Payload>())
+                Result.success(Unit)
+            }
+            val alice =
+                LanTransportImpl(
+                    context,
+                    aliceSocket,
+                    FakeSettings().apply { deviceIdValue = "alice-device-id" },
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                    mockk(relaxed = true),
+                )
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { alice.events.collect { events.add(it) } }
+            alice.start()
+            delay(300)
+
+            val bobHandshake =
+                checkNotNull(
+                    HandshakeProtocol.buildPayload(
+                        senderId = "bob-device-id",
+                        name = "Bob",
+                        avatarHash = null,
+                        identity = null,
+                        isReply = false,
+                    ),
+                )
+            aliceIncoming.emit("127.0.0.1" to bobHandshake)
+            // Positive signal: the handshake was dispatched and displayed.
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.PayloadReceived>()
+                        .none { it.deviceId == "bob-device-id" }
+                ) {
+                    delay(20)
+                }
+            }
+            delay(500)
+
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                    .none { it.deviceId == "bob-device-id" },
+            )
+            assertTrue(
+                synchronized(sent) { sent.toList() }.none { it.second.type == Payload.PayloadType.HANDSHAKE },
+            )
+            assertFalse(peerMapOf(alice).containsKey("bob-device-id"))
+            collector.cancel()
+            alice.stop()
+            delay(100)
+        }
+
     // NSD duplicate-name regression coverage: a renamed duplicate of a
     // service must normalize to the same peer id, and a duplicate of the
     // own service must never be resolved, listed, or handshaked with.
