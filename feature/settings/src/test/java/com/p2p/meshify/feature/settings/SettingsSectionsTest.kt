@@ -145,6 +145,12 @@ class SettingsSectionsTest {
         compose.onNodeWithText("App Version").assertIsDisplayed()
     }
 
+    @Test fun `PermissionsSection shows permissions title and grant action`() {
+        compose.setContent { DxThemeSettings { PermissionsSection() } }
+        compose.onNodeWithText("Permissions", ignoreCase = true).assertIsDisplayed()
+        compose.onAllNodesWithText("Grant").assertCountEquals(3)
+    }
+
     @Test fun `IdentitySection handles long display name without crash`() {
         val state = SettingsUiState(displayName="LongName".repeat(10), dynamicColorEnabled=false)
         compose.setContent {

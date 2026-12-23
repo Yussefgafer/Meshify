@@ -1,41 +1,43 @@
 package com.p2p.meshify.feature.onboarding
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Unit tests for [WelcomeViewModel].
- *
- * Scope:
- *   Pure JVM — WelcomeViewModel has no constructor dependencies and only exposes
- *   `toggleLangMenu()` (flipping `isLangMenuOpen` in the uiState). No Hilt, no
- *   coroutines, no Android context, so the test stays a plain JUnit4 assertion.
- *
- * What's tested:
- *   - `isLangMenuOpen` defaults to false.
- *   - `toggleLangMenu` flips the flag true -> false -> true.
- */
 class WelcomeViewModelTest {
 
     @Test
-    fun `uiState — isLangMenuOpen defaults to false`() {
+    fun `uiState defaults to first of two pages`() {
         val vm = WelcomeViewModel()
-        assertFalse(vm.uiState.value.isLangMenuOpen)
+
+        assertEquals(0, vm.uiState.value.currentPage)
+        assertEquals(2, vm.uiState.value.totalPages)
     }
 
     @Test
-    fun `toggleLangMenu — flips the menu flag on each call`() {
+    fun `onPageSelected updates the current page`() {
         val vm = WelcomeViewModel()
 
-        vm.toggleLangMenu()
-        assertTrue(vm.uiState.value.isLangMenuOpen)
+        vm.onPageSelected(1)
 
-        vm.toggleLangMenu()
-        assertFalse(vm.uiState.value.isLangMenuOpen)
+        assertEquals(1, vm.uiState.value.currentPage)
+    }
 
-        vm.toggleLangMenu()
-        assertTrue(vm.uiState.value.isLangMenuOpen)
+    @Test
+    fun `onPageSelected clamps above the last page`() {
+        val vm = WelcomeViewModel()
+
+        vm.onPageSelected(99)
+
+        assertEquals(1, vm.uiState.value.currentPage)
+    }
+
+    @Test
+    fun `onPageSelected clamps below the first page`() {
+        val vm = WelcomeViewModel()
+
+        vm.onPageSelected(1)
+        vm.onPageSelected(-1)
+
+        assertEquals(0, vm.uiState.value.currentPage)
     }
 }

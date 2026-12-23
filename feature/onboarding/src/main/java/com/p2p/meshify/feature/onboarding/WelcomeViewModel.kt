@@ -14,7 +14,9 @@ class WelcomeViewModel @Inject constructor() : ViewModel() {
     private val _uiState = MutableStateFlow(WelcomeUiState())
     val uiState: StateFlow<WelcomeUiState> = _uiState.asStateFlow()
 
-    fun toggleLangMenu() {
-        _uiState.update { it.copy(isLangMenuOpen = !it.isLangMenuOpen) }
+    fun onPageSelected(page: Int) {
+        _uiState.update { state ->
+            state.copy(currentPage = page.coerceIn(0, state.totalPages - 1))
+        }
     }
 }

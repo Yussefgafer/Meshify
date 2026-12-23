@@ -1,90 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Language -->
-    <string name="ob_lang_en">English</string>
-    <string name="ob_lang_ar">العربية</string>
-
-    <!-- Onboarding — Page 1: Welcome -->
+    <string name="ob_page_intro_title">Intro</string>
+    <string name="ob_page_permissions_title">Permissions</string>
     <string name="ob_welcome_title">Welcome to Meshify</string>
     <string name="ob_welcome_desc">Offline messaging.\nDirect. Private. Yours.</string>
     <string name="ob_btn_next">Next</string>
     <string name="ob_btn_skip">Skip</string>
-    <string name="ob_btn_get_started">Get Started</string>
-
-    <!-- Onboarding — Page 2: How It Works -->
-    <string name="ob_how_title">How It Works</string>
-    <string name="ob_step_discover_title">Discover</string>
-    <string name="ob_step_discover_desc">Meshify finds other users on your local network automatically</string>
-    <string name="ob_step_connect_title">Connect</string>
-    <string name="ob_step_connect_desc">Tap a device to create a direct peer-to-peer link</string>
-    <string name="ob_step_chat_title">Chat</string>
-    <string name="ob_step_chat_desc">Send messages that never leave your local network</string>
-
-    <!-- Onboarding — Page 3: Permissions -->
-    <string name="ob_perm_title">Almost There</string>
-    <string name="ob_perm_desc">Meshify needs a few permissions to work. We\'ll explain each one.</string>
-
-    <!-- Permission Labels (Page 3 list) -->
-    <string name="ob_perm_label_nearby">Nearby Devices</string>
-    <string name="ob_perm_label_location">Location</string>
-    <string name="ob_perm_label_bt">Bluetooth</string>
-    <string name="ob_perm_label_notif">Notifications</string>
-    <string name="ob_perm_required">Required</string>
-    <string name="ob_perm_optional">Optional</string>
-    <string name="ob_perm_not_asked">Not asked</string>
-    <string name="ob_perm_granted">Granted</string>
-    <string name="ob_perm_denied">Denied</string>
-    <string name="ob_perm_denied_permanent">Denied — change in Settings</string>
-    <string name="ob_perm_skipped">Skipped</string>
-    <string name="ob_perm_already_granted">Already granted</string>
-
-    <!-- Permission Card -->
-    <string name="ob_card_why_title">Why we need this:</string>
-    <string name="ob_card_deny_title">If you deny:</string>
-    <string name="ob_card_deny">Deny</string>
-    <string name="ob_card_allow">Allow</string>
-
-    <!-- Permission: Nearby WiFi (Android 13+) -->
-    <string name="ob_perm_nearby_why_1">Find other Meshify users on your local network</string>
-    <string name="ob_perm_nearby_why_2">Send messages via direct WiFi connection</string>
-    <string name="ob_perm_nearby_deny_1">Cannot discover peers on WiFi</string>
-    <string name="ob_perm_nearby_deny_2">Limited to Bluetooth only</string>
-
-    <!-- Permission: Location (Android &lt; 13) -->
-    <string name="ob_perm_loc_why_1">Enable mDNS peer discovery</string>
-    <string name="ob_perm_loc_why_2">Find devices on the same network</string>
-    <string name="ob_perm_loc_deny_1">Cannot discover peers via LAN</string>
-    <string name="ob_perm_loc_deny_2">App works in offline mode only</string>
-
-    <!-- Permission: Bluetooth -->
-    <string name="ob_perm_bt_why_1">Scan for nearby Meshify users</string>
-    <string name="ob_perm_bt_why_2">Create secure connections without WiFi</string>
-    <string name="ob_perm_bt_deny_1">Cannot discover new devices via Bluetooth</string>
-    <string name="ob_perm_bt_deny_2">Cannot connect via Bluetooth</string>
-
-    <!-- Permission: Notifications -->
-    <string name="ob_perm_notif_why_1">Show message alerts when you receive new messages</string>
-    <string name="ob_perm_notif_why_2">Notify about new device connections</string>
-    <string name="ob_perm_notif_deny_1">No message notifications</string>
-    <string name="ob_perm_notif_deny_2">Must open app to see messages</string>
-
-    <!-- Summary Dialog -->
-    <string name="ob_summary_title">You\'re All Set!</string>
-    <string name="ob_summary_desc">Meshify is ready. Start discovering nearby devices and messaging!</string>
-    <string name="ob_summary_partial">Some permissions were denied. You can change them in Settings anytime.</string>
-    <string name="ob_summary_all_granted">All permissions granted</string>
-    <string name="ob_summary_count">%1$d of %2$d granted</string>
-    <string name="ob_summary_start">Start Meshify</string>
-    <string name="ob_summary_view_details">View details</string>
-    <string name="ob_summary_hide_details">Hide details</string>
-
-    <!-- Skip confirmation -->
     <string name="ob_skip_confirm_title">Leave onboarding?</string>
-    <string name="ob_skip_confirm_desc">You can grant permissions later in Settings</string>
+    <string name="ob_skip_confirm_desc">You can grant permissions later in Settings.</string>
     <string name="ob_skip_confirm_stay">Stay</string>
     <string name="ob_skip_confirm_leave">Enter Anyway</string>
-
-    <!-- Content descriptions (accessibility) -->
-    <string name="ob_cd_lang_switch">Switch language</string>
-    <string name="ob_cd_page_indicator">Page indicator</string>
+    <string name="ob_cd_page_indicator">Page %1$d of %2$d</string>
 </resources>

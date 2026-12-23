@@ -652,4 +652,21 @@
     <string name="content_desc_error_icon">خطأ</string>
     <string name="content_desc_retry">إعادة المحاولة</string>
     <string name="content_desc_qr_code">رمز QR للتحقق</string>
+
+    <!-- Permissions (shared by onboarding and Settings) -->
+    <string name="settings_section_permissions">الأذونات</string>
+    <string name="permissions_group_required">لازمة</string>
+    <string name="permissions_group_optional">يفضل منحها</string>
+    <string name="permission_nearby_title">الأجهزة القريبة</string>
+    <string name="permission_nearby_desc">العثور على أجهزة مشيفاي القريبة والاتصال بها عبر الواي فاي</string>
+    <string name="permission_location_title">الموقع</string>
+    <string name="permission_location_desc">العثور على الأجهزة القريبة على شبكتك المحلية</string>
+    <string name="permission_bluetooth_title">البلوتوث</string>
+    <string name="permission_bluetooth_desc">اكتشاف الأجهزة القريبة والاتصال بها عبر البلوتوث</string>
+    <string name="permission_notifications_title">الإشعارات</string>
+    <string name="permission_notifications_desc">تلقي إشعارات بالرسائل الجديدة</string>
+    <string name="permission_grant">منح</string>
+    <string name="permission_granted">ممنوح</string>
+    <string name="permission_open_settings">الإعدادات</string>
+    <string name="permission_denied_retry">تم الرفض. اضغط منح للمحاولة مرة أخرى.</string>
 </resources>

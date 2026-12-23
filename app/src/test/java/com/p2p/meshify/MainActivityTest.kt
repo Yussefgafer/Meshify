@@ -2,7 +2,6 @@ package com.p2p.meshify
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.os.Build
 import android.os.LocaleList
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.ui.navigation.Screen
@@ -10,7 +9,6 @@ import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
-import com.p2p.meshify.feature.onboarding.PermissionRequestResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -32,171 +30,14 @@ import org.robolectric.annotation.Config
  * codebase for Hilt entry points is TestReplyApp/TestServiceApp:
  * subclass MeshifyApp, skip super.onCreate, set instance = this. We reuse
  * that strategy wherever an Application context is needed, and otherwise
- * exercise MainActivity's *observable behavior* (permission list shape,
- * Screen sealed routes, locale attach, intent extras, startDestination
+ * exercise MainActivity's *observable behavior* (Screen sealed routes,
+ * locale attach, intent extras, startDestination
  * selection) via the same helpers it calls. This keeps the suite on the
  * cheap JVM runner and avoids booting a real Hilt graph per test.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class MainActivityTest {
-
-    // -------------------------------------------------------------------------
-    // Permission helpers — MainActivity.kt defines two private top-level
-    // extension mappers: PermissionRequestResult.toPermissionResultKey() and
-    // String.toPermissionRequestResult(). Kotlin compiles file-privates to
-    // package-private statics on MainActivityKt, so direct import is illegal.
-    // The test reproduces the exact mapping here and verifies the contract
-    // MainActivity relies on for rememberSaveable(listSaver) round-tripping.
-    // -------------------------------------------------------------------------
-
-    private fun permToKey(r: PermissionRequestResult): String = when (r) {
-        PermissionRequestResult.Granted -> "granted"
-        PermissionRequestResult.Denied -> "denied"
-        PermissionRequestResult.DeniedPermanently -> "denied_permanently"
-        PermissionRequestResult.Skipped -> "skipped"
-        PermissionRequestResult.AlreadyGranted -> "already_granted"
-    }
-
-    private fun keyToPerm(s: String): PermissionRequestResult = when (s) {
-        "granted" -> PermissionRequestResult.Granted
-        "denied" -> PermissionRequestResult.Denied
-        "denied_permanently" -> PermissionRequestResult.DeniedPermanently
-        "skipped" -> PermissionRequestResult.Skipped
-        "already_granted" -> PermissionRequestResult.AlreadyGranted
-        else -> PermissionRequestResult.Denied
-    }
-
-    @Test
-    fun `permission result key round-trips for every variant`() {
-        val all = listOf(
-            PermissionRequestResult.Granted,
-            PermissionRequestResult.Denied,
-            PermissionRequestResult.DeniedPermanently,
-            PermissionRequestResult.Skipped,
-            PermissionRequestResult.AlreadyGranted
-        )
-        for (orig in all) {
-            val key = permToKey(orig)
-            val back = keyToPerm(key)
-            assertEquals("round-trip failed for $orig via key $key", orig, back)
-        }
-    }
-
-    @Test
-    fun `unknown permission key falls back to Denied`() {
-        assertEquals(PermissionRequestResult.Denied, keyToPerm(""))
-        assertEquals(PermissionRequestResult.Denied, keyToPerm("unknown_token"))
-        assertEquals(PermissionRequestResult.Denied, keyToPerm("GRANTED"))
-    }
-
-    @Test
-    fun `permission keys are stable strings expected by saveable saver`() {
-        assertEquals("granted", permToKey(PermissionRequestResult.Granted))
-        assertEquals("denied", permToKey(PermissionRequestResult.Denied))
-        assertEquals("denied_permanently", permToKey(PermissionRequestResult.DeniedPermanently))
-        assertEquals("skipped", permToKey(PermissionRequestResult.Skipped))
-        assertEquals("already_granted", permToKey(PermissionRequestResult.AlreadyGranted))
-    }
-
-    @Test
-    fun `listSaver flatMap save-restore round-trips a permission map`() {
-        val original = mapOf(
-            "wifi" to PermissionRequestResult.Granted,
-            "ble" to PermissionRequestResult.DeniedPermanently,
-            "notif" to PermissionRequestResult.Skipped
-        )
-        val flat: List<String> = original.flatMap { (k, v) -> listOf(k, permToKey(v)) }
-        val restored = mutableMapOf<String, PermissionRequestResult>()
-        for (i in flat.indices step 2) restored[flat[i]] = keyToPerm(flat[i + 1])
-        assertEquals(original, restored)
-    }
-
-    // -------------------------------------------------------------------------
-    // Permission list shape — mirrors MainActivity.checkAndRequestPermissions
-    // -------------------------------------------------------------------------
-
-    /**
-     * Mirror of the permission list built inside checkAndRequestPermissions.
-     * Extracted for testability; MainActivity reads Build.VERSION.SDK_INT at
-     * call time. Here we parameterize sdkInt so the branching is verifiable
-     * without Robolectric's SDK shadowing.
-     */
-    private fun buildPermissionListForSdk(sdkInt: Int): List<String> {
-        val perms = mutableListOf(
-            android.Manifest.permission.ACCESS_WIFI_STATE,
-            android.Manifest.permission.CHANGE_WIFI_STATE,
-            android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE,
-            android.Manifest.permission.ACCESS_NETWORK_STATE
-        )
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-            perms += android.Manifest.permission.POST_NOTIFICATIONS
-            perms += android.Manifest.permission.NEARBY_WIFI_DEVICES
-        }
-        if (sdkInt >= Build.VERSION_CODES.S) {
-            perms += android.Manifest.permission.BLUETOOTH_SCAN
-            perms += android.Manifest.permission.BLUETOOTH_CONNECT
-            perms += android.Manifest.permission.BLUETOOTH_ADVERTISE
-        }
-        if (sdkInt < Build.VERSION_CODES.S) {
-            perms += android.Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        return perms
-    }
-
-    @Test
-    fun `permission list on API 33 includes wifi plus notifications plus BLE and omits fine location`() {
-        val perms = buildPermissionListForSdk(33)
-        assertTrue(perms.contains(android.Manifest.permission.ACCESS_WIFI_STATE))
-        assertTrue(perms.contains(android.Manifest.permission.CHANGE_WIFI_STATE))
-        assertTrue(perms.contains(android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE))
-        assertTrue(perms.contains(android.Manifest.permission.ACCESS_NETWORK_STATE))
-        assertTrue(perms.contains(android.Manifest.permission.POST_NOTIFICATIONS))
-        assertTrue(perms.contains(android.Manifest.permission.NEARBY_WIFI_DEVICES))
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_SCAN))
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_CONNECT))
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_ADVERTISE))
-        assertFalse(perms.contains(android.Manifest.permission.ACCESS_FINE_LOCATION))
-    }
-
-    @Test
-    fun `permission list on API 31 includes BLE but not nearby wifi`() {
-        val perms = buildPermissionListForSdk(31)
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_SCAN))
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_CONNECT))
-        assertTrue(perms.contains(android.Manifest.permission.BLUETOOTH_ADVERTISE))
-        assertFalse(perms.contains(android.Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(perms.contains(android.Manifest.permission.NEARBY_WIFI_DEVICES))
-        assertFalse(perms.contains(android.Manifest.permission.ACCESS_FINE_LOCATION))
-    }
-
-    @Test
-    fun `permission list on API 29 includes fine location and omits BLE and nearby wifi`() {
-        val perms = buildPermissionListForSdk(29)
-        assertTrue(perms.contains(android.Manifest.permission.ACCESS_FINE_LOCATION))
-        assertFalse(perms.contains(android.Manifest.permission.BLUETOOTH_SCAN))
-        assertFalse(perms.contains(android.Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(perms.contains(android.Manifest.permission.NEARBY_WIFI_DEVICES))
-    }
-
-    @Test
-    fun `permission list has no duplicates across SDKs`() {
-        for (sdk in listOf(26, 29, 30, 31, 33, 35)) {
-            val perms = buildPermissionListForSdk(sdk)
-            assertEquals("duplicate for sdk $sdk", perms.size, perms.toSet().size)
-        }
-    }
-
-    @Test
-    fun `permission list always contains the four wifi network base permissions`() {
-        for (sdk in listOf(26, 31, 33)) {
-            val perms = buildPermissionListForSdk(sdk)
-            assertTrue(perms.contains(android.Manifest.permission.ACCESS_WIFI_STATE))
-            assertTrue(perms.contains(android.Manifest.permission.CHANGE_WIFI_STATE))
-            assertTrue(perms.contains(android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE))
-            assertTrue(perms.contains(android.Manifest.permission.ACCESS_NETWORK_STATE))
-        }
-    }
 
     // -------------------------------------------------------------------------
     // NavHost initialization via Screen sealed class
@@ -404,26 +245,18 @@ class MainActivityTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `checkAndRequestPermissions exists as private no-arg method`() {
-        val m = MainActivity::class.java.getDeclaredMethod("checkAndRequestPermissions")
-        assertNotNull(m)
-        assertTrue(java.lang.reflect.Modifier.isPrivate(m.modifiers))
-    }
-
-    @Test
-    fun `requestSpecificPermissions early-returns on empty list`() {
-        // Contract: requestSpecificPermissions(emptyList()) must not launch the launcher.
-        // Since the launcher is private we verify by checking the method exists and is private
-        // and that calling it reflectively with empty list does not throw.
-        val m = MainActivity::class.java.getDeclaredMethod(
-            "requestSpecificPermissions", List::class.java
-        )
-        assertTrue(java.lang.reflect.Modifier.isPrivate(m.modifiers))
-        // No exception on invocation would require an activity instance; presence of the
-        // guard `if (permissions.isEmpty()) return` is structural, so we exercise the
-        // equivalent branch on a plain list helper.
-        val empty: List<String> = emptyList()
-        assertTrue(empty.isEmpty())
+    fun `automatic permission request methods are removed from MainActivity`() {
+        // Onboarding and Settings own permission requests now; MainActivity must
+        // not prompt automatically after onboarding.
+        assertThrows(NoSuchMethodException::class.java) {
+            MainActivity::class.java.getDeclaredMethod("checkAndRequestPermissions")
+        }
+        assertThrows(NoSuchMethodException::class.java) {
+            MainActivity::class.java.getDeclaredMethod("requestSpecificPermissions", List::class.java)
+        }
+        assertThrows(NoSuchFieldException::class.java) {
+            MainActivity::class.java.getDeclaredField("permissionResultCallback")
+        }
     }
 
     @Test
@@ -434,12 +267,6 @@ class MainActivityTest {
         val companionInstance = com.p2p.meshify.service.MeshForegroundService.Companion
         val companion = companionInstance::class.java.getDeclaredMethod("start", android.content.Context::class.java)
         assertNotNull(companion)
-    }
-
-    @Test
-    fun `permissionResultCallback is internal var on MainActivity`() {
-        val field = MainActivity::class.java.getDeclaredField("permissionResultCallback")
-        assertNotNull(field)
     }
 
     // -------------------------------------------------------------------------

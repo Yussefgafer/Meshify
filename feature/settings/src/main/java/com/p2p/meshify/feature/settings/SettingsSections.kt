@@ -54,10 +54,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.common.permissions.AppPermissions
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.components.SeedColorPickerGrid
 import com.p2p.meshify.core.ui.designsystem.components.DxInlineOptionGroup
 import com.p2p.meshify.core.ui.designsystem.components.DxInlineSlider
+import com.p2p.meshify.core.ui.designsystem.components.DxPermissionsSection
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
 import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
@@ -319,6 +321,14 @@ fun NetworkSection(
             }
         }
     }
+}
+
+@Composable
+fun PermissionsSection() {
+    DxPermissionsSection(
+        title = stringResource(R.string.settings_section_permissions),
+        permissions = AppPermissions.all()
+    )
 }
 
 @Composable

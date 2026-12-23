@@ -1,90 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Language -->
-    <string name="ob_lang_en">English</string>
-    <string name="ob_lang_ar">العربية</string>
-
-    <!-- Onboarding — Page 1: Welcome -->
-    <string name="ob_welcome_title">مرحباً بك في ميشفاي</string>
+    <string name="ob_page_intro_title">تعريف</string>
+    <string name="ob_page_permissions_title">الأذونات</string>
+    <string name="ob_welcome_title">مرحباً بك في مشيفاي</string>
     <string name="ob_welcome_desc">مراسلة بدون إنترنت.\nمباشر. خاص. لك.</string>
     <string name="ob_btn_next">التالي</string>
     <string name="ob_btn_skip">تخطي</string>
-    <string name="ob_btn_get_started">لنبدأ</string>
-
-    <!-- Onboarding — Page 2: How It Works -->
-    <string name="ob_how_title">كيف يعمل</string>
-    <string name="ob_step_discover_title">اكتشف</string>
-    <string name="ob_step_discover_desc">يكتشف ميشفاي المستخدمين الآخرين على شبكتك المحلية تلقائياً</string>
-    <string name="ob_step_connect_title">اتصل</string>
-    <string name="ob_step_connect_desc">اضغط على جهاز لإنشاء اتصال مباشر بين الأجهزة</string>
-    <string name="ob_step_chat_title">راسل</string>
-    <string name="ob_step_chat_desc">أرسل رسائل لا تغادر شبكتك المحلية أبداً</string>
-
-    <!-- Onboarding — Page 3: Permissions -->
-    <string name="ob_perm_title">اقتربنا</string>
-    <string name="ob_perm_desc">يحتاج ميشفاي لبعض الأذونات للعمل. سنشرح كل واحد.</string>
-
-    <!-- Permission Labels (Page 3 list) -->
-    <string name="ob_perm_label_nearby">الأجهزة القريبة</string>
-    <string name="ob_perm_label_location">الموقع</string>
-    <string name="ob_perm_label_bt">البلوتوث</string>
-    <string name="ob_perm_label_notif">الإشعارات</string>
-    <string name="ob_perm_required">مطلوب</string>
-    <string name="ob_perm_optional">اختياري</string>
-    <string name="ob_perm_not_asked">لم يُطلب</string>
-    <string name="ob_perm_granted">ممنوح</string>
-    <string name="ob_perm_denied">مرفوض</string>
-    <string name="ob_perm_denied_permanent">مرفوض — غيّر من الإعدادات</string>
-    <string name="ob_perm_skipped">متخطى</string>
-    <string name="ob_perm_already_granted">ممنوح مسبقاً</string>
-
-    <!-- Permission Card -->
-    <string name="ob_card_why_title">لماذا نحتاج هذا:</string>
-    <string name="ob_card_deny_title">إذا رفضت:</string>
-    <string name="ob_card_deny">رفض</string>
-    <string name="ob_card_allow">سماح</string>
-
-    <!-- Permission: Nearby WiFi (Android 13+) -->
-    <string name="ob_perm_nearby_why_1">العثور على مستخدمي ميشفاي على شبكتك المحلية</string>
-    <string name="ob_perm_nearby_why_2">إرسال الرسائل عبر اتصال WiFi مباشر</string>
-    <string name="ob_perm_nearby_deny_1">لا يمكن اكتشاف الأقران عبر WiFi</string>
-    <string name="ob_perm_nearby_deny_2">مقتصر على البلوتوث فقط</string>
-
-    <!-- Permission: Location (Android &lt; 13) -->
-    <string name="ob_perm_loc_why_1">تمكين اكتشاف الأقران عبر mDNS</string>
-    <string name="ob_perm_loc_why_2">العثور على الأجهزة على نفس الشبكة</string>
-    <string name="ob_perm_loc_deny_1">لا يمكن اكتشاف الأقران عبر LAN</string>
-    <string name="ob_perm_loc_deny_2">التطبيق يعمل بوضع عدم الاتصال فقط</string>
-
-    <!-- Permission: Bluetooth -->
-    <string name="ob_perm_bt_why_1">مسح مستخدمي ميشفاي القريبين</string>
-    <string name="ob_perm_bt_why_2">إنشاء اتصالات آمنة بدون WiFi</string>
-    <string name="ob_perm_bt_deny_1">لا يمكن اكتشاف أجهزة جديدة عبر البلوتوث</string>
-    <string name="ob_perm_bt_deny_2">لا يمكن الاتصال عبر البلوتوث</string>
-
-    <!-- Permission: Notifications -->
-    <string name="ob_perm_notif_why_1">إظهار تنبيهات الرسائل عند استقبال رسائل جديدة</string>
-    <string name="ob_perm_notif_why_2">إشعار باتصالات الأجهزة الجديدة</string>
-    <string name="ob_perm_notif_deny_1">لا إشعارات للرسائل</string>
-    <string name="ob_perm_notif_deny_2">يجب فتح التطبيق لرؤية الرسائل</string>
-
-    <!-- Summary Dialog -->
-    <string name="ob_summary_title">أنت جاهز!</string>
-    <string name="ob_summary_desc">ميشفاي جاهز. ابدأ اكتشاف الأجهزة القريبة والمراسلة!</string>
-    <string name="ob_summary_partial">تم رفض بعض الأذونات. يمكنك تغييرها من الإعدادات في أي وقت.</string>
-    <string name="ob_summary_all_granted">جميع الأذونات ممنوحة</string>
-    <string name="ob_summary_count">تم منح %1$d من %2$d</string>
-    <string name="ob_summary_start">ابدأ Meshify</string>
-    <string name="ob_summary_view_details">عرض التفاصيل</string>
-    <string name="ob_summary_hide_details">إخفاء التفاصيل</string>
-
-    <!-- Skip confirmation -->
     <string name="ob_skip_confirm_title">مغادرة الإعداد؟</string>
-    <string name="ob_skip_confirm_desc">يمكنك منح الأذونات لاحقاً من الإعدادات</string>
+    <string name="ob_skip_confirm_desc">يمكنك منح الأذونات لاحقاً من الإعدادات.</string>
     <string name="ob_skip_confirm_stay">البقاء</string>
     <string name="ob_skip_confirm_leave">دخول على أي حال</string>
-
-    <!-- Content descriptions (accessibility) -->
-    <string name="ob_cd_lang_switch">تغيير اللغة</string>
-    <string name="ob_cd_page_indicator">مؤشر الصفحة</string>
+    <string name="ob_cd_page_indicator">صفحة %1$d من %2$d</string>
 </resources>

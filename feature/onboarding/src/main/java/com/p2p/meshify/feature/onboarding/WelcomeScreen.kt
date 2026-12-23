@@ -1,359 +1,264 @@
 package com.p2p.meshify.feature.onboarding
 
-import android.Manifest
-import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.launch
-import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
-import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
-import com.p2p.meshify.core.ui.theme.StatusOnline
+import kotlinx.coroutines.launch
 
 @Composable
 fun WelcomeScreen(
     viewModel: WelcomeViewModel,
-    currentLang: String,
-    onLangChange: (String) -> Unit,
-    onNextClick: () -> Unit,
-    onSkipClick: () -> Unit,
-    permissionStatuses: Map<String, PermissionStatus> = emptyMap(),
+    onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val haptics = LocalPremiumHaptics.current
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0, initialPageOffsetFraction = 0f) { uiState.totalPages }
+    var showSkipConfirm by rememberSaveable { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            TopBar(
-                currentLang = currentLang, onLangMenuToggle = { viewModel.toggleLangMenu() },
-                isLangMenuOpen = uiState.isLangMenuOpen, onLangSelected = { onLangChange(it) }, onSkipClick = { onSkipClick() }
-            )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            viewModel.onPageSelected(page)
+        }
+    }
 
-            HorizontalPager(state = pagerState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = MeshifyDesignSystem.Spacing.Md)) { page ->
-                Box(modifier = Modifier.fillMaxSize()) {
-                    when (page) {
-                        0 -> WelcomePage(modifier = Modifier.fillMaxSize())
-                        1 -> HowItWorksPage(modifier = Modifier.fillMaxSize())
-                        2 -> PermissionsOverviewPage(permissions = PermissionDefinitions.getPermissions(), permissionStatuses = permissionStatuses, modifier = Modifier.fillMaxSize())
-                    }
+    BackHandler(enabled = pagerState.currentPage > 0) {
+        haptics.perform(HapticPattern.Tick)
+        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        OnboardingTopBar(
+            currentPage = pagerState.currentPage,
+            onSkipClick = { showSkipConfirm = true }
+        )
+
+        OnboardingProgressLine(
+            currentPage = pagerState.currentPage,
+            totalPages = uiState.totalPages
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.weight(1f)
+        ) { page ->
+            when (page) {
+                0 -> WelcomePage(modifier = Modifier.fillMaxSize())
+                else -> PermissionsPage(modifier = Modifier.fillMaxSize())
+            }
+        }
+
+        OnboardingBottomBar(
+            currentPage = pagerState.currentPage,
+            totalPages = uiState.totalPages,
+            onPageSelected = { page ->
+                haptics.perform(HapticPattern.Tick)
+                scope.launch { pagerState.animateScrollToPage(page) }
+            },
+            onNextClick = {
+                haptics.perform(HapticPattern.Pop)
+                if (pagerState.currentPage < uiState.totalPages - 1) {
+                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                } else {
+                    haptics.perform(HapticPattern.Success)
+                    onFinish()
                 }
             }
+        )
+    }
 
-            BottomNav(
-                currentPage = pagerState.currentPage, totalPages = uiState.totalPages,
-                onPageSelected = { haptics.perform(HapticPattern.Tick); scope.launch { pagerState.animateScrollToPage(it) } },
-                onNextClick = { haptics.perform(HapticPattern.Pop); if (pagerState.currentPage < uiState.totalPages - 1) scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } else onNextClick() }
-            )
-        }
+    if (showSkipConfirm) {
+        SkipConfirmationDialog(
+            onStayClick = { showSkipConfirm = false },
+            onLeaveClick = {
+                showSkipConfirm = false
+                haptics.perform(HapticPattern.Success)
+                onFinish()
+            }
+        )
     }
 }
 
 @Composable
-private fun TopBar(currentLang: String, onLangMenuToggle: () -> Unit, isLangMenuOpen: Boolean, onLangSelected: (String) -> Unit, onSkipClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxWidth().padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs)) {
-        Surface(
-            onClick = onLangMenuToggle, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            shape = MeshifyDesignSystem.Shapes.Pill, modifier = Modifier.height(40.dp)
+private fun OnboardingTopBar(
+    currentPage: Int,
+    onSkipClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = MeshifyDesignSystem.Spacing.Md, vertical = MeshifyDesignSystem.Spacing.Xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(
+                if (currentPage == 0) R.string.ob_page_intro_title else R.string.ob_page_permissions_title
+            ),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        TextButton(
+            onClick = onSkipClick,
+            modifier = Modifier.heightIn(min = 48.dp)
         ) {
-            Row(modifier = Modifier.padding(horizontal = MeshifyDesignSystem.Spacing.Md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xs)) {
-                Icon(Icons.Default.Language, contentDescription = stringResource(R.string.ob_cd_lang_switch), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(text = if (currentLang == "ar") stringResource(R.string.ob_lang_ar) else stringResource(R.string.ob_lang_en), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        DropdownMenu(expanded = isLangMenuOpen, onDismissRequest = onLangMenuToggle, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.ob_lang_en)) }, onClick = { onLangSelected("en") }, leadingIcon = { if (currentLang == "en") Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp)) })
-            DropdownMenuItem(text = { Text(stringResource(R.string.ob_lang_ar)) }, onClick = { onLangSelected("ar") }, leadingIcon = { if (currentLang == "ar") Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp)) })
-        }
-
-        TextButton(onClick = onSkipClick, modifier = Modifier.align(Alignment.CenterEnd)) {
-            Text(text = stringResource(R.string.ob_btn_skip), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = stringResource(R.string.ob_btn_skip),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BottomNav(currentPage: Int, totalPages: Int, onPageSelected: (Int) -> Unit, onNextClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth().padding(MeshifyDesignSystem.Spacing.Lg), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Lg)) {
-        val pageIndicatorDesc = stringResource(R.string.ob_cd_page_indicator)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun OnboardingProgressLine(
+    currentPage: Int,
+    totalPages: Int,
+    modifier: Modifier = Modifier
+) {
+    val progress by animateFloatAsState(
+        targetValue = (currentPage + 1).toFloat() / totalPages.toFloat(),
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "onboarding_progress"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(progress)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OnboardingBottomBar(
+    currentPage: Int,
+    totalPages: Int,
+    onPageSelected: (Int) -> Unit,
+    onNextClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(MeshifyDesignSystem.Spacing.Lg),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Button(
+            onClick = onNextClick,
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.ob_btn_next),
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             repeat(totalPages) { index ->
+                val pageIndicatorDesc = stringResource(
+                    R.string.ob_cd_page_indicator,
+                    index + 1,
+                    totalPages
+                )
                 val isActive = index == currentPage
                 val dotWidth by animateDpAsState(
                     targetValue = if (isActive) 24.dp else 10.dp,
                     animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                    label = "page-indicator-width"
+                    label = "page-indicator-width-$index"
                 )
                 Box(
                     modifier = Modifier
-                        .size(dotWidth, 10.dp)
-                        .background(color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), shape = DxShape.Full)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onPageSelected(index) })
-                        .semantics { contentDescription = pageIndicatorDesc }
-                )
-            }
-        }
-
-        Button(
-            onClick = onNextClick,
-            shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.fillMaxWidth().height(56.dp)
-        ) {
-            Text(
-                text = if (currentPage == 2) stringResource(R.string.ob_btn_get_started) else stringResource(R.string.ob_btn_next),
-                style = MaterialTheme.typography.titleLarge
-            )
-        }
-    }
-}
-
-@Composable
-fun PermissionRequestCard(permission: PermissionInfo, onAllowClick: () -> Unit, onDenyClick: () -> Unit, onRequestDismiss: () -> Unit, modifier: Modifier = Modifier) {
-    val haptics = LocalPremiumHaptics.current
-
-    Box(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onRequestDismiss)
-    ) {
-            Surface(
-                onClick = {},
-                modifier = modifier.fillMaxWidth(0.92f).align(Alignment.BottomCenter).padding(bottom = MeshifyDesignSystem.Spacing.Xl),
-                shape = DxShape.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Lg), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(modifier = Modifier.size(80.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), shape = MeshifyDesignSystem.Shapes.IconContainer), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = when (permission.iconType) {
-                                PermissionIconType.Wifi -> Icons.Filled.Wifi
-                                PermissionIconType.Bluetooth -> Icons.AutoMirrored.Filled.BluetoothSearching
-                                PermissionIconType.Notifications -> Icons.Filled.Notifications
-                                PermissionIconType.Location -> Icons.Filled.LocationOn
-                            },
-                            contentDescription = null, modifier = Modifier.size(MeshifyDesignSystem.IconSizes.XXL), tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-
-                    Text(text = stringResource(permission.labelRes), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-
-                    Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
-
-                    InfoSection(titleRes = R.string.ob_card_why_title, pointsRes = permission.whatHappensRes, iconTint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
-                    InfoSection(titleRes = R.string.ob_card_deny_title, pointsRes = permission.ifDenyRes, iconTint = MaterialTheme.colorScheme.error)
-
-                    Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Md)) {
-                        FilledTonalButton(
-                            onClick = { haptics.perform(HapticPattern.Tick); onDenyClick() },
-                            shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.weight(1f).height(56.dp)
-                        ) {
-                            Text(text = stringResource(R.string.ob_card_deny), style = MaterialTheme.typography.labelLarge)
-                        }
-
-                        Button(
-                            onClick = { haptics.perform(HapticPattern.Pop); onAllowClick() },
-                            shapes = ButtonDefaults.shapes(),
-                            modifier = Modifier.weight(1f).height(56.dp)
-                        ) {
-                            Text(text = stringResource(R.string.ob_card_allow), style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-@Composable
-private fun InfoSection(titleRes: Int, pointsRes: List<Int>, iconTint: Color, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.fillMaxWidth(), shape = MeshifyDesignSystem.Shapes.CardSmall, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)) {
-        Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Md)) {
-            Text(text = stringResource(titleRes), style = MaterialTheme.typography.labelMedium, color = iconTint)
-            Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Xs))
-            pointsRes.forEach { pointRes ->
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xs), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = iconTint)
-                    Text(text = stringResource(pointRes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun PermissionSummaryDialog(grantedCount: Int, totalCount: Int, permissionResults: Map<String, PermissionRequestResult>, onStartClick: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
-    val haptics = LocalPremiumHaptics.current
-    val allGranted = grantedCount == totalCount
-    var showDetails by remember { mutableStateOf(false) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
-        Surface(modifier = modifier.fillMaxWidth(0.92f), shape = DxShape.Dialog, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Clover4Leaf) }
-                Box(modifier = Modifier.size(96.dp).clip(badgeShape).background(color = (if (allGranted) StatusOnline else MaterialTheme.colorScheme.error).copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-                    Icon(imageVector = if (allGranted) Icons.Default.Check else Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(44.dp), tint = if (allGranted) StatusOnline else MaterialTheme.colorScheme.error)
-                }
-
-                Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-                Text(text = stringResource(R.string.ob_summary_title), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-                Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
-                Text(text = stringResource(R.string.ob_summary_desc), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-
-                Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
-
-                Surface(shape = MeshifyDesignSystem.Shapes.CardSmall, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(MeshifyDesignSystem.Spacing.Md), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (!allGranted) {
-                            Text(text = stringResource(R.string.ob_summary_count, grantedCount, totalCount), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                            Text(text = stringResource(R.string.ob_summary_partial), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                        } else {
-                            Text(text = stringResource(R.string.ob_summary_all_granted), style = MaterialTheme.typography.titleMedium, color = StatusOnline)
-                        }
-                    }
-                }
-
-                // Expandable details
-                AnimatedVisibility(
-                    visible = showDetails,
-                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
-                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()
+                        .size(48.dp)
+                        .clip(DxShape.Full)
+                        .clickable(onClick = { onPageSelected(index) })
+                        .semantics { contentDescription = pageIndicatorDesc },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = MeshifyDesignSystem.Spacing.Md),
-                        verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xs)
-                    ) {
-                        permissionResults.forEach { (id, result) ->
-                            val perm = PermissionDefinitions.getPermissions().find { it.id == id } ?: return@forEach
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(perm.labelRes),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                val (statusText, color) = when (result) {
-                                    PermissionRequestResult.Granted -> R.string.ob_perm_granted to StatusOnline
-                                    PermissionRequestResult.Denied -> R.string.ob_perm_denied to MaterialTheme.colorScheme.error
-                                    PermissionRequestResult.DeniedPermanently -> R.string.ob_perm_denied_permanent to MaterialTheme.colorScheme.error
-                                    PermissionRequestResult.Skipped -> R.string.ob_perm_skipped to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                    PermissionRequestResult.AlreadyGranted -> R.string.ob_perm_already_granted to StatusOnline
-                                }
-                                Text(
-                                    text = stringResource(statusText),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = color
-                                )
-                            }
-                        }
-                    }
-                }
-
-                TextButton(
-                    onClick = {
-                        showDetails = !showDetails
-                        haptics.perform(HapticPattern.Tick)
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text(
-                        text = if (showDetails) stringResource(R.string.ob_summary_hide_details) else stringResource(R.string.ob_summary_view_details),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                            .size(dotWidth, 10.dp)
+                            .background(
+                                color = if (isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                },
+                                shape = DxShape.Full
+                            )
                     )
                 }
-
-                Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-
-                Button(
-                    onClick = { haptics.perform(HapticPattern.Success); onStartClick() },
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth().height(56.dp)
-                ) {
-                    Text(text = stringResource(R.string.ob_summary_start), style = MaterialTheme.typography.titleLarge)
-                }
             }
         }
-    }
-}
-
-object PermissionDefinitions {
-    fun getPermissions(): List<PermissionInfo> {
-        val permissions = mutableListOf<PermissionInfo>()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(PermissionInfo(id = "nearby_wifi", iconType = PermissionIconType.Wifi, labelRes = R.string.ob_perm_label_nearby, importanceLabelRes = R.string.ob_perm_required, isRequired = true,
-                whatHappensRes = listOf(R.string.ob_perm_nearby_why_1, R.string.ob_perm_nearby_why_2),
-                ifDenyRes = listOf(R.string.ob_perm_nearby_deny_1, R.string.ob_perm_nearby_deny_2),
-                androidPermissions = listOf(Manifest.permission.NEARBY_WIFI_DEVICES)))
-        } else {
-            permissions.add(PermissionInfo(id = "location", iconType = PermissionIconType.Location, labelRes = R.string.ob_perm_label_location, importanceLabelRes = R.string.ob_perm_required, isRequired = true,
-                whatHappensRes = listOf(R.string.ob_perm_loc_why_1, R.string.ob_perm_loc_why_2),
-                ifDenyRes = listOf(R.string.ob_perm_loc_deny_1, R.string.ob_perm_loc_deny_2),
-                androidPermissions = listOf(Manifest.permission.ACCESS_FINE_LOCATION)))
-        }
-
-        // On API 31+ (Android 12 / S) the BLE runtime permissions must be granted at
-        // runtime. On API 30 and below, the legacy BLUETOOTH / BLUETOOTH_ADMIN perms
-        // (declared in core/network/AndroidManifest.xml with maxSdkVersion=30) are
-        // install-time and granted automatically — no card needed.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permissions.add(PermissionInfo(id = "bluetooth", iconType = PermissionIconType.Bluetooth, labelRes = R.string.ob_perm_label_bt, importanceLabelRes = R.string.ob_perm_optional, isRequired = false,
-                whatHappensRes = listOf(R.string.ob_perm_bt_why_1, R.string.ob_perm_bt_why_2),
-                ifDenyRes = listOf(R.string.ob_perm_bt_deny_1, R.string.ob_perm_bt_deny_2),
-                androidPermissions = listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)))
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(PermissionInfo(id = "notifications", iconType = PermissionIconType.Notifications, labelRes = R.string.ob_perm_label_notif, importanceLabelRes = R.string.ob_perm_optional, isRequired = false,
-                whatHappensRes = listOf(R.string.ob_perm_notif_why_1, R.string.ob_perm_notif_why_2),
-                ifDenyRes = listOf(R.string.ob_perm_notif_deny_1, R.string.ob_perm_notif_deny_2),
-                androidPermissions = listOf(Manifest.permission.POST_NOTIFICATIONS)))
-        }
-
-        return permissions
     }
 }

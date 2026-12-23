@@ -1,31 +1,22 @@
 package com.p2p.meshify
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import android.os.LocaleList
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.rememberNavController
 import com.p2p.meshify.core.util.Logger
@@ -49,14 +40,7 @@ import com.p2p.meshify.feature.settings.DeveloperScreen
 import com.p2p.meshify.feature.settings.DeveloperViewModel
 import com.p2p.meshify.BuildConfig
 import com.p2p.meshify.feature.onboarding.WelcomeScreen
-import com.p2p.meshify.feature.onboarding.PermissionStatus
-import com.p2p.meshify.feature.onboarding.PermissionRequestResult
 import com.p2p.meshify.feature.onboarding.WelcomeViewModel
-import com.p2p.meshify.feature.onboarding.PermissionSummaryDialog
-import com.p2p.meshify.feature.onboarding.PermissionRequestCard
-import com.p2p.meshify.feature.onboarding.SkipConfirmationDialog
-import com.p2p.meshify.feature.onboarding.PermissionDefinitions
-import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import androidx.hilt.navigation.compose.hiltViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -66,26 +50,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
-
-private const val PERMISSION_ALREADY_GRANTED_DISPLAY_DELAY_MS = 600L
-private const val PERMISSION_RESULT_AUTO_ADVANCE_DELAY_MS = 200L // Short buffer for dialog dismissal before advancing page
-
-private fun PermissionRequestResult.toPermissionResultKey(): String = when (this) {
-    PermissionRequestResult.Granted -> "granted"
-    PermissionRequestResult.Denied -> "denied"
-    PermissionRequestResult.DeniedPermanently -> "denied_permanently"
-    PermissionRequestResult.Skipped -> "skipped"
-    PermissionRequestResult.AlreadyGranted -> "already_granted"
-}
-
-private fun String.toPermissionRequestResult(): PermissionRequestResult = when (this) {
-    "granted" -> PermissionRequestResult.Granted
-    "denied" -> PermissionRequestResult.Denied
-    "denied_permanently" -> PermissionRequestResult.DeniedPermanently
-    "skipped" -> PermissionRequestResult.Skipped
-    "already_granted" -> PermissionRequestResult.AlreadyGranted
-    else -> PermissionRequestResult.Denied
-}
 
 /**
  * Main entry point of the Meshify application.
@@ -99,39 +63,6 @@ class MainActivity : ComponentActivity() {
 
     private val pendingDraftForPeer = mutableMapOf<String, String>()
     private var lastLaunchDraft: String? = null
-
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        if (permissions.entries.all { it.value }) {
-            Logger.i("MainActivity -> All permissions granted")
-            startAppService()
-        } else {
-            Logger.w("MainActivity -> Some permissions denied")
-            // App still works with LAN-only mode; BLE features will be limited
-            startAppService()
-        }
-    }
-
-    // Callback for onboarding permission requests
-    var permissionResultCallback: ((Map<String, Boolean>) -> Unit)? = null
-        internal set
-
-    private val onboardingPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        permissionResultCallback?.invoke(results)
-        permissionResultCallback = null
-    }
-
-    /**
-     * Request specific permissions from the onboarding flow.
-     * Returns results via the callback.
-     */
-    private fun requestSpecificPermissions(permissions: List<String>) {
-        if (permissions.isEmpty()) return
-        onboardingPermissionLauncher.launch(permissions.toTypedArray())
-    }
 
     override fun attachBaseContext(newBase: Context) {
         // Must resolve synchronously here: getApplication() is still null during attach,
@@ -212,20 +143,11 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 val effectiveStart = startDestination ?: Screen.Home
 
-                                // Move the permission request into a UserIntent-gated point: only
-                                // requested after onboarding completes and the user navigates to a
-                                // feature that actually needs a permission. The eager post-onCreate
-                                // prompt was removed because it popped up before any user action,
-                                // making Android's "Allow only while using the app" negative state
-                                // stick on the home screen.
                                 LaunchedEffect(effectiveStart) {
-                                    val completed = try {
-                                        app.settingsRepository.hasCompletedOnboarding.first()
-                                    } catch (e: Exception) {
-                                        true
-                                    }
-                                    if (completed && effectiveStart == Screen.Home) {
-                                        checkAndRequestPermissions()
+                                    if (effectiveStart == Screen.Home) {
+                                        // Returning users reach Home without going through
+                                        // onboarding, so the foreground service must start here.
+                                        startAppService()
                                     }
                                 }
 
@@ -363,15 +285,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOnboardingRoute = {
                                         OnboardingRoute(
-                                            activity = this@MainActivity,
                                             settingsRepository = app.settingsRepository,
                                             onNavigateToHome = {
                                                 navController.navigate(Screen.Home) {
                                                     popUpTo(Screen.Onboarding) { inclusive = true }
                                                 }
-                                            },
-                                            onRequestPermissions = { perms ->
-                                                requestSpecificPermissions(perms)
                                             },
                                             onStartService = {
                                                 startAppService()
@@ -399,234 +317,38 @@ class MainActivity : ComponentActivity() {
         MeshForegroundService.start(this)
     }
 
-    private fun checkAndRequestPermissions() {
-        val permissions = mutableListOf(
-            Manifest.permission.ACCESS_WIFI_STATE,
-            Manifest.permission.CHANGE_WIFI_STATE,
-            Manifest.permission.CHANGE_WIFI_MULTICAST_STATE,
-            Manifest.permission.ACCESS_NETWORK_STATE
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-            permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
-        }
-        // Android 12+ (API 31): Request BLE runtime permissions
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
-            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-            permissions.add(Manifest.permission.BLUETOOTH_ADVERTISE)
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        val missing = permissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            requestPermissionLauncher.launch(missing.toTypedArray())
-        } else {
-            startAppService()
-        }
-    }
 }
 
 /**
- * Onboarding flow composable.
- * 3 pages: Welcome → How It Works → Permissions.
- * Handles language switching, permission requests, and navigation.
+ * Onboarding route: two pages (Intro, then Permissions). Finishing or
+ * confirming Skip saves completion, starts the foreground service, and
+ * navigates Home exactly once. No permission is requested automatically
+ * after onboarding.
  */
 @Composable
 private fun OnboardingRoute(
-    activity: MainActivity,
     settingsRepository: com.p2p.meshify.domain.repository.ISettingsRepository,
     onNavigateToHome: () -> Unit,
-    onRequestPermissions: (List<String>) -> Unit,
     onStartService: () -> Unit
 ) {
     val onboardingViewModel: WelcomeViewModel = hiltViewModel()
-    val permissions = PermissionDefinitions.getPermissions()
     val scope = rememberCoroutineScope()
+    var finished by remember { mutableStateOf(false) }
 
-    // Hoist LocalContext to top level
-    val context = LocalContext.current
-
-    // Language: "en" or "ar"
-    val currentLang by settingsRepository.appLanguage.collectAsState(initial = "en")
-
-    // Permission flow state
-    var isPermissionFlowActive by rememberSaveable { mutableStateOf(false) }
-    var currentPermissionIndex by rememberSaveable { mutableStateOf(0) }
-    val permissionResults = rememberSaveable(
-        saver = listSaver<SnapshotStateMap<String, PermissionRequestResult>, String>(
-            save = { map -> map.flatMap { (k, v) -> listOf(k, v.toPermissionResultKey()) } },
-            restore = { list ->
-                mutableStateMapOf<String, PermissionRequestResult>().apply {
-                    for (i in list.indices step 2) {
-                        this[list[i]] = list[i + 1].toPermissionRequestResult()
-                    }
-                }
-            }
-        )
-    ) { mutableStateMapOf() }
-    var advanceTrigger by remember { mutableIntStateOf(0) }
-    var showSummaryDialog by rememberSaveable { mutableStateOf(false) }
-    var showSkipConfirm by rememberSaveable { mutableStateOf(false) }
-
-    // Wire permission result callback from Activity — single persistent callback
-    DisposableEffect(activity) {
-        val callback: (Map<String, Boolean>) -> Unit = { results ->
-            val currentPerm = permissions.getOrNull(currentPermissionIndex)
-            if (currentPerm != null) {
-                val isGranted = results.values.all { it }
-                permissionResults[currentPerm.id] = if (isGranted) {
-                    PermissionRequestResult.Granted
-                } else {
-                    val wasDeniedPermanently = currentPerm.androidPermissions.any { p ->
-                        results[p] == false && !activity.shouldShowRequestPermissionRationale(p)
-                    }
-                    if (wasDeniedPermanently) {
-                        PermissionRequestResult.DeniedPermanently
-                    } else {
-                        PermissionRequestResult.Denied
-                    }
-                }
-                advanceTrigger++
-            }
-        }
-        activity.permissionResultCallback = callback
-        onDispose {
-            activity.permissionResultCallback = null
+    fun finish() {
+        if (finished) return
+        finished = true
+        scope.launch {
+            // Navigate only after the completion write and service start finish;
+            // navigating first pops this route and cancels its composition scope.
+            settingsRepository.setOnboardingCompleted()
+            onStartService()
+            onNavigateToHome()
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        WelcomeScreen(
-            viewModel = onboardingViewModel,
-            currentLang = currentLang,
-            onLangChange = { newLang ->
-                scope.launch {
-                    settingsRepository.setAppLanguage(newLang)
-                    activity.recreate()
-                }
-            },
-            permissionStatuses = permissions.associate {
-                val res = permissionResults[it.id]
-                it.id to when (res) {
-                    PermissionRequestResult.Granted -> PermissionStatus.Granted
-                    PermissionRequestResult.Denied -> PermissionStatus.Denied
-                    PermissionRequestResult.DeniedPermanently -> PermissionStatus.DeniedPermanently
-                    PermissionRequestResult.AlreadyGranted -> PermissionStatus.AlreadyGranted
-                    PermissionRequestResult.Skipped -> PermissionStatus.Skipped
-                    else -> PermissionStatus.NotAsked
-                }
-            },
-            onNextClick = {
-                // Page 3 "Get Started" → start permission flow
-                isPermissionFlowActive = true
-                currentPermissionIndex = 0
-            },
-            onSkipClick = {
-                showSkipConfirm = true
-            }
-        )
-
-        // Permission flow: show cards one by one
-        if (isPermissionFlowActive && currentPermissionIndex < permissions.size) {
-            val perm = permissions[currentPermissionIndex]
-
-            // Check if already granted
-            val alreadyGranted = perm.androidPermissions.all { pid ->
-                android.content.pm.PackageManager.PERMISSION_GRANTED ==
-                    context.checkSelfPermission(pid)
-            }
-
-            if (alreadyGranted) {
-                LaunchedEffect(perm.id) {
-                    permissionResults[perm.id] = PermissionRequestResult.AlreadyGranted
-                    kotlinx.coroutines.delay(PERMISSION_ALREADY_GRANTED_DISPLAY_DELAY_MS)
-                    currentPermissionIndex++
-                    // If we reached the end of the flow, show the summary dialog
-                    if (currentPermissionIndex >= permissions.size) {
-                        isPermissionFlowActive = false
-                        showSummaryDialog = true
-                    }
-                }
-            } else {
-                PermissionRequestCard(
-                    permission = perm,
-                    onAllowClick = {
-                        onRequestPermissions(perm.androidPermissions)
-                    },
-                    onDenyClick = {
-                        permissionResults[perm.id] = PermissionRequestResult.Denied
-                        advanceTrigger++
-                    },
-                    onRequestDismiss = {
-                        isPermissionFlowActive = false
-                        showSummaryDialog = true
-                    }
-                )
-            }
-        }
-
-        // Auto-advance after permission result
-        LaunchedEffect(advanceTrigger) {
-            if (advanceTrigger > 0) {
-                kotlinx.coroutines.delay(PERMISSION_RESULT_AUTO_ADVANCE_DELAY_MS)
-                if (currentPermissionIndex < permissions.size) {
-                    currentPermissionIndex++
-                }
-                // If we reached the end, show summary
-                if (currentPermissionIndex >= permissions.size) {
-                    isPermissionFlowActive = false
-                    showSummaryDialog = true
-                }
-            }
-        }
-    }
-
-    // Show summary when all permissions processed
-    if (showSummaryDialog) {
-        val grantedCount = permissionResults.count {
-            it.value == PermissionRequestResult.Granted || it.value == PermissionRequestResult.AlreadyGranted
-        }
-        PermissionSummaryDialog(
-            grantedCount = grantedCount,
-            totalCount = permissions.size,
-            permissionResults = permissionResults.toMap(),
-            onStartClick = {
-                activity.lifecycleScope.launch {
-                    settingsRepository.setOnboardingCompleted()
-                    onStartService()
-                }
-                onNavigateToHome()
-            },
-            onDismiss = {
-                showSummaryDialog = false
-            }
-        )
-    }
-
-    // Skip confirmation
-    if (showSkipConfirm) {
-        SkipConfirmationDialog(
-            onStayClick = { showSkipConfirm = false },
-            onLeaveClick = {
-                showSkipConfirm = false
-                isPermissionFlowActive = false
-                // Mark all remaining unprocessed permissions as Skipped
-                for (i in currentPermissionIndex until permissions.size) {
-                    val perm = permissions[i]
-                    if (perm.id !in permissionResults) {
-                        permissionResults[perm.id] = PermissionRequestResult.Skipped
-                    }
-                }
-                activity.lifecycleScope.launch {
-                    settingsRepository.setOnboardingCompleted()
-                    onStartService()
-                }
-                onNavigateToHome()
-            }
-        )
-    }
+    WelcomeScreen(
+        viewModel = onboardingViewModel,
+        onFinish = { finish() }
+    )
 }

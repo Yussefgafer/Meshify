@@ -620,4 +620,21 @@
     <string name="content_desc_error_icon">Error</string>
     <string name="content_desc_retry">Retry</string>
     <string name="content_desc_qr_code">QR Code for verification</string>
+
+    <!-- Permissions (shared by onboarding and Settings) -->
+    <string name="settings_section_permissions">Permissions</string>
+    <string name="permissions_group_required">Required</string>
+    <string name="permissions_group_optional">Recommended</string>
+    <string name="permission_nearby_title">Nearby devices</string>
+    <string name="permission_nearby_desc">Find and connect to nearby Meshify devices over Wi-Fi</string>
+    <string name="permission_location_title">Location</string>
+    <string name="permission_location_desc">Find nearby devices on your local network</string>
+    <string name="permission_bluetooth_title">Bluetooth</string>
+    <string name="permission_bluetooth_desc">Discover and connect to nearby devices over Bluetooth</string>
+    <string name="permission_notifications_title">Notifications</string>
+    <string name="permission_notifications_desc">Get notified about new messages</string>
+    <string name="permission_grant">Grant</string>
+    <string name="permission_granted">Granted</string>
+    <string name="permission_open_settings">Settings</string>
+    <string name="permission_denied_retry">Denied. Tap Grant to try again.</string>
 </resources>

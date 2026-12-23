@@ -239,6 +239,7 @@ fun SettingsScreen(
             AppearanceSection(state = state, viewModel = viewModel, haptics = haptics)
             PrivacySection(state = state, viewModel = viewModel, haptics = haptics)
             NetworkSection(state = state, viewModel = viewModel, haptics = haptics)
+            PermissionsSection()
             AppSettingsSection(
                 state = state,
                 viewModel = viewModel,
