@@ -109,6 +109,12 @@ object AppConfig {
         const val QUOTE_PADDING_V_DP = 6
         const val REACTION_PADDING_H_DP = 10
         const val REACTION_PADDING_V_DP = 4
+        const val ACTION_MENU_MARGIN_DP = 12
+        const val ACTION_MENU_GAP_DP = 8
+        const val ACTION_MENU_WIDTH_DP = 216
+        const val ACTION_MENU_BUTTON_HEIGHT_DP = 48
+        const val ACTION_MENU_GROUP_SEAM_DP = 2
+        const val ACTION_MENU_TAIL_DP = 8
         const val MISSING_MEDIA_ICON_DP = 24
         const val MISSING_MEDIA_GAP_DP = 8
         const val MISSING_MEDIA_PADDING_DP = 16

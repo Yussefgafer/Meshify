@@ -1,11 +1,17 @@
 package com.p2p.meshify.core.ui.designsystem.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -15,15 +21,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
+import kotlin.math.roundToInt
 
 /**
  * The app's one inline choice control: connected, icon-only toggle buttons.
@@ -95,10 +108,10 @@ fun <T> DxInlineOptionGroup(
 }
 
 /**
- * Inline quick-reaction group under a chat message. It reuses the same connected
- * MD3E toggle language as [DxInlineOptionGroup]: filled `secondaryContainer` for
- * the active reaction, no white selection, and shapes that morph toward the pill
- * on press. Re-tapping the active reaction clears it, matching the reaction badge.
+ * Quick-reaction row for a chat message. Each emoji is its own compact control
+ * and the row scrolls horizontally, so a narrow menu card never squeezes the
+ * options together. The active reaction gets a `secondaryContainer` fill and
+ * re-tapping it clears the reaction.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -109,41 +122,63 @@ fun DxReactionPicker(
     onSelect: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    // A narrow card hides later options: bring an already-selected reaction
+    // into view so its highlight is visible when the row opens.
+    LaunchedEffect(selected, options) {
+        val index = options.indexOf(selected)
+        if (index >= 0) {
+            val step =
+                with(density) {
+                    (AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp + MeshifyDesignSystem.Spacing.Xxs).toPx()
+                }
+            scrollState.scrollTo((index * step).roundToInt())
+        }
+    }
     Row(
-        modifier = modifier.selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        modifier = modifier.horizontalScroll(scrollState),
+        horizontalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xxs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        options.forEachIndexed { index, option ->
+        options.forEach { option ->
             val isSelected = option == selected
-            ToggleButton(
-                checked = isSelected,
-                onCheckedChange = { onSelect(if (isSelected) null else option) },
-                shapes =
-                    when {
-                        options.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    },
-                colors =
-                    ToggleButtonDefaults.colors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
+            val containerColor by
+                animateColorAsState(
+                    targetValue =
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                    label = "reactionContainer",
+                )
+            Box(
                 modifier =
                     Modifier
-                        .heightIn(min = AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
-                        // ToggleButton's own toggle semantics announce the
-                        // checked state; forcing RadioButton would claim a
-                        // non-deselectable control even though re-tapping clears.
-                        .semantics(mergeDescendants = true) {
+                        .size(AppConfig.SettingsUi.MIN_TAP_TARGET_DP.dp)
+                        .clip(MeshifyDesignSystem.Shapes.CardSmall)
+                        .background(containerColor)
+                        .toggleable(
+                            value = isSelected,
+                            role = Role.Checkbox,
+                            onValueChange = { onSelect(if (isSelected) null else option) },
+                        ).semantics(mergeDescendants = true) {
                             contentDescription = labelOf(option)
                         },
+                contentAlignment = Alignment.Center,
             ) {
-                Text(option, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = option,
+                    style = MaterialTheme.typography.titleLarge,
+                    color =
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                )
             }
         }
     }

@@ -26,11 +26,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -120,14 +126,10 @@ fun MessageList(
     mediaAvailability: Map<String, Boolean> = emptyMap(),
     peerName: String,
     listState: LazyListState = rememberLazyListState(),
-    onLongClick: (MessageEntity) -> Unit,
-    onClick: (MessageEntity) -> Unit,
-    onDoubleClick: (MessageEntity) -> Unit = {},
+    onLongClick: (MessageEntity, Rect) -> Unit,
+    onClick: (MessageEntity, Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReaction: (String, String?) -> Unit,
-    reactionPickerFor: String? = null,
-    reactionOptions: List<String> = emptyList(),
-    reactionLabels: Map<String, String> = emptyMap(),
     jumpTargetId: String? = null,
     jumpToken: Long = 0L,
     onJumpFailed: () -> Unit = {},
@@ -256,12 +258,8 @@ fun MessageList(
                     peerName = peerName,
                     onLongClick = onLongClick,
                     onClick = onClick,
-                    onDoubleClick = onDoubleClick,
                     onImageClick = onImageClick,
                     onReaction = onReaction,
-                    reactionPickerFor = reactionPickerFor,
-                    reactionOptions = reactionOptions,
-                    reactionLabels = reactionLabels,
                     jumpTargetId = jumpTargetId,
                     onCancelUpload = onCancelUpload,
                 )
@@ -281,14 +279,10 @@ private fun LazyListScope.messageItems(
     transportUsed: Map<String, TransportType>,
     mediaAvailability: Map<String, Boolean>,
     peerName: String,
-    onLongClick: (MessageEntity) -> Unit,
-    onClick: (MessageEntity) -> Unit,
-    onDoubleClick: (MessageEntity) -> Unit,
+    onLongClick: (MessageEntity, Rect) -> Unit,
+    onClick: (MessageEntity, Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReaction: (String, String?) -> Unit,
-    reactionPickerFor: String?,
-    reactionOptions: List<String>,
-    reactionLabels: Map<String, String>,
     jumpTargetId: String?,
     onCancelUpload: (String) -> Unit,
 ) {
@@ -309,7 +303,6 @@ private fun LazyListScope.messageItems(
                 isJumpHighlighted = message.id == jumpTargetId,
                 onClick = onClick,
                 onLongClick = onLongClick,
-                onDoubleClick = onDoubleClick,
             )
         } else {
             MessageBubble(
@@ -321,15 +314,10 @@ private fun LazyListScope.messageItems(
                 uploadProgress = uploadProgressMap[message.id],
                 transportType = transportUsed[message.id],
                 mediaAvailable = mediaAvailability[message.id] ?: true,
-                onLongClick = { onLongClick(message) },
-                onClick = { onClick(message) },
-                onDoubleClick = { onDoubleClick(message) },
+                onLongClick = { rect -> onLongClick(message, rect) },
+                onClick = { rect -> onClick(message, rect) },
                 onImageClick = onImageClick,
                 onReactionClick = { reaction -> onReaction(message.id, reaction) },
-                showReactionPicker = message.id == reactionPickerFor,
-                reactionOptions = reactionOptions,
-                reactionLabels = reactionLabels,
-                onReactionSelected = { reaction -> onReaction(message.id, reaction) },
                 isJumpHighlighted = message.id == jumpTargetId,
                 onCancelUpload = onCancelUpload,
             )
@@ -340,10 +328,9 @@ private fun LazyListScope.messageItems(
 
 /**
  * Centered standalone marker for a message that failed decryption. It is a
- * message row like any other: the same click, long-click and double-click
- * handlers are wired so the context menu (copy, delete, reply) and selection
- * still work. No reaction picker is offered because the pill has no surface
- * to render one on.
+ * message row like any other: the same click and long-click handlers are wired
+ * so the action card and selection still work. The card omits reactions for
+ * failed decryption because the pill has no surface to render one on.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -351,18 +338,17 @@ private fun MessageFailurePill(
     message: MessageEntity,
     isSelected: Boolean,
     isJumpHighlighted: Boolean,
-    onClick: (MessageEntity) -> Unit,
-    onLongClick: (MessageEntity) -> Unit,
-    onDoubleClick: (MessageEntity) -> Unit,
+    onClick: (MessageEntity, Rect) -> Unit,
+    onLongClick: (MessageEntity, Rect) -> Unit,
 ) {
+    var pillBounds by remember { mutableStateOf(Rect.Zero) }
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = { onClick(message) },
-                    onLongClick = { onLongClick(message) },
-                    onDoubleClick = { onDoubleClick(message) },
+                    onClick = { onClick(message, pillBounds) },
+                    onLongClick = { onLongClick(message, pillBounds) },
                 ),
         contentAlignment = Alignment.Center,
     ) {
@@ -380,7 +366,10 @@ private fun MessageFailurePill(
                 } else {
                     MaterialTheme.colorScheme.onErrorContainer
                 },
-            modifier = Modifier.testTag("message_failure_state"),
+            modifier =
+                Modifier
+                    .onGloballyPositioned { pillBounds = it.boundsInWindow() }
+                    .testTag("message_failure_state"),
         ) {
             Text(
                 text = stringResource(R.string.chat_message_decryption_failed),

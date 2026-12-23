@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +106,7 @@ import com.p2p.meshify.feature.chat.components.ScrollToFAB
 import com.p2p.meshify.feature.chat.components.SelectionModeTopBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -146,7 +148,7 @@ internal fun stripSentPrefix(
  * - [ChatInputBar] — text input + media staging
  * - [MessageList] — LazyColumn with messages and theme-driven enter animations
  * - [ScrollToFAB] — scroll-to-bottom floating action button
- * - [ChatContextMenu] — long-press message action sheet
+ * - [ChatContextMenu] — single-tap message action card
  * - [BackConfirmationDialog] — unsaved draft back navigation confirmation
  * - [DeleteConfirmationDialog] — message deletion confirmation
  * - [KeyChangeConfirmationDialog] — peer key change confirmation
@@ -176,8 +178,8 @@ fun ChatScreen(
     val searchFocusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboardManager.current
     var menuMessage by remember { mutableStateOf<MessageEntity?>(null) }
+    var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     var selectedFullImage by remember { mutableStateOf<String?>(null) }
-    var reactionPickerFor by remember { mutableStateOf<String?>(null) }
 
     // Stored reaction values are the existing emoji protocol strings; the
     // visible labels come from resources so TalkBack reads a localized name.
@@ -197,17 +199,38 @@ fun ChatScreen(
             reactionOptions[3] to stringResource(R.string.chat_reaction_surprise_label),
             reactionOptions[4] to stringResource(R.string.chat_reaction_wave_label),
         )
-    // A deleted message must not leave a picker anchored to a tombstone.
+    // Keep the menu's entity current so reactions and deletion state shown in
+    // the card reflect the message, and drop the anchor if it becomes a tombstone.
     LaunchedEffect(uiState.messages) {
-        val id = reactionPickerFor
-        if (id != null && uiState.messages.none { it.id == id && !it.isDeletedForMe && !it.isDeletedForEveryone }) {
-            reactionPickerFor = null
+        val id = menuMessage?.id
+        if (id != null) {
+            val current = uiState.messages.firstOrNull { it.id == id && !it.isDeletedForMe }
+            if (current == null) {
+                menuMessage = null
+                menuAnchor = null
+            } else if (current != menuMessage) {
+                menuMessage = current
+            }
         }
     }
-    // Search and selection mode replace the list: never leave an invisible
-    // picker that would silently consume the first Back press.
+    // Any list movement invalidates the tap-time anchor, including programmatic
+    // auto-scroll when a new message arrives.
+    LaunchedEffect(menuMessage?.id) {
+        if (menuMessage != null) {
+            snapshotFlow { listState.isScrollInProgress }
+                .filter { it }
+                .collect {
+                    menuMessage = null
+                    menuAnchor = null
+                }
+        }
+    }
+    // Search and selection mode replace the list: never leave a stale menu.
     LaunchedEffect(isSearching, selectedMessages.isNotEmpty()) {
-        if (isSearching || selectedMessages.isNotEmpty()) reactionPickerFor = null
+        if (isSearching || selectedMessages.isNotEmpty()) {
+            menuMessage = null
+            menuAnchor = null
+        }
     }
     var searchTextField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
@@ -468,7 +491,6 @@ fun ChatScreen(
         pendingDeleteAction != null ||
             menuMessage != null ||
             selectedFullImage != null ||
-            reactionPickerFor != null ||
             showBackConfirmationDialog ||
             uiState.pendingKeyChange
     BackHandler(enabled = !hasOverlay) { requestBack() }
@@ -478,11 +500,6 @@ fun ChatScreen(
     // the image instead of being swallowed by the disabled screen handler.
     BackHandler(enabled = selectedFullImage != null) {
         selectedFullImage = null
-    }
-
-    // The inline reaction row is not a modal: back closes just the picker.
-    BackHandler(enabled = reactionPickerFor != null && selectedFullImage == null) {
-        reactionPickerFor = null
     }
 
     Scaffold(
@@ -781,31 +798,22 @@ fun ChatScreen(
                         listState = listState,
                         attachmentsByGroupId = uiState.attachmentsByGroupId,
                         replyById = uiState.replyById,
-                        onLongClick = { message ->
-                            haptics.perform(HapticPattern.Pop)
-                            if (selectedMessages.isEmpty()) {
-                                menuMessage = message
-                            } else {
-                                viewModel.toggleMessageSelection(message.id)
-                            }
-                        },
-                        onClick = { message ->
+                        onLongClick = { message, anchor ->
                             if (selectedMessages.isNotEmpty()) {
                                 viewModel.toggleMessageSelection(message.id)
-                            } else if (reactionPickerFor != null) {
-                                reactionPickerFor = null
+                            } else {
+                                haptics.perform(HapticPattern.Pop)
+                                menuMessage = message
+                                menuAnchor = anchor
                             }
                         },
-                        onDoubleClick = { message ->
-                            // A failure pill renders no reaction picker, so setting
-                            // reactionPickerFor would leave an invisible overlay that
-                            // swallows the first Back press (see the BackHandler above).
-                            if (selectedMessages.isEmpty() &&
-                                message.failureState == null &&
-                                !message.isDeletedForMe && !message.isDeletedForEveryone
-                            ) {
-                                haptics.perform(HapticPattern.Selection)
-                                reactionPickerFor = message.id
+                        onClick = { message, anchor ->
+                            if (selectedMessages.isNotEmpty()) {
+                                viewModel.toggleMessageSelection(message.id)
+                            } else {
+                                haptics.perform(HapticPattern.Tick)
+                                menuMessage = message
+                                menuAnchor = anchor
                             }
                         },
                         onImageClick = { imagePath ->
@@ -815,11 +823,7 @@ fun ChatScreen(
                         onReaction = { messageId, reaction ->
                             haptics.perform(HapticPattern.Tick)
                             viewModel.addReaction(messageId, reaction)
-                            reactionPickerFor = null
                         },
-                        reactionPickerFor = reactionPickerFor,
-                        reactionOptions = reactionOptions,
-                        reactionLabels = reactionLabels,
                         jumpTargetId = uiState.jumpTargetId,
                         jumpToken = uiState.jumpToken,
                         onJumpFailed = viewModel::reportJumpFailed,
@@ -847,15 +851,24 @@ fun ChatScreen(
         }
     }
 
-    // Context menu for long-pressed message
+    // Context menu for the tapped message
     ChatContextMenu(
         message = menuMessage,
-        onCopy = { viewModel.copyMessageToClipboard(clipboard, it) },
-        onDismiss = { menuMessage = null },
-        onReply = { msg -> viewModel.setReplyTo(msg) },
-        onDeleteForMe = { msgId ->
-            pendingDeleteAction = DeleteAction.Single(msgId, DeleteType.DELETE_FOR_ME)
+        anchorBounds = menuAnchor,
+        reactionOptions = reactionOptions,
+        reactionLabels = reactionLabels,
+        onReactionSelected = { message, reaction ->
+            haptics.perform(HapticPattern.Tick)
+            viewModel.addReaction(message.id, reaction)
+            menuMessage = null
+            menuAnchor = null
         },
+        onCopy = { messageId -> viewModel.copyMessageToClipboard(clipboard, messageId) },
+        onDismiss = {
+            menuMessage = null
+            menuAnchor = null
+        },
+        onReply = { msg -> viewModel.setReplyTo(msg) },
         onDeleteForEveryone = { msgId ->
             pendingDeleteAction = DeleteAction.Single(msgId, DeleteType.DELETE_FOR_EVERYONE)
         },

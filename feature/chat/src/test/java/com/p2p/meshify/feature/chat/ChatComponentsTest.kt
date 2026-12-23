@@ -85,7 +85,7 @@ class ChatComponentsTest {
                     message = msg,
                     attachments = emptyList(),
                     peerName = "Ahmed",
-                    onLongClick = {},
+                    onLongClick = { _ -> },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
                     onCancelUpload = {},
@@ -112,7 +112,7 @@ class ChatComponentsTest {
                     message = msg,
                     attachments = emptyList(),
                     peerName = "P",
-                    onLongClick = {},
+                    onLongClick = { _ -> },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
                     onCancelUpload = {},
@@ -155,8 +155,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "P",
-                    onLongClick = {},
-                    onClick = {},
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
                     onCancelUpload = {},
@@ -194,8 +194,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "P",
-                    onLongClick = { longClickedId = it.id },
-                    onClick = { clickedId = it.id },
+                    onLongClick = { message, _ -> longClickedId = message.id },
+                    onClick = { message, _ -> clickedId = message.id },
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
                     onCancelUpload = {},
@@ -224,7 +224,7 @@ class ChatComponentsTest {
                     replyMessage = reply,
                     attachments = emptyList(),
                     peerName = "P",
-                    onLongClick = {},
+                    onLongClick = { _ -> },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
                     onCancelUpload = {},
@@ -275,7 +275,7 @@ class ChatComponentsTest {
                     message = msg,
                     attachments = emptyList(),
                     peerName = "Ahmed",
-                    onLongClick = {},
+                    onLongClick = { _ -> },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
                     uploadProgress = 45,
@@ -288,13 +288,13 @@ class ChatComponentsTest {
         assertEquals("upload-1", cancelledId)
     }
 
-    @Test fun `MessageBubble double click invokes callback`() {
+    @Test fun `MessageBubble single tap forwards click with bubble bounds`() {
         val msg =
             MessageEntity(
-                id = "dc",
+                id = "tap",
                 chatId = "c",
                 senderId = "me",
-                text = "Double tap me",
+                text = "Tap me",
                 timestamp = System.currentTimeMillis(),
                 isFromMe = true,
                 status = MessageStatus.SENT,
@@ -306,19 +306,21 @@ class ChatComponentsTest {
                     message = msg,
                     attachments = emptyList(),
                     peerName = "Ahmed",
-                    onLongClick = {},
-                    onDoubleClick = { calls++ },
+                    onLongClick = { _ -> },
+                    onClick = { _ -> calls++ },
                     onImageClick = {},
                     onReactionClick = { _: String? -> },
                     onCancelUpload = {},
                 )
             }
         }
-        rule.onNodeWithText("Double tap me").performTouchInput { doubleClick() }
-        assertEquals(1, calls)
+        rule.onNodeWithText("Tap me").performTouchInput { click() }
+        // combinedClickable postpones onClick past the double-tap timeout.
+        rule.mainClock.advanceTimeBy(401)
+        rule.runOnIdle { assertEquals(1, calls) }
     }
 
-    @Test fun `MessageBubble reaction picker selects a reaction and clears the active one`() {
+    @Test fun `ChatContextMenu reaction picker selects a reaction and clears the active one`() {
         val msg =
             MessageEntity(
                 id = "rp",
@@ -333,18 +335,16 @@ class ChatComponentsTest {
         var currentReaction by mutableStateOf<String?>(null)
         rule.setContent {
             DxTestThemeChat {
-                MessageBubble(
+                ChatContextMenu(
                     message = msg.copy(reaction = currentReaction),
-                    attachments = emptyList(),
-                    peerName = "Ahmed",
-                    onLongClick = {},
-                    onImageClick = {},
-                    onReactionClick = { _: String? -> },
-                    onCancelUpload = {},
-                    showReactionPicker = true,
+                    anchorBounds = androidx.compose.ui.geometry.Rect(0f, 0f, 100f, 100f),
                     reactionOptions = listOf("👍", "❤️"),
                     reactionLabels = mapOf("👍" to "Thumbs up", "❤️" to "Heart"),
-                    onReactionSelected = { selected = it },
+                    onReactionSelected = { _, reaction -> selected = reaction },
+                    onCopy = {},
+                    onDismiss = {},
+                    onReply = {},
+                    onDeleteForEveryone = {},
                 )
             }
         }
@@ -356,6 +356,42 @@ class ChatComponentsTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("Thumbs up").performClick()
         assertEquals(null, selected)
+
+        rule.onNodeWithContentDescription("Reply").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Copy").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Delete for Everyone").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Delete for Me").assertDoesNotExist()
+    }
+
+    @Test fun `ChatContextMenu hides copy on a textless message`() {
+        val msg =
+            MessageEntity(
+                id = "media-only",
+                chatId = "c",
+                senderId = "me",
+                text = null,
+                timestamp = System.currentTimeMillis(),
+                isFromMe = true,
+                status = MessageStatus.SENT,
+            )
+        rule.setContent {
+            DxTestThemeChat {
+                ChatContextMenu(
+                    message = msg,
+                    anchorBounds = androidx.compose.ui.geometry.Rect(0f, 0f, 100f, 100f),
+                    reactionOptions = listOf("👍"),
+                    reactionLabels = mapOf("👍" to "Thumbs up"),
+                    onReactionSelected = { _, _ -> },
+                    onCopy = {},
+                    onDismiss = {},
+                    onReply = {},
+                    onDeleteForEveryone = {},
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Copy").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Reply").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Delete for Everyone").assertIsDisplayed()
     }
 
     @Test fun `DeleteConfirmationDialog single shows`() {
@@ -425,8 +461,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "Ahmed",
-                    onLongClick = {},
-                    onClick = {},
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
                     onCancelUpload = {},
@@ -460,8 +496,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "P",
-                    onLongClick = {},
-                    onClick = {},
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
                     onImageClick = {},
                     onReaction = { _: String, _: String? -> },
                     onCancelUpload = {},
@@ -494,8 +530,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "Ahmed",
-                    onLongClick = {},
-                    onClick = {},
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
                     onImageClick = {},
                     onReaction = { _, _ -> },
                     onCancelUpload = {},
@@ -528,8 +564,8 @@ class ChatComponentsTest {
                     uploadProgressMap = emptyMap(),
                     transportUsed = emptyMap(),
                     peerName = "Ahmed",
-                    onLongClick = {},
-                    onClick = {},
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
                     onImageClick = {},
                     onReaction = { _, _ -> },
                     onCancelUpload = {},
@@ -623,7 +659,7 @@ class ChatComponentsTest {
                         message = msg,
                         attachments = emptyList(),
                         peerName = "P",
-                        onLongClick = {},
+                        onLongClick = { _ -> },
                         onImageClick = {},
                         onReactionClick = { _: String? -> },
                         onCancelUpload = {},

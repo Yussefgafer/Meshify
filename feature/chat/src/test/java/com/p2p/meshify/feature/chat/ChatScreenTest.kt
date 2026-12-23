@@ -250,7 +250,7 @@ class ChatScreenTest {
         compose.onNodeWithText("Ahmed").assertIsDisplayed()
     }
 
-    @Test fun `double tap on failed message does not swallow the first back press`() {
+    @Test fun `tap on failed message opens actions without reactions and keeps back from leaving the screen`() {
         val vm = createVm()
         injectChatState(
             vm,
@@ -282,27 +282,33 @@ class ChatScreenTest {
 
         compose
             .onNodeWithTag("message_failure_state", useUnmergedTree = true)
-            .performTouchInput { doubleClick() }
+            .performTouchInput { click() }
         // combinedClickable postpones onClick by doubleTapTimeoutMillis (300ms);
         // the test clock must pass that window before the handlers run.
         compose.mainClock.advanceTimeBy(401)
         compose.runOnIdle { }
 
-        // A failure marker renders no reaction picker, so no overlay may exist.
         compose.onNodeWithContentDescription("Thumbs up").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Copy").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Delete for Everyone").assertIsDisplayed()
 
-        // The first Back press must reach the screen: an overlay-only reaction
-        // picker handler anchored to the failure marker would swallow it.
         val dispatcher =
             requireNotNull(backDispatcher) {
                 "no OnBackPressedDispatcher owner found in the composition"
             }
         compose.runOnUiThread { dispatcher.onBackPressed() }
         compose.runOnIdle { }
+        org.junit.Assert.assertEquals(0, backPresses)
+
+        // Once the menu is dismissed, Back reaches the screen again.
+        compose.onNodeWithContentDescription("Reply").performClick()
+        compose.runOnIdle { }
+        compose.runOnUiThread { dispatcher.onBackPressed() }
+        compose.runOnIdle { }
         org.junit.Assert.assertEquals(1, backPresses)
     }
 
-    @Test fun `double tap on regular message opens the reaction picker`() {
+    @Test fun `single tap on regular message opens the anchored action card`() {
         val vm = createVm()
         injectChatState(
             vm,
@@ -324,14 +330,43 @@ class ChatScreenTest {
         )
         compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
 
-        compose.onNodeWithText("Hi").performTouchInput { doubleClick() }
+        compose.onNodeWithText("Hi").performTouchInput { click() }
         compose.mainClock.advanceTimeBy(401)
         compose.runOnIdle { }
 
-        // Control for the failure-marker test: the same gesture must open the
-        // picker on a healthy message, so its absence on a failure row is the
-        // guard working, not a dead gesture.
         compose.onNodeWithContentDescription("Thumbs up").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reply").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Copy").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Delete for Everyone").assertIsDisplayed()
+    }
+
+    @Test fun `long press on regular message also opens the anchored action card`() {
+        val vm = createVm()
+        injectChatState(
+            vm,
+            "_uiState",
+            ChatUiState(
+                isLoading = false,
+                messages =
+                    listOf(
+                        MessageEntity(
+                            id = "m1",
+                            chatId = "p1",
+                            senderId = "peer",
+                            text = "Hi",
+                            timestamp = 1,
+                            isFromMe = false,
+                        ),
+                    ),
+            ),
+        )
+        compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
+
+        compose.onNodeWithText("Hi").performTouchInput { longClick() }
+        compose.runOnIdle { }
+
+        compose.onNodeWithContentDescription("Thumbs up").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reply").assertIsDisplayed()
     }
 
     @Test fun `top bar back arrow asks to discard an unsaved draft with staged attachments`() {

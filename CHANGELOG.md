@@ -7,7 +7,7 @@
 - [Feat] Typing indicator in the chat top bar, driven by shared LAN and BLE typing state with send, stop, and idle-timeout clearing.
 - [Feat] In-flight uploads can be cancelled from the progress row; cancellation stops the file read and marks the message failed.
 - [Feat] Tapping a chat search result jumps to the message in the conversation and briefly highlights it.
-- [Feat] Double-tapping a message opens an inline quick-reaction picker.
+- [Feat] Tapping a message opens an anchored action card beside it with a scrollable quick-reaction row and icon-only Reply, Copy, and Delete for Everyone actions; the double-tap inline picker and Delete for Me in the single-message menu are removed.
 - [Feat] Delete-for-me is reversible through an Undo snackbar; delete-for-everyone remains immediate.
 - [Feat] Peer avatars from `avatarHash` appear in recent chats and the chat top bar, and swap from initials to photo when the image arrives.
 - [Feat] The chat composer uses the system Photo Picker with multi-select for images and videos, staging selections in order and reporting unreadable or over-limit items without storage permissions.

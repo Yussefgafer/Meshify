@@ -35,12 +35,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -58,7 +64,6 @@ import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.ui.components.AlbumMediaGrid
 import com.p2p.meshify.core.ui.components.VideoPlayer
-import com.p2p.meshify.core.ui.designsystem.components.DxReactionPicker
 import com.p2p.meshify.core.ui.model.AttachmentUiModel
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import com.p2p.meshify.domain.model.MessageType
@@ -95,15 +100,10 @@ fun MessageBubble(
     transportType: TransportType? = null,
     /** Resolved once by the screen off the main thread; see ChatScreen's IO pass. */
     mediaAvailable: Boolean = true,
-    onClick: () -> Unit = {},
-    onLongClick: () -> Unit,
-    onDoubleClick: () -> Unit = {},
+    onClick: (Rect) -> Unit = {},
+    onLongClick: (Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReactionClick: (String?) -> Unit,
-    showReactionPicker: Boolean = false,
-    reactionOptions: List<String> = emptyList(),
-    reactionLabels: Map<String, String> = emptyMap(),
-    onReactionSelected: (String?) -> Unit = {},
     /** Transient highlight after a jump from search; a token color change, not an alpha jump. */
     isJumpHighlighted: Boolean = false,
     onCancelUpload: (String) -> Unit,
@@ -140,20 +140,21 @@ fun MessageBubble(
         }
 
     val bubbleShape = MeshifyDesignSystem.Shapes.Card
+    var bubbleBounds by remember { mutableStateOf(Rect.Zero) }
 
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                    onDoubleClick = onDoubleClick,
+                    onClick = { onClick(bubbleBounds) },
+                    onLongClick = { onLongClick(bubbleBounds) },
                 ).padding(vertical = MeshifyDesignSystem.Spacing.Xxs),
         horizontalAlignment = alignment,
     ) {
         Box {
             Surface(
+                modifier = Modifier.onGloballyPositioned { bubbleBounds = it.boundsInWindow() },
                 shape = bubbleShape,
                 color =
                     if (isSelected) {
@@ -390,19 +391,6 @@ fun MessageBubble(
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
-                    }
-
-                    if (showReactionPicker && reactionOptions.isNotEmpty()) {
-                        DxReactionPicker(
-                            options = reactionOptions,
-                            selected = message.reaction,
-                            labelOf = { reactionLabels[it] ?: it },
-                            onSelect = onReactionSelected,
-                            modifier =
-                                Modifier
-                                    .align(alignment)
-                                    .padding(top = MeshifyDesignSystem.Spacing.Xxs),
-                        )
                     }
                 }
             }
