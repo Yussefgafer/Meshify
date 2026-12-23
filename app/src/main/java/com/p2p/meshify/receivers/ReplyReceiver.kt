@@ -360,7 +360,9 @@ class ReplyReceiver : BroadcastReceiver() {
             is java.io.IOException,
             -> context.getString(R.string.error_reply_network)
             is java.security.GeneralSecurityException -> context.getString(R.string.error_reply_security)
-            is KeystoreUnavailableException -> context.getString(R.string.error_device_identity_unavailable)
+            is KeystoreUnavailableException ->
+                context.getString(R.string.error_device_identity_unavailable) + " " +
+                    context.getString(R.string.error_device_identity_unavailable_hint)
             is PeerUnsupportedEncryptionException -> context.getString(R.string.error_peer_encryption_unsupported)
             is PeerPublicKeyUnavailableException -> context.getString(R.string.error_encryption_key_pending)
             else -> context.getString(fallbackRes)

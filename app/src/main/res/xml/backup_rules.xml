@@ -4,6 +4,9 @@
     <exclude domain="sharedpref" path="meshify_db_security.xml"/>
     <!-- Pinned peer public keys; file name from SharedPreferencesPeerKeyPersistence.PREFS_NAME. -->
     <exclude domain="sharedpref" path="meshify_peer_public_keys.xml"/>
+    <!-- Tink device keysets: pref file names from AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY and SIGNING_KEYSET_PREF_KEY. Restoring them without their non-exportable Keystore master keys bricks the device identity. -->
+    <exclude domain="sharedpref" path="device_keyset.xml"/>
+    <exclude domain="sharedpref" path="device_signing_keyset.xml"/>
     <exclude domain="database" />
     <exclude domain="root" path="media/"/>
 </full-backup-content>

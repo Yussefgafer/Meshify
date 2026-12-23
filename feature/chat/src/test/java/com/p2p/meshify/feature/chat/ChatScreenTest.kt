@@ -92,7 +92,7 @@ class ChatScreenTest {
                 "This device could not load its own security key. Messages cannot be sent until the device storage is working again.",
             ).assertIsDisplayed()
         compose
-            .onNodeWithText("Restart the app to try loading the device key again.")
+            .onNodeWithText("Clear app data (this erases your chats and keys), or uninstall and reinstall the app to create a new device key. Messages remain blocked until then.")
             .assertIsDisplayed()
     }
 
@@ -138,7 +138,7 @@ class ChatScreenTest {
                 "This device could not load its own security key. Messages cannot be sent until the device storage is working again.",
             ).assertDoesNotExist()
         compose
-            .onNodeWithText("Restart the app to try loading the device key again.")
+            .onNodeWithText("Clear app data (this erases your chats and keys), or uninstall and reinstall the app to create a new device key. Messages remain blocked until then.")
             .assertDoesNotExist()
     }
 
