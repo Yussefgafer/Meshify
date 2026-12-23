@@ -49,8 +49,8 @@ import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
 import kotlinx.coroutines.launch
 
 /**
- * Settings screen — every simple choice is an inline control inside its row
- * (see docs/DESIGN_CONTRACT.md). No dialogs are opened from this screen.
+ * Settings screen — every simple choice is an inline control inside its row.
+ * No dialogs are opened from this screen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

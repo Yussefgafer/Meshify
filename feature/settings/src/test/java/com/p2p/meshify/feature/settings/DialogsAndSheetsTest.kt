@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 
 /**
  * The settings dialogs/sheets were removed: simple choices are now inline
- * controls (see docs/DESIGN_CONTRACT.md). Shared popup coverage lives in
+ * controls. Shared popup coverage lives in
  * `core/ui/.../MeshifyKitDialogsTest.kt`. This file keeps the DeveloperScreen
  * regression tests that still belong to this feature.
  */

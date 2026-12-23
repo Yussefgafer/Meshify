@@ -48,6 +48,7 @@
 - [CI] Build workflow hardened: `contents: write` limited to the release job, release signing only on `v*` tags, explicit failure on missing signing secrets or a missing signed APK, tag-to-`versionName` verification, and robust non-empty release-note extraction.
 - [CI] GitHub releases attach only the signed release APK; the debug APK is published as a workflow artifact.
 - [Docs] Domain, crypto, and handshake comments now describe message encryption accurately.
+- [Docs] Removed the internal UI design contract from the public repository; it stays local for development.
 
 ## V1.1.5 - 2026-09-09
 
