@@ -2,7 +2,10 @@ package com.p2p.meshify.core.network.lan
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.DeviceIdentity
@@ -45,6 +48,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.net.ConnectException
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 
 @RunWith(RobolectricTestRunner::class)
@@ -801,6 +805,400 @@ class LanTransportImplTest {
             @Suppress("UNCHECKED_CAST")
             val map = mapField.get(t) as java.util.concurrent.ConcurrentHashMap<String, String>
             assertEquals("192.168.1.99", map["newPeer"])
+            t.stop()
+            delay(100)
+        }
+
+    // NSD duplicate-name regression coverage: a renamed duplicate of a
+    // service must normalize to the same peer id, and a duplicate of the
+    // own service must never be resolved, listed, or handshaked with.
+
+    @Suppress("DEPRECATION")
+    private fun nsdServiceInfo(
+        name: String,
+        address: String? = null,
+    ): NsdServiceInfo =
+        NsdServiceInfo().apply {
+            serviceName = name
+            serviceType = AppConfig.SERVICE_TYPE
+            if (address != null) {
+                host = InetAddress.getByName(address)
+            }
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun peerMapOf(transport: LanTransportImpl): java.util.concurrent.ConcurrentHashMap<String, String> {
+        val field = LanTransportImpl::class.java.getDeclaredField("peerMap")
+        field.isAccessible = true
+        return field.get(transport) as java.util.concurrent.ConcurrentHashMap<String, String>
+    }
+
+    private suspend fun awaitDiscoveryListener(transport: LanTransportImpl): NsdManager.DiscoveryListener {
+        val field = LanTransportImpl::class.java.getDeclaredField("discoveryListener")
+        field.isAccessible = true
+        return withTimeout(3000) {
+            var listener = field.get(transport) as? NsdManager.DiscoveryListener
+            while (listener == null) {
+                delay(20)
+                listener = field.get(transport) as? NsdManager.DiscoveryListener
+            }
+            checkNotNull(listener)
+        }
+    }
+
+    @Test
+    fun peerIdFromServiceName_duplicateSuffix_normalizesToBaseId() {
+        assertEquals("abc-123", LanTransportImpl.peerIdFromServiceName("Meshify_abc-123"))
+        assertEquals("abc-123", LanTransportImpl.peerIdFromServiceName("Meshify_abc-123 (2)"))
+        assertEquals("abc-123", LanTransportImpl.peerIdFromServiceName("Meshify_abc-123 (12)"))
+        assertEquals(null, LanTransportImpl.peerIdFromServiceName("Other_abc-123"))
+        assertEquals(null, LanTransportImpl.peerIdFromServiceName("Meshify_"))
+        assertEquals(null, LanTransportImpl.peerIdFromServiceName("Meshify_ (2)"))
+        assertTrue(LanTransportImpl.isSelfService("Meshify_abc-123", "abc-123"))
+        assertTrue(LanTransportImpl.isSelfService("Meshify_abc-123 (2)", "abc-123"))
+        assertFalse(LanTransportImpl.isSelfService("Meshify_abc-123 (2)", "someone-else"))
+        assertFalse(LanTransportImpl.isSelfService("Meshify_abc-123", ""))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun discovery_onServiceFound_selfNames_neverResolved() =
+        runBlocking {
+            val t = newTransport()
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            listener.onServiceFound(nsdServiceInfo("Meshify_self-device-id"))
+            listener.onServiceFound(nsdServiceInfo("Meshify_self-device-id (2)"))
+            delay(500)
+            verify(exactly = 0) {
+                nsdManager.resolveService(any<NsdServiceInfo>(), any<NsdManager.ResolveListener>())
+            }
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun discovery_onServiceResolved_duplicateSelfName_ignoredWithoutHandshake() =
+        runBlocking {
+            val resolveListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.ResolveListener>())
+            every {
+                nsdManager.resolveService(any<NsdServiceInfo>(), any<NsdManager.ResolveListener>())
+            } answers {
+                resolveListeners += secondArg<NsdManager.ResolveListener>()
+            }
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            listener.onServiceFound(nsdServiceInfo("Meshify_other-peer-123 (2)"))
+            withTimeout(3000) {
+                while (resolveListeners.isEmpty()) delay(20)
+            }
+            resolveListeners[0].onServiceResolved(nsdServiceInfo("Meshify_self-device-id (2)", "10.0.0.9"))
+            delay(700)
+            assertFalse(peerMapOf(t).containsKey("self-device-id"))
+            assertFalse(peerMapOf(t).containsKey("self-device-id (2)"))
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                    .none { it.deviceId.contains("self-device-id") },
+            )
+            coVerify(exactly = 0) {
+                socketManager.sendPayload(any(), match { it.type == Payload.PayloadType.HANDSHAKE })
+            }
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun discovery_onServiceResolved_remoteDuplicateSuffix_normalizesToSinglePeer() =
+        runBlocking {
+            val resolveListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.ResolveListener>())
+            every {
+                nsdManager.resolveService(any<NsdServiceInfo>(), any<NsdManager.ResolveListener>())
+            } answers {
+                resolveListeners += secondArg<NsdManager.ResolveListener>()
+            }
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            listener.onServiceFound(nsdServiceInfo("Meshify_other-peer-123 (2)"))
+            withTimeout(3000) {
+                while (resolveListeners.isEmpty()) delay(20)
+            }
+            resolveListeners[0].onServiceResolved(nsdServiceInfo("Meshify_other-peer-123 (2)", "10.0.0.9"))
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.DeviceDiscovered>()
+                        .none { it.deviceId == "other-peer-123" }
+                ) {
+                    delay(20)
+                }
+            }
+            assertEquals("10.0.0.9", peerMapOf(t)["other-peer-123"])
+            assertFalse(peerMapOf(t).containsKey("other-peer-123 (2)"))
+            coVerify(timeout = 3000) {
+                socketManager.sendPayload(
+                    "10.0.0.9",
+                    match { it.type == Payload.PayloadType.HANDSHAKE && it.senderId == "self-device-id" },
+                )
+            }
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun discovery_onServiceLost_duplicateSelfName_ignoredAndRemoteDuplicateRemovesNormalizedPeer() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            peerMapOf(t)["other-peer-123"] = "10.0.0.9"
+            listener.onServiceLost(nsdServiceInfo("Meshify_self-device-id (2)"))
+            listener.onServiceLost(nsdServiceInfo("Meshify_other-peer-123 (2)"))
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.DeviceLost>()
+                        .none { it.deviceId == "other-peer-123" }
+                ) {
+                    delay(20)
+                }
+            }
+            delay(300)
+            assertFalse(peerMapOf(t).containsKey("other-peer-123"))
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceLost>()
+                    .none { it.deviceId.contains("self-device-id") },
+            )
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun registerService_sameDeviceIdAgain_reusesActiveRegistration() =
+        runBlocking {
+            val registrationListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.RegistrationListener>())
+            every {
+                nsdManager.registerService(
+                    any<NsdServiceInfo>(),
+                    any(),
+                    any<NsdManager.RegistrationListener>(),
+                )
+            } answers {
+                registrationListeners += thirdArg<NsdManager.RegistrationListener>()
+            }
+            val t = newTransport()
+            t.start()
+            withTimeout(3000) {
+                while (registrationListeners.isEmpty()) delay(20)
+            }
+            // A display-name change re-emits through the visibility collector,
+            // which calls registerService again with the same device id.
+            settings.updateDisplayName("Renamed Tester")
+            delay(700)
+            assertEquals(1, registrationListeners.size)
+            verify(exactly = 0) { nsdManager.unregisterService(any<NsdManager.RegistrationListener>()) }
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun networkRefresh_unregisterThenRegister_waitsForUnregistrationCallback() =
+        runBlocking {
+            val registrationListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.RegistrationListener>())
+            val unregisteredListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.RegistrationListener>())
+            val networkCallbacks =
+                java.util.Collections.synchronizedList(mutableListOf<ConnectivityManager.NetworkCallback>())
+            every {
+                nsdManager.registerService(
+                    any<NsdServiceInfo>(),
+                    any(),
+                    any<NsdManager.RegistrationListener>(),
+                )
+            } answers {
+                registrationListeners += thirdArg<NsdManager.RegistrationListener>()
+            }
+            every { nsdManager.unregisterService(any<NsdManager.RegistrationListener>()) } answers {
+                unregisteredListeners += firstArg<NsdManager.RegistrationListener>()
+            }
+            every {
+                connectivityManager.registerNetworkCallback(
+                    any<NetworkRequest>(),
+                    any<ConnectivityManager.NetworkCallback>(),
+                )
+            } answers {
+                networkCallbacks += secondArg<ConnectivityManager.NetworkCallback>()
+            }
+            val t = newTransport()
+            t.start()
+            withTimeout(3000) {
+                while (registrationListeners.isEmpty()) delay(20)
+            }
+            withTimeout(3000) {
+                while (networkCallbacks.isEmpty()) delay(20)
+            }
+            networkCallbacks[0].onAvailable(mockk<Network>(relaxed = true))
+            withTimeout(5000) {
+                while (unregisteredListeners.isEmpty()) delay(20)
+            }
+            delay(500)
+            assertEquals(
+                "Re-registration must wait for the unregistration callback",
+                1,
+                registrationListeners.size,
+            )
+            registrationListeners[0].onServiceUnregistered(nsdServiceInfo("Meshify_self-device-id"))
+            withTimeout(5000) {
+                while (registrationListeners.size < 2) delay(20)
+            }
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun registration_staleUnregistrationCallback_doesNotUnblockNextCycle() =
+        runBlocking {
+            val registrationListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.RegistrationListener>())
+            val unregisteredListeners =
+                java.util.Collections.synchronizedList(mutableListOf<NsdManager.RegistrationListener>())
+            val networkCallbacks =
+                java.util.Collections.synchronizedList(mutableListOf<ConnectivityManager.NetworkCallback>())
+            every {
+                nsdManager.registerService(
+                    any<NsdServiceInfo>(),
+                    any(),
+                    any<NsdManager.RegistrationListener>(),
+                )
+            } answers {
+                registrationListeners += thirdArg<NsdManager.RegistrationListener>()
+            }
+            every { nsdManager.unregisterService(any<NsdManager.RegistrationListener>()) } answers {
+                unregisteredListeners += firstArg<NsdManager.RegistrationListener>()
+            }
+            every {
+                connectivityManager.registerNetworkCallback(
+                    any<NetworkRequest>(),
+                    any<ConnectivityManager.NetworkCallback>(),
+                )
+            } answers {
+                networkCallbacks += secondArg<ConnectivityManager.NetworkCallback>()
+            }
+            val t = newTransport()
+            t.start()
+            withTimeout(3000) {
+                while (registrationListeners.isEmpty() || networkCallbacks.isEmpty()) delay(20)
+            }
+            networkCallbacks[0].onAvailable(mockk<Network>(relaxed = true))
+            withTimeout(5000) {
+                while (unregisteredListeners.isEmpty()) delay(20)
+            }
+            registrationListeners[0].onServiceUnregistered(nsdServiceInfo("Meshify_self-device-id"))
+            withTimeout(5000) {
+                while (registrationListeners.size < 2) delay(20)
+            }
+            networkCallbacks[0].onAvailable(mockk<Network>(relaxed = true))
+            withTimeout(5000) {
+                while (unregisteredListeners.size < 2) delay(20)
+            }
+            // The first listener's late callback must not complete the second cycle.
+            registrationListeners[0].onServiceUnregistered(nsdServiceInfo("Meshify_self-device-id"))
+            delay(500)
+            assertEquals(2, registrationListeners.size)
+            registrationListeners[1].onServiceUnregistered(nsdServiceInfo("Meshify_self-device-id"))
+            withTimeout(5000) {
+                while (registrationListeners.size < 3) delay(20)
+            }
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun discovery_onServiceLost_oneOfTwoInstances_keepsPeer() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            val listener = awaitDiscoveryListener(t)
+            listener.onServiceFound(nsdServiceInfo("Meshify_other-peer-123"))
+            listener.onServiceFound(nsdServiceInfo("Meshify_other-peer-123 (2)"))
+            peerMapOf(t)["other-peer-123"] = "10.0.0.9"
+            listener.onServiceLost(nsdServiceInfo("Meshify_other-peer-123 (2)"))
+            delay(500)
+            assertEquals("10.0.0.9", peerMapOf(t)["other-peer-123"])
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.DeviceLost>()
+                    .none { it.deviceId == "other-peer-123" },
+            )
+            listener.onServiceLost(nsdServiceInfo("Meshify_other-peer-123"))
+            withTimeout(3000) {
+                while (
+                    synchronized(events) { events.toList() }
+                        .filterIsInstance<TransportEvent.DeviceLost>()
+                        .none { it.deviceId == "other-peer-123" }
+                ) {
+                    delay(20)
+                }
+            }
+            assertFalse(peerMapOf(t).containsKey("other-peer-123"))
+            collector.cancel()
+            t.stop()
+            delay(100)
+        }
+
+    @Test
+    fun ingress_selfPayload_droppedWithoutDispatch() =
+        runBlocking {
+            val t = newTransport()
+            val events = java.util.Collections.synchronizedList(mutableListOf<TransportEvent>())
+            val collector = CoroutineScope(Dispatchers.Default).launch { t.events.collect { events.add(it) } }
+            t.start()
+            delay(300)
+            incomingFlow.emit(
+                "127.0.0.1" to
+                    Payload(
+                        senderId = "self-device-id",
+                        type = Payload.PayloadType.TEXT,
+                        data = "loopback".toByteArray(),
+                    ),
+            )
+            incomingFlow.emit(
+                "127.0.0.1" to
+                    Payload(
+                        senderId = "self-device-id",
+                        type = Payload.PayloadType.SYSTEM_CONTROL,
+                        data = "TYPING_ON".toByteArray(),
+                    ),
+            )
+            delay(500)
+            assertFalse(peerMapOf(t).containsKey("self-device-id"))
+            assertTrue(
+                synchronized(events) { events.toList() }
+                    .filterIsInstance<TransportEvent.PayloadReceived>()
+                    .none { it.deviceId == "self-device-id" },
+            )
+            assertTrue(t.typingPeers.value.isEmpty())
+            collector.cancel()
             t.stop()
             delay(100)
         }

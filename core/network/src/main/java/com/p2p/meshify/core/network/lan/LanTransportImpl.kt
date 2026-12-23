@@ -117,6 +117,16 @@ class LanTransportImpl(
     // Thread-safe set using ConcurrentHashMap-backed set
     private val resolvingPeers = newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    // Advertised NSD service names per normalized peer id. A device can have
+    // both the base name and a "(n)" duplicate during a registration overlap;
+    // losing one instance must not evict a peer that still has another.
+    private val discoveredServices = ConcurrentHashMap<String, MutableSet<String>>()
+
+    private data class PendingUnregistration(
+        val listener: NsdManager.RegistrationListener,
+        val completion: CompletableDeferred<Unit>,
+    )
+
     // Discovery enabled flag - controls watchdog restart behavior
     @Volatile
     private var discoveryEnabled = false
@@ -128,11 +138,52 @@ class LanTransportImpl(
 
         // Static default when WiFi RSSI is unavailable: SignalStrength.MEDIUM
         private const val DEFAULT_RSSI_DBM = -60
+
+        private const val SERVICE_NAME_PREFIX = "Meshify_"
+
+        // NSD renames a service to "<name> (2)", "<name> (3)", ... when the
+        // requested name is still taken, e.g. while a previous registration
+        // is still being unregistered. Strip that suffix so every instance
+        // of one device normalizes to the same peer id.
+        private val DUPLICATE_NAME_SUFFIX_REGEX = Regex("""\s*\(\d+\)\s*$""")
+
+        internal fun peerIdFromServiceName(serviceName: String): String? {
+            if (!serviceName.startsWith(SERVICE_NAME_PREFIX)) return null
+            val peerId =
+                serviceName
+                    .removePrefix(SERVICE_NAME_PREFIX)
+                    .replace(DUPLICATE_NAME_SUFFIX_REGEX, "")
+            return peerId.takeIf { it.isNotBlank() }
+        }
+
+        internal fun isSelfService(
+            serviceName: String,
+            myId: String,
+        ): Boolean = myId.isNotEmpty() && peerIdFromServiceName(serviceName) == myId
     }
 
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+
+    // NSD callbacks are not suspending, so the own device id is cached here
+    // (set in start() and registerService()) for synchronous self-rejection
+    // in discovery callbacks.
+    @Volatile
+    private var myDeviceId: String = ""
+
+    // Serializes register/unregister so a re-registration never overlaps an
+    // in-flight unregistration (which would make NSD rename the service).
+    private val registrationMutex = Mutex()
+
+    // Name requested for the active (or still registering) service.
+    @Volatile
+    private var registeredServiceName: String? = null
+
+    // Completed by its owning registration listener when an unregistration
+    // finishes (successfully or not); the next registration awaits it, bounded.
+    @Volatile
+    private var pendingUnregistration: PendingUnregistration? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var nsdRefreshJob: Job? = null
 
@@ -155,6 +206,7 @@ class LanTransportImpl(
         }
 
         val myId = settingsRepository.getDeviceId()
+        myDeviceId = myId
         // Keep-alive PINGs must carry our real device id so the remote peer
         // can route its PONG reply back to us (must precede startListening()).
         socketManager.setKeepAliveSenderId(myId)
@@ -198,6 +250,11 @@ class LanTransportImpl(
                     // enter peerMap — otherwise the sender would show up as an
                     // online peer. SYSTEM_CONTROL replies route via the real
                     // device id carried in the frame itself.
+                    // Non-control frames carrying our own id are loopbacks of
+                    // our own traffic; drop them before routing or emitting.
+                    if (senderId == myDeviceId && payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
+                        return@collect
+                    }
                     if (payload.type != Payload.PayloadType.SYSTEM_CONTROL) {
                         peerMapMutex.withLock {
                             peerMap[senderId] = address
@@ -256,6 +313,7 @@ class LanTransportImpl(
     ) {
         when (command) {
             "TYPING_ON" -> {
+                if (senderId == myDeviceId) return
                 // The transport's set is its own capability/status reporting;
                 // the repository StateFlow is the UI authority. Both are kept
                 // in sync here on purpose — the event is what drives that state.
@@ -264,6 +322,7 @@ class LanTransportImpl(
             }
 
             "TYPING_OFF" -> {
+                if (senderId == myDeviceId) return
                 _typingPeers.update { it - senderId }
                 _events.emit(TransportEvent.PayloadReceived(senderId, payload))
             }
@@ -290,6 +349,12 @@ class LanTransportImpl(
         address: String,
         payload: Payload,
     ) {
+        // A handshake carrying our own id is a loopback of our own packet;
+        // absorbing it would pin our own public key as a peer key.
+        if (senderId == settingsRepository.getDeviceId()) {
+            Logger.w("LanTransport -> Ignoring handshake from self; refusing to pin own key")
+            return
+        }
         val parsed = HandshakeProtocol.parse(String(payload.data))
         if (parsed !is HandshakeProtocol.ParsedHandshake.Valid) {
             // Malformed input must not be mistaken for a keyless legacy peer:
@@ -660,6 +725,7 @@ class LanTransportImpl(
             } finally {
                 discoveryListener = null
                 resolvingPeers.clear()
+                discoveredServices.clear()
             }
 
             Logger.d("NSD -> Discovery stopped")
@@ -670,6 +736,9 @@ class LanTransportImpl(
         payload: Payload,
     ): Result<Unit> =
         withContext(Dispatchers.IO) {
+            if (targetDeviceId.isNotEmpty() && targetDeviceId == myDeviceId) {
+                return@withContext Result.failure(Exception("Refusing to send to self"))
+            }
             val ipAddress =
                 peerMapMutex.withLock {
                     peerMap[targetDeviceId]
@@ -704,78 +773,168 @@ class LanTransportImpl(
             return@withContext result
         }
 
-    private fun registerService(
+    /**
+     * Registers the local NSD service, serialized through [registrationMutex].
+     *
+     * NSD completes unregistration asynchronously: registering a new service
+     * while the old one is still being unregistered makes NSD rename the new
+     * service (`"Meshify_<id> (2)"`), which other devices (and this one) then
+     * parse as a second peer. So: reuse the active registration when the
+     * device id is unchanged, and otherwise await the pending
+     * unregistration callback (bounded) before registering.
+     */
+    private suspend fun registerService(
         uuid: String,
         name: String,
     ) {
-        unregisterService() // Ensure old one is gone
-
-        val serviceInfo =
-            NsdServiceInfo().apply {
-                serviceName = "Meshify_$uuid"
-                serviceType = AppConfig.SERVICE_TYPE
-                port = AppConfig.DEFAULT_PORT
+        myDeviceId = uuid
+        val serviceName = "$SERVICE_NAME_PREFIX$uuid"
+        registrationMutex.withLock {
+            val activeName = registeredServiceName
+            if (registrationListener != null && activeName == serviceName) {
+                Logger.d("NSD -> Service already registered for $uuid, reusing it")
+                return@withLock
             }
 
-        registrationListener =
-            object : NsdManager.RegistrationListener {
-                override fun onServiceRegistered(info: NsdServiceInfo) {
-                    Logger.i("NSD -> Local Service Registered: ${info.serviceName}")
+            // A previous unregisterService() may still be completing.
+            awaitPendingUnregistrationLocked()
+            // A different registration is still active: unregister it first
+            // and wait for NSD to finish before registering the new one.
+            if (registrationListener != null) {
+                beginUnregistrationLocked()
+                awaitPendingUnregistrationLocked()
+            }
+
+            val serviceInfo =
+                NsdServiceInfo().apply {
+                    this.serviceName = serviceName
+                    serviceType = AppConfig.SERVICE_TYPE
+                    port = AppConfig.DEFAULT_PORT
                 }
 
-                override fun onRegistrationFailed(
-                    info: NsdServiceInfo,
-                    errorCode: Int,
-                ) {
-                    Logger.e("NSD -> Registration Failed: $errorCode")
-                    // FIX: Retry registration after delay
-                    scope.launch {
-                        delay(2000)
-                        if (discoveryEnabled) {
-                            registerService(uuid, name)
+            lateinit var listener: NsdManager.RegistrationListener
+            listener =
+                object : NsdManager.RegistrationListener {
+                    override fun onServiceRegistered(info: NsdServiceInfo) {
+                        Logger.i("NSD -> Local Service Registered: ${info.serviceName}")
+                        if (registrationListener === listener) {
+                            registeredServiceName = info.serviceName
                         }
+                    }
+
+                    override fun onRegistrationFailed(
+                        info: NsdServiceInfo,
+                        errorCode: Int,
+                    ) {
+                        Logger.e("NSD -> Registration Failed: $errorCode")
+                        if (registrationListener === listener) {
+                            registrationListener = null
+                            registeredServiceName = null
+                        }
+                        scope.launch {
+                            delay(NSD_RETRY_DELAY_MS)
+                            if (discoveryEnabled && settingsRepository.isNetworkVisible.first()) {
+                                registerService(uuid, name)
+                            }
+                        }
+                    }
+
+                    override fun onServiceUnregistered(info: NsdServiceInfo) {
+                        Logger.d("NSD -> Service Unregistered: ${info.serviceName}")
+                        pendingUnregistration
+                            ?.takeIf { it.listener === listener }
+                            ?.completion
+                            ?.complete(Unit)
+                    }
+
+                    override fun onUnregistrationFailed(
+                        info: NsdServiceInfo,
+                        errorCode: Int,
+                    ) {
+                        Logger.w("NSD -> Unregistration Failed: $errorCode")
+                        pendingUnregistration
+                            ?.takeIf { it.listener === listener }
+                            ?.completion
+                            ?.complete(Unit)
                     }
                 }
 
-                override fun onServiceUnregistered(info: NsdServiceInfo) {
-                    Logger.d("NSD -> Service Unregistered: ${info.serviceName}")
-                }
-
-                override fun onUnregistrationFailed(
-                    info: NsdServiceInfo,
-                    errorCode: Int,
-                ) {
-                    Logger.w("NSD -> Unregistration Failed: $errorCode")
+            registrationListener = listener
+            registeredServiceName = serviceName
+            try {
+                nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+                Logger.d("NSD -> Registering service...")
+            } catch (e: Exception) {
+                Logger.e("NSD -> Register Service Failed", e)
+                if (registrationListener === listener) {
+                    registrationListener = null
+                    registeredServiceName = null
                 }
             }
-
-        try {
-            nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, registrationListener)
-            Logger.d("NSD -> Registering service...")
-        } catch (e: Exception) {
-            Logger.e("NSD -> Register Service Failed", e)
         }
     }
 
-    private fun unregisterService() {
-        registrationListener?.let {
-            try {
-                nsdManager.unregisterService(it)
-            } catch (e: Exception) {
-                Logger.w("LanTransport -> Failed to unregister NSD service: ${e.message}")
+    /**
+     * Starts unregistration without waiting for NSD to finish. A later
+     * [registerService] awaits the callback (see [pendingUnregistration]);
+     * stop paths stay non-blocking.
+     */
+    private suspend fun unregisterService() {
+        registrationMutex.withLock {
+            beginUnregistrationLocked()
+        }
+    }
+
+    /** Caller holds [registrationMutex]. Starts unregistration of the active listener, if any. */
+    private fun beginUnregistrationLocked() {
+        val listener = registrationListener ?: return
+        val pending = PendingUnregistration(listener, CompletableDeferred())
+        pendingUnregistration = pending
+        registrationListener = null
+        registeredServiceName = null
+        try {
+            nsdManager.unregisterService(listener)
+        } catch (e: Exception) {
+            Logger.w("LanTransport -> Failed to unregister NSD service: ${e.message}")
+            pending.completion.complete(Unit)
+            if (pendingUnregistration === pending) {
+                pendingUnregistration = null
             }
-            registrationListener = null
+        }
+    }
+
+    /** Caller holds [registrationMutex]. Waits, bounded, for a pending unregistration to finish. */
+    private suspend fun awaitPendingUnregistrationLocked() {
+        val pending = pendingUnregistration ?: return
+        val finished =
+            withTimeoutOrNull(NSD_RETRY_DELAY_MS) {
+                pending.completion.await()
+            }
+        if (finished == null) {
+            // Proceed anyway: peer ids are normalized, so even a renamed
+            // service cannot be parsed as a second peer.
+            Logger.w("NSD -> Unregistration did not complete in time; registering anyway")
+        }
+        if (pendingUnregistration === pending) {
+            pendingUnregistration = null
         }
     }
 
     private fun createDiscoveryListener() =
         object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
+            override fun onDiscoveryStarted(regType: String) {
+                discoveredServices.clear()
+            }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 val name = serviceInfo.serviceName
-                if (name.startsWith("Meshify_") && !resolvingPeers.contains(name)) {
-                    resolvingPeers.add(name)
+                val peerId = peerIdFromServiceName(name) ?: return
+                if (isSelfService(name, myDeviceId)) {
+                    Logger.d("NSD -> Ignoring self-service: $name")
+                    return
+                }
+                discoveredServices.computeIfAbsent(peerId) { newSetFromMap(ConcurrentHashMap()) }.add(name)
+                if (resolvingPeers.add(peerId)) {
                     @Suppress("DEPRECATION")
                     nsdManager.resolveService(serviceInfo, createResolveListener())
                 }
@@ -783,17 +942,28 @@ class LanTransportImpl(
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 val name = serviceInfo.serviceName
-                resolvingPeers.remove(name)
-                if (name.startsWith("Meshify_")) {
-                    val peerId = name.removePrefix("Meshify_")
-                    scope.launch {
-                        peerMapMutex.withLock {
-                            peerMap.remove(peerId)
-                        }
-                        _typingPeers.update { it - peerId }
-                        updateOnlinePeers()
-                        _events.emit(TransportEvent.DeviceLost(peerId, com.p2p.meshify.domain.model.TransportType.LAN))
+                val peerId = peerIdFromServiceName(name) ?: return
+                val instances = discoveredServices[peerId]
+                if (instances != null) {
+                    instances.remove(name)
+                    if (instances.isNotEmpty()) {
+                        Logger.d("NSD -> Lost one service instance of $peerId ($name); peer still advertised")
+                        return
                     }
+                    discoveredServices.remove(peerId)
+                }
+                resolvingPeers.remove(peerId)
+                if (isSelfService(name, myDeviceId)) {
+                    Logger.d("NSD -> Ignoring lost self-service: $name")
+                    return
+                }
+                scope.launch {
+                    peerMapMutex.withLock {
+                        peerMap.remove(peerId)
+                    }
+                    _typingPeers.update { it - peerId }
+                    updateOnlinePeers()
+                    _events.emit(TransportEvent.DeviceLost(peerId, com.p2p.meshify.domain.model.TransportType.LAN))
                 }
             }
 
@@ -822,18 +992,23 @@ class LanTransportImpl(
                 errorCode: Int,
             ) {
                 Logger.w("NSD -> Resolve failed for ${info.serviceName}: ${resolveErrorToString(errorCode)}")
-                resolvingPeers.remove(info.serviceName)
+                peerIdFromServiceName(info.serviceName)?.let { resolvingPeers.remove(it) }
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
-                @Suppress("DEPRECATION")
-                val address = info.host.hostAddress ?: return
                 val name = info.serviceName
-                resolvingPeers.remove(name)
-                val peerId = name.removePrefix("Meshify_")
+                val peerId = peerIdFromServiceName(name) ?: return
+                resolvingPeers.remove(peerId)
+                if (isSelfService(name, myDeviceId)) {
+                    Logger.d("LanTransport -> Ignoring self-discovery: $peerId")
+                    return
+                }
+                @Suppress("DEPRECATION")
+                val address = info.host?.hostAddress ?: return
 
                 scope.launch {
                     val myId = settingsRepository.getDeviceId()
+                    myDeviceId = myId
                     if (peerId == myId) {
                         Logger.d("LanTransport -> Ignoring self-discovery: $peerId")
                         return@launch
