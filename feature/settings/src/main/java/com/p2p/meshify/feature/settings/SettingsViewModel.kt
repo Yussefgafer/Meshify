@@ -1,20 +1,21 @@
 package com.p2p.meshify.feature.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.content.Context
 import android.net.Uri
 import com.p2p.meshify.core.util.FileUtils
+import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.launch
@@ -29,7 +30,6 @@ data class SettingsUiState(
     val avatarHash: String? = null,
     val deviceId: String = "",
     val deviceIdLoaded: Boolean = false,
-    val appVersion: String = "",
     val seedColor: Int = 0xFF006D68.toInt(),
     val appLanguage: String = "en",
     val fontSizeScale: Float = 1.0f,
@@ -39,7 +39,7 @@ data class SettingsUiState(
     val bleEnabled: Boolean = false,
     val transportMode: TransportMode = TransportMode.MULTI_PATH,
     val bleRuntimeActive: Boolean = false,
-    val displayNameError: String? = null
+    @StringRes val displayNameError: Int? = null
 )
 
 class SettingsViewModel @Inject constructor(
@@ -50,9 +50,11 @@ class SettingsViewModel @Inject constructor(
     private val _settingsUiState = MutableStateFlow(SettingsUiState())
     val settingsUiState: StateFlow<SettingsUiState> = _settingsUiState
 
-    // Error feedback for failed DataStore writes — UI observes this for snackbar/toast
-    private val _errorMessage = MutableStateFlow<String?>(null)
-    val errorMessage: StateFlow<String?> = _errorMessage
+    // Error feedback for failed DataStore writes, held as a string resource
+    // id so the UI resolves it in the current locale. The UI observes this
+    // for a snackbar.
+    private val _errorMessage = MutableStateFlow<Int?>(null)
+    val errorMessage: StateFlow<Int?> = _errorMessage
 
     private val _deviceId = MutableStateFlow("")
     val deviceId: StateFlow<String> = _deviceId
@@ -84,19 +86,85 @@ class SettingsViewModel @Inject constructor(
 
     val appVersion: String = settingsRepository.getAppVersion()
 
+    companion object {
+        private const val MAX_DISPLAY_NAME_LENGTH = 30
+
+        // Resource ids are held as plain ints: the UI resolves them with
+        // stringResource() so the message follows the current locale.
+        private val SAVE_FAILED_RES = com.p2p.meshify.feature.settings.R.string.settings_error_save_failed
+        private val AVATAR_FAILED_RES = com.p2p.meshify.feature.settings.R.string.settings_error_avatar_failed
+        private val REMOVE_AVATAR_FAILED_RES = com.p2p.meshify.feature.settings.R.string.settings_error_avatar_remove_failed
+        private val DISPLAY_NAME_EMPTY_RES = com.p2p.meshify.core.common.R.string.settings_error_display_name_empty
+        private val DISPLAY_NAME_LONG_RES = com.p2p.meshify.core.common.R.string.settings_error_display_name_long
+    }
+
+    private fun displayNameValidationError(trimmedName: String): Int? = when {
+        trimmedName.isEmpty() -> DISPLAY_NAME_EMPTY_RES
+        trimmedName.length > MAX_DISPLAY_NAME_LENGTH -> DISPLAY_NAME_LONG_RES
+        else -> null
+    }
+
+    /**
+     * Runs a settings write and surfaces failures through [errorMessage].
+     * [onSuccess] runs only when the write succeeded, so callers such as the
+     * language change (which recreates the activity) never act on a value
+     * that was not persisted.
+     */
+    private suspend fun saveSetting(
+        @StringRes errorRes: Int = SAVE_FAILED_RES,
+        onSuccess: () -> Unit = {},
+        write: suspend () -> Result<Unit>
+    ) {
+        try {
+            val result = write()
+            if (result.isSuccess) {
+                onSuccess()
+            } else {
+                _errorMessage.value = errorRes
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e("SettingsViewModel -> Failed to save setting", e)
+            _errorMessage.value = errorRes
+        }
+    }
+
     /**
      * Validates and saves the display name. [onSaved] runs only when the save
-     * succeeded, so the name dialog can stay open (with its error text) on a
-     * rejected value and close on success.
+     * succeeded, so the name field can keep its draft (with its error text)
+     * on a rejected value and clear the error on success.
      */
     fun updateDisplayName(name: String, onSaved: () -> Unit = {}) {
+        val trimmed = name.trim()
+        val validationError = displayNameValidationError(trimmed)
+        if (validationError != null) {
+            _settingsUiState.value = _settingsUiState.value.copy(displayNameError = validationError)
+            return
+        }
         viewModelScope.launch {
             try {
-                settingsRepository.updateDisplayName(name)
-                _settingsUiState.value = _settingsUiState.value.copy(displayNameError = null)
-                onSaved()
+                val result = settingsRepository.updateDisplayName(name)
+                if (result.isSuccess) {
+                    _settingsUiState.value = _settingsUiState.value.copy(displayNameError = null)
+                    onSaved()
+                } else {
+                    val failure = result.exceptionOrNull()
+                    val errorRes = if (failure is IllegalArgumentException) {
+                        displayNameValidationError(trimmed) ?: SAVE_FAILED_RES
+                    } else {
+                        SAVE_FAILED_RES
+                    }
+                    _settingsUiState.value = _settingsUiState.value.copy(displayNameError = errorRes)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IllegalArgumentException) {
-                _settingsUiState.value = _settingsUiState.value.copy(displayNameError = e.message)
+                val errorRes = displayNameValidationError(trimmed) ?: SAVE_FAILED_RES
+                _settingsUiState.value = _settingsUiState.value.copy(displayNameError = errorRes)
+            } catch (e: Exception) {
+                Logger.e("SettingsViewModel -> Failed to save display name", e)
+                _settingsUiState.value = _settingsUiState.value.copy(displayNameError = SAVE_FAILED_RES)
             }
         }
     }
@@ -106,54 +174,44 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setThemeMode(mode: ThemeMode) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setThemeMode(mode)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save theme mode"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setThemeMode(mode) } }
     }
 
     fun setHapticFeedback(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setHapticFeedback(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save haptic feedback setting"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setHapticFeedback(enabled) } }
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setDynamicColor(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save dynamic color setting"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setDynamicColor(enabled) } }
     }
 
     fun setNetworkVisibility(visible: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setNetworkVisibility(visible)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save network visibility setting"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setNetworkVisibility(visible) } }
     }
 
     fun updateAvatar(context: Context, uri: Uri) {
         viewModelScope.launch {
-            val bytes = FileUtils.getBytesFromUri(context, uri)
-            if (bytes != null) {
+            try {
+                val bytes = FileUtils.getBytesFromUri(context, uri)
+                if (bytes == null) {
+                    _errorMessage.value = AVATAR_FAILED_RES
+                    return@launch
+                }
                 val hash = FileUtils.calculateHash(bytes)
                 val savedPath = FileUtils.saveBytesToInternalStorage(context, hash, bytes, "avatars")
-                if (savedPath != null) {
-                    settingsRepository.updateAvatarHash(hash)
+                if (savedPath == null) {
+                    _errorMessage.value = AVATAR_FAILED_RES
+                    return@launch
                 }
+                val result = settingsRepository.updateAvatarHash(hash)
+                if (result.isFailure) {
+                    _errorMessage.value = AVATAR_FAILED_RES
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.e("SettingsViewModel -> Failed to update avatar", e)
+                _errorMessage.value = AVATAR_FAILED_RES
             }
         }
     }
@@ -161,17 +219,13 @@ class SettingsViewModel @Inject constructor(
     /** Clears the stored avatar hash. There is no write path without a clear path. */
     fun removeAvatar() {
         viewModelScope.launch {
-            try {
-                settingsRepository.updateAvatarHash(null)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to remove avatar"
-            }
+            saveSetting(errorRes = REMOVE_AVATAR_FAILED_RES) { settingsRepository.updateAvatarHash(null) }
         }
     }
 
     fun setSeedColor(color: Color) {
         viewModelScope.launch {
-            try {
+            saveSetting {
                 val colorInt = android.graphics.Color.argb(
                     (color.alpha * 255).toInt(),
                     (color.red * 255).toInt(),
@@ -179,91 +233,50 @@ class SettingsViewModel @Inject constructor(
                     (color.blue * 255).toInt()
                 )
                 settingsRepository.setSeedColor(colorInt)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save seed color"
             }
         }
     }
 
     fun setAppLanguage(language: String, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
-            try {
-                settingsRepository.setAppLanguage(language)
-                onSaved()
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save app language"
-            }
+            saveSetting(onSuccess = onSaved) { settingsRepository.setAppLanguage(language) }
         }
     }
 
     fun setFontSizeScale(scale: Float) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setFontSizeScale(scale)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save font size scale"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setFontSizeScale(scale) } }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setNotificationsEnabled(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save notifications enabled"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setNotificationsEnabled(enabled) } }
     }
 
     fun setNotificationSound(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setNotificationSound(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save notification sound"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setNotificationSound(enabled) } }
     }
 
     fun setNotificationVibrate(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setNotificationVibrate(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save notification vibrate"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setNotificationVibrate(enabled) } }
     }
 
     fun setBleEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setBleEnabled(enabled)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save BLE setting"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setBleEnabled(enabled) } }
     }
 
     fun setTransportMode(mode: TransportMode) {
-        viewModelScope.launch {
-            try {
-                settingsRepository.setTransportMode(mode)
-            } catch (e: Exception) {
-                _errorMessage.value = e.message ?: "Failed to save transport mode"
-            }
-        }
+        viewModelScope.launch { saveSetting { settingsRepository.setTransportMode(mode) } }
     }
 
     fun clearCache(onResult: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
-            try {
+            val result = try {
                 settingsRepository.clearCache()
-                onResult(Result.success(Unit))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(Result.failure(e))
+                Result.failure(e)
             }
+            onResult(result)
         }
     }
 }

@@ -328,10 +328,17 @@ class MainActivity : ComponentActivity() {
                                                 onBackClick = { navController.popBackStack() },
                                                 onResetOnboardingClick = {
                                                     lifecycleScope.launch {
-                                                        app.settingsRepository.resetOnboardingCompleted()
-                                                    }
-                                                    navController.navigate(Screen.Onboarding) {
-                                                        popUpTo(Screen.Home) { inclusive = true }
+                                                        val result = app.settingsRepository.resetOnboardingCompleted()
+                                                        if (result.isSuccess) {
+                                                            navController.navigate(Screen.Onboarding) {
+                                                                popUpTo(Screen.Home) { inclusive = true }
+                                                            }
+                                                        } else {
+                                                            Logger.e(
+                                                                "MainActivity -> Failed to reset onboarding",
+                                                                result.exceptionOrNull()
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             )
@@ -552,9 +559,14 @@ private fun OnboardingRoute(
         if (finished) return
         finished = true
         scope.launch {
-            // Navigate only after the completion write and service start finish;
-            // navigating first pops this route and cancels its composition scope.
-            settingsRepository.setOnboardingCompleted()
+            // Navigate only after the completion write succeeds and the service
+            // starts; navigating first pops this route and cancels its scope.
+            val result = settingsRepository.setOnboardingCompleted()
+            if (result.isFailure) {
+                Logger.e("MainActivity -> Failed to save onboarding completion", result.exceptionOrNull())
+                finished = false
+                return@launch
+            }
             onStartService()
             onNavigateToHome()
         }

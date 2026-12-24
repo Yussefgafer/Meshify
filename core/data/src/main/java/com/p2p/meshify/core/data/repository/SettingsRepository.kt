@@ -139,113 +139,68 @@ class SettingsRepository(
         }
     }
 
-    override suspend fun updateDisplayName(name: String) {
+    override suspend fun updateDisplayName(name: String): Result<Unit> {
         val trimmed = name.trim()
-        require(trimmed.isNotEmpty()) { "Display name must be at least 1 character" }
-        require(trimmed.length <= 30) { "Display name must be 30 characters or less" }
-        safeEdit { it[KEY_DISPLAY_NAME] = trimmed }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to update display name", e)
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Display name must be at least 1 character"))
         }
+        if (trimmed.length > 30) {
+            return Result.failure(IllegalArgumentException("Display name must be 30 characters or less"))
+        }
+        return safeEdit { it[KEY_DISPLAY_NAME] = trimmed }
     }
 
-    override suspend fun setThemeMode(mode: ThemeMode) {
-        safeEdit { it[KEY_THEME_MODE] = mode.name }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set theme mode", e)
-        }
-    }
+    override suspend fun setThemeMode(mode: ThemeMode): Result<Unit> =
+        safeEdit { it[KEY_THEME_MODE] = mode.name }
 
-    override suspend fun setHapticFeedback(enabled: Boolean) {
-        safeEdit { it[KEY_HAPTIC_FEEDBACK] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set haptic feedback", e)
-        }
-    }
+    override suspend fun setHapticFeedback(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_HAPTIC_FEEDBACK] = enabled }
 
-    override suspend fun setDynamicColor(enabled: Boolean) {
-        safeEdit { it[KEY_DYNAMIC_COLOR] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set dynamic color", e)
-        }
-    }
+    override suspend fun setDynamicColor(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_DYNAMIC_COLOR] = enabled }
 
-    override suspend fun setNetworkVisibility(visible: Boolean) {
-        safeEdit { it[KEY_NETWORK_VISIBLE] = visible }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set network visibility", e)
-        }
-    }
+    override suspend fun setNetworkVisibility(visible: Boolean): Result<Unit> =
+        safeEdit { it[KEY_NETWORK_VISIBLE] = visible }
 
-    override suspend fun updateAvatarHash(hash: String?) {
+    override suspend fun updateAvatarHash(hash: String?): Result<Unit> =
         if (hash != null) {
-            safeEdit { it[KEY_AVATAR_HASH] = hash }.onFailure { e ->
-                Logger.e("SettingsRepository -> Failed to update avatar hash", e)
-            }
+            safeEdit { it[KEY_AVATAR_HASH] = hash }
         } else {
-            safeEdit { it.remove(KEY_AVATAR_HASH) }.onFailure { e ->
-                Logger.e("SettingsRepository -> Failed to remove avatar hash", e)
-            }
+            safeEdit { it.remove(KEY_AVATAR_HASH) }
         }
-    }
 
-    override suspend fun setSeedColor(color: Int) {
-        safeEdit { it[KEY_SEED_COLOR] = color }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set seed color", e)
-        }
-    }
+    override suspend fun setSeedColor(color: Int): Result<Unit> =
+        safeEdit { it[KEY_SEED_COLOR] = color }
 
-    override suspend fun setBleEnabled(enabled: Boolean) {
-        safeEdit { it[KEY_BLE_ENABLED] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set BLE enabled", e)
-        }
-    }
+    override suspend fun setBleEnabled(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_BLE_ENABLED] = enabled }
 
-    override suspend fun setTransportMode(mode: TransportMode) {
-        safeEdit { it[KEY_TRANSPORT_MODE] = mode.name }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set transport mode", e)
-        }
-    }
+    override suspend fun setTransportMode(mode: TransportMode): Result<Unit> =
+        safeEdit { it[KEY_TRANSPORT_MODE] = mode.name }
 
-    override suspend fun setOnboardingCompleted() {
-        safeEdit { it[KEY_ONBOARDING_COMPLETED] = true }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set onboarding completed", e)
-        }
-    }
+    override suspend fun setOnboardingCompleted(): Result<Unit> =
+        safeEdit { it[KEY_ONBOARDING_COMPLETED] = true }
 
-    override suspend fun resetOnboardingCompleted() {
-        safeEdit { it.remove(KEY_ONBOARDING_COMPLETED) }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to reset onboarding completed", e)
-        }
-    }
+    override suspend fun resetOnboardingCompleted(): Result<Unit> =
+        safeEdit { it.remove(KEY_ONBOARDING_COMPLETED) }
 
-    override suspend fun setAppLanguage(language: String) {
-        safeEdit { it[KEY_APP_LANGUAGE] = language }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set app language", e)
-        }
-    }
+    override suspend fun setAppLanguage(language: String): Result<Unit> =
+        safeEdit { it[KEY_APP_LANGUAGE] = language }
 
-    override suspend fun setFontSizeScale(scale: Float) {
-        safeEdit { it[KEY_FONT_SIZE_SCALE] = scale.coerceIn(0.8f, 1.5f) }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set font size scale", e)
-        }
-    }
+    override suspend fun setFontSizeScale(scale: Float): Result<Unit> =
+        safeEdit { it[KEY_FONT_SIZE_SCALE] = scale.coerceIn(0.8f, 1.5f) }
 
-    override suspend fun setNotificationsEnabled(enabled: Boolean) {
-        safeEdit { it[KEY_NOTIFICATIONS_ENABLED] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set notifications", e)
-        }
-    }
+    override suspend fun setNotificationsEnabled(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_NOTIFICATIONS_ENABLED] = enabled }
 
-    override suspend fun setNotificationSound(enabled: Boolean) {
-        safeEdit { it[KEY_NOTIFICATION_SOUND] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set notification sound", e)
-        }
-    }
+    override suspend fun setNotificationSound(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_NOTIFICATION_SOUND] = enabled }
 
-    override suspend fun setNotificationVibrate(enabled: Boolean) {
-        safeEdit { it[KEY_NOTIFICATION_VIBRATE] = enabled }.onFailure { e ->
-            Logger.e("SettingsRepository -> Failed to set notification vibrate", e)
-        }
-    }
+    override suspend fun setNotificationVibrate(enabled: Boolean): Result<Unit> =
+        safeEdit { it[KEY_NOTIFICATION_VIBRATE] = enabled }
 
-    override suspend fun clearCache() {
-        try {
+    override suspend fun clearCache(): Result<Unit> {
+        return try {
             // Only clear avatar files that are not the current avatar
             val currentAvatarHash = prefsStore.data.map { it[KEY_AVATAR_HASH] }.firstOrNull()
             val avatarsDir = java.io.File(context.filesDir, "avatars")
@@ -261,9 +216,12 @@ class SettingsRepository(
                 coilCacheDir.deleteRecursively()
             }
             Logger.d("SettingsRepository -> Cache cleared successfully")
+            Result.success(Unit)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("SettingsRepository -> Failed to clear cache", e)
-            throw e
+            Result.failure(e)
         }
     }
 

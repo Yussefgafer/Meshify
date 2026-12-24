@@ -26,26 +26,30 @@ interface ISettingsRepository {
     val notificationVibrate: Flow<Boolean>
 
     suspend fun getDeviceId(): String
-    suspend fun updateDisplayName(name: String)
-    suspend fun setThemeMode(mode: ThemeMode)
-    suspend fun setDynamicColor(enabled: Boolean)
-    suspend fun setHapticFeedback(enabled: Boolean)
-    suspend fun setNetworkVisibility(visible: Boolean)
-    suspend fun updateAvatarHash(hash: String?)
-    suspend fun setSeedColor(color: Int)
 
-    suspend fun setBleEnabled(enabled: Boolean)
-    suspend fun setTransportMode(mode: TransportMode)
+    // Write setters report persistence failures as [Result.failure] instead of
+    // swallowing them, so callers can surface an error and skip any follow-up
+    // action that depends on the write having landed.
+    suspend fun updateDisplayName(name: String): Result<Unit>
+    suspend fun setThemeMode(mode: ThemeMode): Result<Unit>
+    suspend fun setDynamicColor(enabled: Boolean): Result<Unit>
+    suspend fun setHapticFeedback(enabled: Boolean): Result<Unit>
+    suspend fun setNetworkVisibility(visible: Boolean): Result<Unit>
+    suspend fun updateAvatarHash(hash: String?): Result<Unit>
+    suspend fun setSeedColor(color: Int): Result<Unit>
 
-    suspend fun setOnboardingCompleted()
-    suspend fun resetOnboardingCompleted()
+    suspend fun setBleEnabled(enabled: Boolean): Result<Unit>
+    suspend fun setTransportMode(mode: TransportMode): Result<Unit>
 
-    suspend fun setAppLanguage(language: String)
-    suspend fun setFontSizeScale(scale: Float)
-    suspend fun setNotificationsEnabled(enabled: Boolean)
-    suspend fun setNotificationSound(enabled: Boolean)
-    suspend fun setNotificationVibrate(enabled: Boolean)
-    suspend fun clearCache()
+    suspend fun setOnboardingCompleted(): Result<Unit>
+    suspend fun resetOnboardingCompleted(): Result<Unit>
+
+    suspend fun setAppLanguage(language: String): Result<Unit>
+    suspend fun setFontSizeScale(scale: Float): Result<Unit>
+    suspend fun setNotificationsEnabled(enabled: Boolean): Result<Unit>
+    suspend fun setNotificationSound(enabled: Boolean): Result<Unit>
+    suspend fun setNotificationVibrate(enabled: Boolean): Result<Unit>
+    suspend fun clearCache(): Result<Unit>
     suspend fun exportBackup(): Result<String>
     suspend fun importBackup(json: String): Result<Unit>
     fun getAppVersion(): String

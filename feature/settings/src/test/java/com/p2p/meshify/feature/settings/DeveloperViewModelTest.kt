@@ -47,8 +47,8 @@ import org.junit.Test
  *   - `clearMockData` deletes every known mock peer's messages + chat rows and
  *     reports completion.
  *   - `clearAllData` wipes all messages + attachments + the pending queue +
- *     every chat row, and still invokes onComplete even when a DAO throws
- *     (error path).
+ *     every chat row, reports success through onComplete, and reports a
+ *     failure result (rather than success) when a DAO throws.
  *
  * Limitations:
  *   - The exact count of per-peer messages and the deterministic peer list are
@@ -142,10 +142,11 @@ class DeveloperViewModelTest {
         allChatsFlow.value = listOf(
             ChatEntity(peerId = "peer-a", peerName = "A", lastMessage = null, lastTimestamp = 1L)
         )
-        val deferred = CompletableDeferred<Unit>()
-        vm.clearAllData { deferred.complete(Unit) }
+        val deferred = CompletableDeferred<Result<Unit>>()
+        vm.clearAllData { deferred.complete(it) }
         runCurrent()
-        deferred.await()
+        val result = deferred.await()
+        assertTrue(result.isSuccess)
 
         coVerify(exactly = 1) { chatDao.getAllChats() }
         // The wipe must cover every message — not just one chat id.
@@ -158,13 +159,14 @@ class DeveloperViewModelTest {
 
     @Test
     fun `clearAllData — still calls onComplete when the DAO throws`() = runTest {
-        coEvery { messageDao.getAllAttachments() } throws RuntimeException("db closed")
+        coEvery { messageDao.deleteAllMessages() } throws RuntimeException("db closed")
 
-        val deferred = CompletableDeferred<Unit>()
-        vm.clearAllData { deferred.complete(Unit) }
+        val deferred = CompletableDeferred<Result<Unit>>()
+        vm.clearAllData { deferred.complete(it) }
         runCurrent()
-        deferred.await()
+        val result = deferred.await()
 
-        // The catch block swallows the exception and completes anyway.
+        // onComplete still runs, but it reports failure instead of success.
+        assertTrue(result.isFailure)
     }
 }

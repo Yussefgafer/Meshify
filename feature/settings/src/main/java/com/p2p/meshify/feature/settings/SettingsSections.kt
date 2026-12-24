@@ -174,7 +174,7 @@ fun IdentitySection(
         ) {
             InlineNameField(
                 value = state.displayName,
-                error = state.displayNameError,
+                error = state.displayNameError?.let { stringResource(it) },
                 onCommit = onNameChanged
             )
         }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_error_save_failed">Couldn\'t save setting. Try again.</string>
+    <string name="settings_error_avatar_failed">Couldn\'t update profile photo. Try again.</string>
+    <string name="settings_error_avatar_remove_failed">Couldn\'t remove profile photo. Try again.</string>
+    <string name="settings_error_open_browser_failed">No browser available to open this link.</string>
+    <string name="settings_developer_clear_failed">Couldn\'t clear conversations and messages. Try again.</string>
+    <string name="settings_developer_clear_row_title">Clear conversations and messages</string>
+    <string name="settings_developer_clear_title">Clear conversations and messages?</string>
+    <string name="settings_developer_clear_confirm">Delete conversations</string>
+    <string name="settings_developer_clear_success">Conversations and messages cleared</string>
+    <string name="settings_developer_clear_message">This will delete all conversations, messages, and queued messages. Settings are kept. This cannot be undone.</string>
+    <string name="settings_developer_clear_warning">Delete all conversations and messages - cannot be undone!</string>
+</resources>

@@ -129,8 +129,12 @@ fun DeveloperScreen(
 
                 DxSettingsItem(
                     icon = Icons.Default.Warning,
-                    title = stringResource(R.string.developer_clear_all_data),
-                    subtitle = stringResource(R.string.developer_clear_all_warning),
+                    title = stringResource(
+                        com.p2p.meshify.feature.settings.R.string.settings_developer_clear_row_title
+                    ),
+                    subtitle = stringResource(
+                        com.p2p.meshify.feature.settings.R.string.settings_developer_clear_warning
+                    ),
                     onClick = {
                         showClearDataConfirmation = true
                     },
@@ -150,21 +154,36 @@ fun DeveloperScreen(
 
     // Destructive confirmation — last action, error-tinted, on the one MD3E card.
     if (showClearDataConfirmation) {
-        val successMsg = stringResource(R.string.developer_clear_success)
+        val successMsg = stringResource(
+            com.p2p.meshify.feature.settings.R.string.settings_developer_clear_success
+        )
+        val failureMsg = stringResource(
+            com.p2p.meshify.feature.settings.R.string.settings_developer_clear_failed
+        )
         MeshifyDialogCard(
-            title = stringResource(R.string.developer_clear_data_title),
+            title = stringResource(
+                com.p2p.meshify.feature.settings.R.string.settings_developer_clear_title
+            ),
             onDismiss = { showClearDataConfirmation = false },
             icon = Icons.Default.Warning,
             iconTint = MaterialTheme.colorScheme.error,
-            confirmLabel = stringResource(R.string.developer_clear_data_confirm),
+            confirmLabel = stringResource(
+                com.p2p.meshify.feature.settings.R.string.settings_developer_clear_confirm
+            ),
             onConfirm = {
                 showClearDataConfirmation = false
-                viewModel.clearAllData { statusMessage = successMsg }
+                viewModel.clearAllData { result ->
+                    statusMessage = if (result.isSuccess) successMsg else failureMsg
+                }
             },
             confirmDestructive = true,
             dismissLabel = stringResource(R.string.developer_clear_data_cancel)
         ) {
-            Text(stringResource(R.string.developer_clear_data_message))
+            Text(
+                stringResource(
+                    com.p2p.meshify.feature.settings.R.string.settings_developer_clear_message
+                )
+            )
         }
     }
 
@@ -175,6 +194,7 @@ fun DeveloperScreen(
                 message = msg,
                 duration = SnackbarDuration.Short
             )
+            statusMessage = null
         }
     }
 }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_error_save_failed">تعذر حفظ الإعداد. حاول مرة أخرى.</string>
+    <string name="settings_error_avatar_failed">تعذر تحديث صورة الملف الشخصي. حاول مرة أخرى.</string>
+    <string name="settings_error_avatar_remove_failed">تعذر إزالة صورة الملف الشخصي. حاول مرة أخرى.</string>
+    <string name="settings_error_open_browser_failed">لا يوجد متصفح متاح لفتح هذا الرابط.</string>
+    <string name="settings_developer_clear_failed">تعذر حذف المحادثات والرسائل. حاول مرة أخرى.</string>
+    <string name="settings_developer_clear_row_title">حذف المحادثات والرسائل</string>
+    <string name="settings_developer_clear_title">حذف المحادثات والرسائل؟</string>
+    <string name="settings_developer_clear_confirm">حذف المحادثات</string>
+    <string name="settings_developer_clear_success">تم حذف المحادثات والرسائل</string>
+    <string name="settings_developer_clear_message">سيؤدي هذا إلى حذف جميع المحادثات والرسائل والرسائل المعلقة. سيتم الاحتفاظ بالإعدادات. لا يمكن التراجع عن هذا الإجراء.</string>
+    <string name="settings_developer_clear_warning">حذف جميع المحادثات والرسائل - لا يمكن التراجع!</string>
+</resources>

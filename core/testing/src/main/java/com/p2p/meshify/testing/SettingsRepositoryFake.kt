@@ -50,72 +50,89 @@ class SettingsRepositoryFake : ISettingsRepository {
 
     override suspend fun getDeviceId(): String = deviceId
 
-    override suspend fun updateDisplayName(name: String) {
+    override suspend fun updateDisplayName(name: String): Result<Unit> {
         _displayName.value = name
+        return Result.success(Unit)
     }
 
-    override suspend fun setThemeMode(mode: ThemeMode) {
+    override suspend fun setThemeMode(mode: ThemeMode): Result<Unit> {
         _themeMode.value = mode
+        return Result.success(Unit)
     }
 
-    override suspend fun setDynamicColor(enabled: Boolean) {
+    override suspend fun setDynamicColor(enabled: Boolean): Result<Unit> {
         _dynamicColorEnabled.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun setHapticFeedback(enabled: Boolean) {
+    override suspend fun setHapticFeedback(enabled: Boolean): Result<Unit> {
         _hapticFeedbackEnabled.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun setNetworkVisibility(visible: Boolean) {
+    override suspend fun setNetworkVisibility(visible: Boolean): Result<Unit> {
         _isNetworkVisible.value = visible
+        return Result.success(Unit)
     }
 
-    override suspend fun updateAvatarHash(hash: String?) {
+    override suspend fun updateAvatarHash(hash: String?): Result<Unit> {
         _avatarHash.value = hash
+        return Result.success(Unit)
     }
 
-    override suspend fun setSeedColor(color: Int) {
+    override suspend fun setSeedColor(color: Int): Result<Unit> {
         _seedColor.value = color
+        return Result.success(Unit)
     }
 
-    override suspend fun setBleEnabled(enabled: Boolean) {
+    override suspend fun setBleEnabled(enabled: Boolean): Result<Unit> {
         _bleEnabled.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun setTransportMode(mode: TransportMode) {
+    override suspend fun setTransportMode(mode: TransportMode): Result<Unit> {
         _transportMode.value = mode
+        return Result.success(Unit)
     }
 
-    override suspend fun setOnboardingCompleted() {
+    override suspend fun setOnboardingCompleted(): Result<Unit> {
         _hasCompletedOnboarding.value = true
+        return Result.success(Unit)
     }
 
-    override suspend fun resetOnboardingCompleted() {
+    override suspend fun resetOnboardingCompleted(): Result<Unit> {
         _hasCompletedOnboarding.value = false
+        return Result.success(Unit)
     }
 
-    override suspend fun setAppLanguage(language: String) {
+    override suspend fun setAppLanguage(language: String): Result<Unit> {
         _appLanguage.value = language
+        return Result.success(Unit)
     }
 
-    override suspend fun setFontSizeScale(scale: Float) {
+    override suspend fun setFontSizeScale(scale: Float): Result<Unit> {
         _fontSizeScale.value = scale
+        return Result.success(Unit)
     }
 
-    override suspend fun setNotificationsEnabled(enabled: Boolean) {
+    override suspend fun setNotificationsEnabled(enabled: Boolean): Result<Unit> {
         _notificationsEnabled.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun setNotificationSound(enabled: Boolean) {
+    override suspend fun setNotificationSound(enabled: Boolean): Result<Unit> {
         _notificationSound.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun setNotificationVibrate(enabled: Boolean) {
+    override suspend fun setNotificationVibrate(enabled: Boolean): Result<Unit> {
         _notificationVibrate.value = enabled
+        return Result.success(Unit)
     }
 
-    override suspend fun clearCache() {
+    override suspend fun clearCache(): Result<Unit> {
         clearedCacheCount++
+        return Result.success(Unit)
     }
 
     override suspend fun exportBackup(): Result<String> = Result.success("{}")

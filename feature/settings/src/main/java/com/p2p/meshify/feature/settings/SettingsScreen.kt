@@ -1,5 +1,6 @@
 package com.p2p.meshify.feature.settings
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -38,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
@@ -63,7 +65,8 @@ fun SettingsScreen(
     val haptics = LocalPremiumHaptics.current
 
     val state by viewModel.settingsUiState.collectAsStateWithLifecycle()
-    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val errorMessageRes by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val errorMessage = errorMessageRes?.let { stringResource(it) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -80,10 +83,17 @@ fun SettingsScreen(
     val editAvatarDescription = stringResource(R.string.settings_edit_avatar_desc)
     val removeAvatarDescription = stringResource(R.string.settings_remove_avatar_desc)
 
-    val onOpenGithub = {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/Yussefgafer/Meshify"))
-        )
+    val openGithubFailed = stringResource(
+        com.p2p.meshify.feature.settings.R.string.settings_error_open_browser_failed
+    )
+    val onOpenGithub: () -> Unit = {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, "https://github.com/Yussefgafer/Meshify".toUri())
+            )
+        } catch (e: ActivityNotFoundException) {
+            scope.launch { snackbarHostState.showSnackbar(openGithubFailed) }
+        }
     }
 
     Scaffold(

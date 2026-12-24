@@ -1,7 +1,10 @@
 package com.p2p.meshify.feature.settings
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.util.FileUtils
 import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
@@ -10,6 +13,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,26 +46,29 @@ import org.junit.Test
  *
  * Why no Robolectric:
  *   SettingsViewModel never reads Android resources / Context. `appVersion` is a
- *   plain non-suspend `getAppVersion()` call; `updateAvatar` (Uri/FileUtils) is
- *   intentionally NOT exercised here — that path is Robolectric-bound and covered
- *   separately. With `unitTests.isReturnDefaultValues = true`, the occasional
- *   `Logger` -> `android.util.Log` call returns 0 instead of throwing.
+ *   plain non-suspend `getAppVersion()` call; `updateAvatar` is driven with a
+ *   mocked `FileUtils` object and mock Context/Uri so its error branches are
+ *   asserted without disk IO. With `unitTests.isReturnDefaultValues = true`,
+ *   the occasional `Logger` -> `android.util.Log` call returns 0 instead of
+ *   throwing.
  *
  * What's tested:
  *   - init fan-in: a representative repo flow (displayName) and the
  *     bleRuntimeActive flow both land in uiState.
  *   - `getDeviceId` seeds deviceId + deviceIdLoaded in uiState.
  *   - `updateDisplayName` success nulls displayNameError.
- *   - `updateDisplayName` with illegal argument sets displayNameError from the
- *     exception message.
+ *   - `updateDisplayName` with an empty or over-long name sets the matching
+ *     localized displayNameError resource id.
  *   - `setThemeMode` / `setBleEnabled` success leave errorMessage null.
- *   - `setThemeMode` failure surfaces the exception message in errorMessage.
+ *   - `setThemeMode` failure surfaces the save-failed resource id in
+ *     errorMessage.
+ *   - `updateAvatar` read, write, hash-persistence, and exception failures all
+ *     surface the localized avatar error.
+ *   - `setAppLanguage` gates `onSaved` on a successful write.
  *   - `clearError` resets errorMessage.
  *   - `setTransportMode` delegates to the repository.
  *
  * Limitations:
- *   - `updateAvatar` (Uri + FileUtils disk IO) is not driven — it is contextual
- *     and covered by the Robolectric FileUtils tests instead.
  *   - Only a subset of the 14 set* delegate methods are asserted explicitly; the
  *     ones not named share the identical try/catch(errorMessage) shape.
  */
@@ -73,6 +81,12 @@ class SettingsViewModelTest {
     private lateinit var repository: ISettingsRepository
     private lateinit var transportManager: TransportManager
     private var currentVm: SettingsViewModel? = null
+
+    private val saveFailedRes = com.p2p.meshify.feature.settings.R.string.settings_error_save_failed
+    private val avatarFailedRes = com.p2p.meshify.feature.settings.R.string.settings_error_avatar_failed
+    private val removeAvatarFailedRes = com.p2p.meshify.feature.settings.R.string.settings_error_avatar_remove_failed
+    private val displayNameEmptyRes = com.p2p.meshify.core.common.R.string.settings_error_display_name_empty
+    private val displayNameLongRes = com.p2p.meshify.core.common.R.string.settings_error_display_name_long
 
     // Controllable flows backing each repository property.
     private val displayNameFlow = MutableStateFlow("")
@@ -128,10 +142,10 @@ class SettingsViewModelTest {
 
         every { repository.getAppVersion() } returns "1.1.4"
         coEvery { repository.getDeviceId() } returns "device-1"
-        coEvery { repository.updateDisplayName(any()) } returns Unit
-        coEvery { repository.setThemeMode(any()) } returns Unit
-        coEvery { repository.setBleEnabled(any()) } returns Unit
-        coEvery { repository.setTransportMode(any()) } returns Unit
+        coEvery { repository.updateDisplayName(any()) } returns Result.success(Unit)
+        coEvery { repository.setThemeMode(any()) } returns Result.success(Unit)
+        coEvery { repository.setBleEnabled(any()) } returns Result.success(Unit)
+        coEvery { repository.setTransportMode(any()) } returns Result.success(Unit)
     }
 
     private fun newVm(): SettingsViewModel =
@@ -197,15 +211,15 @@ class SettingsViewModelTest {
         coEvery { repository.updateDisplayName(any()) } coAnswers {
             if (firstCall) {
                 firstCall = false
-                throw IllegalArgumentException("too long")
-            } else Unit
+                Result.failure(IllegalArgumentException("write failed"))
+            } else Result.success(Unit)
         }
         val vm = newVm()
         runCurrent()
 
         vm.updateDisplayName("Bob")
         runCurrent()
-        assertEquals("too long", vm.settingsUiState.value.displayNameError)
+        assertEquals(saveFailedRes, vm.settingsUiState.value.displayNameError)
 
         vm.updateDisplayName("Bob")
         runCurrent()
@@ -223,7 +237,18 @@ class SettingsViewModelTest {
         vm.updateDisplayName("")
         runCurrent()
 
-        assertEquals("Name cannot be empty", vm.settingsUiState.value.displayNameError)
+        assertEquals(displayNameEmptyRes, vm.settingsUiState.value.displayNameError)
+    }
+
+    @Test
+    fun `updateDisplayName — overlong name surfaces long-name displayNameError`() = runTest {
+        val vm = newVm()
+        runCurrent()
+
+        vm.updateDisplayName("x".repeat(31))
+        runCurrent()
+
+        assertEquals(displayNameLongRes, vm.settingsUiState.value.displayNameError)
     }
 
     /**
@@ -234,8 +259,9 @@ class SettingsViewModelTest {
     @Test
     fun `updateDisplayName — onSaved runs only on success`() = runTest {
         var saveCount = 0
-        coEvery { repository.updateDisplayName("Ok") } returns Unit
-        coEvery { repository.updateDisplayName("Bad") } throws IllegalArgumentException("nope")
+        coEvery { repository.updateDisplayName("Ok") } returns Result.success(Unit)
+        coEvery { repository.updateDisplayName("Bad") } returns
+            Result.failure(IllegalArgumentException("nope"))
         val vm = newVm()
         runCurrent()
 
@@ -276,14 +302,15 @@ class SettingsViewModelTest {
 
     @Test
     fun `setThemeMode — failure surfaces the exception message`() = runTest {
-        coEvery { repository.setThemeMode(any()) } throws RuntimeException("disk write failed")
+        coEvery { repository.setThemeMode(any()) } returns
+            Result.failure(RuntimeException("disk write failed"))
         val vm = newVm()
         runCurrent()
 
         vm.setThemeMode(ThemeMode.DARK)
         runCurrent()
 
-        assertEquals("disk write failed", vm.errorMessage.value)
+        assertEquals(saveFailedRes, vm.errorMessage.value)
     }
 
     @Test
@@ -299,15 +326,133 @@ class SettingsViewModelTest {
 
     @Test
     fun `clearError — resets errorMessage`() = runTest {
-        coEvery { repository.setThemeMode(any()) } throws RuntimeException("boom")
+        coEvery { repository.setThemeMode(any()) } returns
+            Result.failure(RuntimeException("boom"))
         val vm = newVm()
         runCurrent()
 
         vm.setThemeMode(ThemeMode.DARK)
         runCurrent()
-        assertEquals("boom", vm.errorMessage.value)
+        assertEquals(saveFailedRes, vm.errorMessage.value)
 
         vm.clearError()
         assertNull(vm.errorMessage.value)
+    }
+
+    @Test
+    fun `updateAvatar — null read reports localized avatar error`() = runTest {
+        mockkObject(FileUtils)
+        try {
+            every { FileUtils.getBytesFromUri(any(), any()) } returns null
+            val vm = newVm()
+            runCurrent()
+
+            vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
+            runCurrent()
+
+            assertEquals(avatarFailedRes, vm.errorMessage.value)
+        } finally {
+            unmockkObject(FileUtils)
+        }
+    }
+
+    @Test
+    fun `updateAvatar — null write reports localized avatar error`() = runTest {
+        mockkObject(FileUtils)
+        try {
+            every { FileUtils.getBytesFromUri(any(), any()) } returns byteArrayOf(1, 2, 3)
+            every { FileUtils.calculateHash(any()) } returns "avatar-hash"
+            every { FileUtils.saveBytesToInternalStorage(any(), any(), any(), any()) } returns null
+            val vm = newVm()
+            runCurrent()
+
+            vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
+            runCurrent()
+
+            assertEquals(avatarFailedRes, vm.errorMessage.value)
+        } finally {
+            unmockkObject(FileUtils)
+        }
+    }
+
+    @Test
+    fun `updateAvatar — hash persistence failure reports localized avatar error`() = runTest {
+        mockkObject(FileUtils)
+        try {
+            every { FileUtils.getBytesFromUri(any(), any()) } returns byteArrayOf(1, 2, 3)
+            every { FileUtils.calculateHash(any()) } returns "avatar-hash"
+            every { FileUtils.saveBytesToInternalStorage(any(), any(), any(), any()) } returns
+                "/data/avatars/avatar-hash"
+            coEvery { repository.updateAvatarHash("avatar-hash") } returns
+                Result.failure(RuntimeException("disk full"))
+            val vm = newVm()
+            runCurrent()
+
+            vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
+            runCurrent()
+
+            assertEquals(avatarFailedRes, vm.errorMessage.value)
+        } finally {
+            unmockkObject(FileUtils)
+        }
+    }
+
+    @Test
+    fun `updateAvatar — thrown exception reports localized avatar error`() = runTest {
+        mockkObject(FileUtils)
+        try {
+            every { FileUtils.getBytesFromUri(any(), any()) } throws RuntimeException("unreadable")
+            val vm = newVm()
+            runCurrent()
+
+            vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
+            runCurrent()
+
+            assertEquals(avatarFailedRes, vm.errorMessage.value)
+        } finally {
+            unmockkObject(FileUtils)
+        }
+    }
+
+    @Test
+    fun `removeAvatar — hash removal failure reports localized remove error`() = runTest {
+        coEvery { repository.updateAvatarHash(null) } returns
+            Result.failure(RuntimeException("disk full"))
+        val vm = newVm()
+        runCurrent()
+
+        vm.removeAvatar()
+        runCurrent()
+
+        assertEquals(removeAvatarFailedRes, vm.errorMessage.value)
+    }
+
+    @Test
+    fun `setAppLanguage — onSaved runs only on success`() = runTest {
+        var saveCount = 0
+        coEvery { repository.setAppLanguage("ar") } returns Result.success(Unit)
+        val vm = newVm()
+        runCurrent()
+
+        vm.setAppLanguage("ar") { saveCount++ }
+        runCurrent()
+
+        assertEquals(1, saveCount)
+        assertNull(vm.errorMessage.value)
+    }
+
+    @Test
+    fun `setAppLanguage — onSaved does not run on failure`() = runTest {
+        var saveCount = 0
+        coEvery { repository.setAppLanguage("ar") } returns
+            Result.failure(RuntimeException("disk full"))
+        val vm = newVm()
+        runCurrent()
+
+        vm.setAppLanguage("ar") { saveCount++ }
+        runCurrent()
+
+        assertEquals(0, saveCount)
+        assertEquals(saveFailedRes, vm.errorMessage.value)
     }
 }

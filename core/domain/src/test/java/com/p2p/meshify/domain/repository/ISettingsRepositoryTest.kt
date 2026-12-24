@@ -78,6 +78,23 @@ class ISettingsRepositoryTest {
     @Test
     fun `setters are suspend and verifiable via coVerify`() = runTest {
         val repo = mockk<ISettingsRepository>(relaxed = true)
+        coEvery { repo.updateDisplayName(any()) } returns Result.success(Unit)
+        coEvery { repo.setThemeMode(any()) } returns Result.success(Unit)
+        coEvery { repo.setDynamicColor(any()) } returns Result.success(Unit)
+        coEvery { repo.setHapticFeedback(any()) } returns Result.success(Unit)
+        coEvery { repo.setNetworkVisibility(any()) } returns Result.success(Unit)
+        coEvery { repo.updateAvatarHash(any()) } returns Result.success(Unit)
+        coEvery { repo.setSeedColor(any()) } returns Result.success(Unit)
+        coEvery { repo.setBleEnabled(any()) } returns Result.success(Unit)
+        coEvery { repo.setTransportMode(any()) } returns Result.success(Unit)
+        coEvery { repo.setOnboardingCompleted() } returns Result.success(Unit)
+        coEvery { repo.resetOnboardingCompleted() } returns Result.success(Unit)
+        coEvery { repo.setAppLanguage(any()) } returns Result.success(Unit)
+        coEvery { repo.setFontSizeScale(any()) } returns Result.success(Unit)
+        coEvery { repo.setNotificationsEnabled(any()) } returns Result.success(Unit)
+        coEvery { repo.setNotificationSound(any()) } returns Result.success(Unit)
+        coEvery { repo.setNotificationVibrate(any()) } returns Result.success(Unit)
+        coEvery { repo.clearCache() } returns Result.success(Unit)
 
         repo.updateDisplayName("Bob")
         repo.setThemeMode(ThemeMode.DARK)
@@ -146,6 +163,7 @@ class ISettingsRepositoryTest {
     @Test
     fun `updateAvatarHash accepts null to clear avatar`() = runTest {
         val repo = mockk<ISettingsRepository>(relaxed = true)
+        coEvery { repo.updateAvatarHash(any()) } returns Result.success(Unit)
         repo.updateAvatarHash(null)
         coVerify { repo.updateAvatarHash(null) }
 
@@ -158,6 +176,7 @@ class ISettingsRepositoryTest {
         // A fully relaxed mock still needs flow stubs to avoid NPE on .first(),
         // but non-flow suspend functions return Unit / default Result without stubbing.
         val repo = mockk<ISettingsRepository>(relaxed = true)
+        coEvery { repo.clearCache() } returns Result.success(Unit)
         // Should not throw
         repo.clearCache()
         coVerify { repo.clearCache() }

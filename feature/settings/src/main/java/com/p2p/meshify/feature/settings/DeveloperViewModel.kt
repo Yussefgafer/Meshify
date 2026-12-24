@@ -8,8 +8,10 @@ import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
+import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.MessageType
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -22,20 +24,24 @@ class DeveloperViewModel @Inject constructor(
     private val pendingMessageDao: PendingMessageDao
 ) : ViewModel() {
 
-    fun clearAllData(onComplete: () -> Unit) {
+    fun clearAllData(onComplete: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             try {
                 // Wipe messages of every chat (the old implementation deleted
                 // only chatId == "" and left every conversation's text behind),
                 // then attachments, the pending queue and the chat rows.
+                // Settings are intentionally kept.
                 messageDao.deleteAllMessages()
                 messageDao.deleteAllAttachments()
                 pendingMessageDao.deleteAll()
                 val chats = chatDao.getAllChats().firstOrNull() ?: emptyList()
                 chats.forEach { chatDao.deleteChatById(it.peerId) }
-                onComplete()
+                onComplete(Result.success(Unit))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onComplete() // Still complete even on error
+                Logger.e("DeveloperViewModel -> Failed to clear all data", e)
+                onComplete(Result.failure(e))
             }
         }
     }

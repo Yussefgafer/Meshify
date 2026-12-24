@@ -3,21 +3,25 @@ package com.p2p.meshify.core.data.repository
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.repository.ThemeMode
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -63,21 +67,19 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun updateDisplayName_emptyAfterTrimThrows() = runTest {
-        assertThrows(IllegalArgumentException::class.java) {
-            kotlinx.coroutines.runBlocking {
-                repository.updateDisplayName("   ")
-            }
-        }
+    fun updateDisplayName_emptyAfterTrimReturnsFailure() = runTest {
+        val result = repository.updateDisplayName("   ")
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test
-    fun updateDisplayName_over30CharsThrows() {
-        assertThrows(IllegalArgumentException::class.java) {
-            kotlinx.coroutines.runBlocking {
-                repository.updateDisplayName("x".repeat(31))
-            }
-        }
+    fun updateDisplayName_over30CharsReturnsFailure() = runTest {
+        val result = repository.updateDisplayName("x".repeat(31))
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test
@@ -85,6 +87,19 @@ class SettingsRepositoryTest {
         val name = "x".repeat(30)
         repository.updateDisplayName(name)
         assertEquals(name, repository.displayName.first())
+    }
+
+    @Test
+    fun setThemeMode_dataStoreWriteFailureReturnsFailure() = runTest {
+        val failingStore = mockk<DataStore<Preferences>>()
+        every { failingStore.data } returns MutableStateFlow(emptyPreferences())
+        coEvery { failingStore.updateData(any()) } throws IOException("disk full")
+        val failingRepository = SettingsRepository(context = context, prefsStore = failingStore)
+
+        val result = failingRepository.setThemeMode(ThemeMode.DARK)
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is IOException)
     }
 
     @Test
