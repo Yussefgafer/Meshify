@@ -158,6 +158,273 @@ class TransportManagerTest {
         }
 
     @Test
+    fun deviceLost_onOneTransport_keepsPeerReachableOnOtherTransport() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            val ble = FakeTransport("ble")
+            manager.registerTransport("lan", lan)
+            manager.registerTransport("ble", ble)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    transportType = TransportType.LAN,
+                ),
+            )
+            ble.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "AA:BB:CC:DD:EE:FF",
+                    transportType = TransportType.BLE,
+                ),
+            )
+            scope.advanceUntilIdle()
+
+            assertEquals(1, manager.discoveredPeers.value.size)
+            assertEquals(TransportType.BOTH, manager.discoveredPeers.value["peerA"]?.transportType)
+
+            // Losing BLE must not drop a peer still reachable over LAN.
+            ble.emit(TransportEvent.DeviceLost("peerA", TransportType.BLE))
+            scope.advanceUntilIdle()
+
+            assertEquals(1, manager.discoveredPeers.value.size)
+            assertEquals(TransportType.LAN, manager.discoveredPeers.value["peerA"]?.transportType)
+
+            // Losing the last transport removes the peer.
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.LAN))
+            scope.advanceUntilIdle()
+
+            assertTrue(manager.discoveredPeers.value.isEmpty())
+        }
+
+    @Test
+    fun deviceLost_recomputesAddressAndRssiFromSurvivingTransport() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            val ble = FakeTransport("ble")
+            manager.registerTransport("lan", lan)
+            manager.registerTransport("ble", ble)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    rssi = -60,
+                    transportType = TransportType.LAN,
+                ),
+            )
+            ble.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "AA:BB:CC:DD:EE:FF",
+                    rssi = -45,
+                    transportType = TransportType.BLE,
+                ),
+            )
+            scope.advanceUntilIdle()
+
+            val both = manager.discoveredPeers.value.getValue("peerA")
+            assertEquals(TransportType.BOTH, both.transportType)
+            assertEquals("10.0.0.2", both.address)
+            assertEquals(-45, both.rssi)
+
+            // Losing LAN must expose the surviving BLE address and signal.
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.LAN))
+            scope.advanceUntilIdle()
+
+            val bleOnly = manager.discoveredPeers.value.getValue("peerA")
+            assertEquals(TransportType.BLE, bleOnly.transportType)
+            assertEquals("AA:BB:CC:DD:EE:FF", bleOnly.address)
+            assertEquals(-45, bleOnly.rssi)
+        }
+
+    @Test
+    fun deviceLost_strongerLostTransport_dropsStaleRssi() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            val ble = FakeTransport("ble")
+            manager.registerTransport("lan", lan)
+            manager.registerTransport("ble", ble)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    rssi = -60,
+                    transportType = TransportType.LAN,
+                ),
+            )
+            ble.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "AA:BB:CC:DD:EE:FF",
+                    rssi = -45,
+                    transportType = TransportType.BLE,
+                ),
+            )
+            scope.advanceUntilIdle()
+
+            ble.emit(TransportEvent.DeviceLost("peerA", TransportType.BLE))
+            scope.advanceUntilIdle()
+
+            val lanOnly = manager.discoveredPeers.value.getValue("peerA")
+            assertEquals(TransportType.LAN, lanOnly.transportType)
+            assertEquals("10.0.0.2", lanOnly.address)
+            assertEquals(-60, lanOnly.rssi)
+        }
+
+    @Test
+    fun deviceDiscovered_both_tracksBothTransportsAndSurvivesSingleLoss() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            manager.registerTransport("lan", lan)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    rssi = -50,
+                    transportType = TransportType.BOTH,
+                ),
+            )
+            scope.advanceUntilIdle()
+            assertEquals(TransportType.BOTH, manager.discoveredPeers.value.getValue("peerA").transportType)
+
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.BLE))
+            scope.advanceUntilIdle()
+            val lanOnly = manager.discoveredPeers.value.getValue("peerA")
+            assertEquals(TransportType.LAN, lanOnly.transportType)
+            assertEquals("10.0.0.2", lanOnly.address)
+
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.LAN))
+            scope.advanceUntilIdle()
+            assertTrue(manager.discoveredPeers.value.isEmpty())
+        }
+
+    @Test
+    fun unregisterTransport_dropsOnlyPeersFromThatTransport() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            val ble = FakeTransport("ble")
+            manager.registerTransport("lan", lan)
+            manager.registerTransport("ble", ble)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    rssi = -60,
+                    transportType = TransportType.LAN,
+                ),
+            )
+            ble.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "AA:BB:CC:DD:EE:FF",
+                    rssi = -45,
+                    transportType = TransportType.BLE,
+                ),
+            )
+            ble.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerB",
+                    deviceName = "Bob",
+                    address = "AA:BB:CC:DD:EE:01",
+                    rssi = -50,
+                    transportType = TransportType.BLE,
+                ),
+            )
+            scope.advanceUntilIdle()
+            assertEquals(2, manager.discoveredPeers.value.size)
+
+            manager.unregisterTransport("ble")
+            scope.advanceUntilIdle()
+
+            assertNull(manager.discoveredPeers.value["peerB"])
+            val lanOnly = manager.discoveredPeers.value.getValue("peerA")
+            assertEquals(TransportType.LAN, lanOnly.transportType)
+            assertEquals("10.0.0.2", lanOnly.address)
+            assertEquals(-60, lanOnly.rssi)
+        }
+
+    @Test
+    fun deviceLost_forTransportThatNeverDiscoveredPeer_keepsPeer() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val lan = FakeTransport("lan")
+            manager.registerTransport("lan", lan)
+
+            lan.emit(
+                TransportEvent.DeviceDiscovered(
+                    deviceId = "peerA",
+                    deviceName = "Alice",
+                    address = "10.0.0.2",
+                    transportType = TransportType.LAN,
+                ),
+            )
+            scope.advanceUntilIdle()
+            assertEquals(1, manager.discoveredPeers.value.size)
+
+            lan.emit(TransportEvent.DeviceLost("peerA", TransportType.BLE))
+            scope.advanceUntilIdle()
+
+            assertEquals(1, manager.discoveredPeers.value.size)
+            assertEquals(TransportType.LAN, manager.discoveredPeers.value["peerA"]?.transportType)
+        }
+
+    @Test
+    fun bleRuntimeActiveForwarder_reRegistrationAndUnregistrationCancelPreviousForwarder() =
+        runTest {
+            val (manager, scope) = makeManager(testScheduler)
+            val bleFirst = FakeTransport("ble")
+            manager.registerTransport("ble", bleFirst)
+            scope.advanceUntilIdle()
+
+            bleFirst.setRuntimeActive(true)
+            scope.advanceUntilIdle()
+            assertTrue(manager.bleRuntimeActive.value)
+
+            // Re-registering BLE replaces the forwarder: the new transport's
+            // initial value wins, and the old transport can no longer write.
+            val bleSecond = FakeTransport("ble")
+            manager.registerTransport("ble", bleSecond)
+            scope.advanceUntilIdle()
+            assertFalse(manager.bleRuntimeActive.value)
+
+            bleSecond.setRuntimeActive(true)
+            scope.advanceUntilIdle()
+            assertTrue(manager.bleRuntimeActive.value)
+
+            bleFirst.setRuntimeActive(false)
+            scope.advanceUntilIdle()
+            assertTrue("cancelled forwarder must not write state", manager.bleRuntimeActive.value)
+
+            // Unregistration cancels the current forwarder as well.
+            manager.unregisterTransport("ble")
+            scope.advanceUntilIdle()
+            assertFalse(manager.bleRuntimeActive.value)
+
+            bleSecond.setRuntimeActive(true)
+            scope.advanceUntilIdle()
+            assertFalse(manager.bleRuntimeActive.value)
+        }
+
+    @Test
     fun connectionEvents_doNotChangeDiscoveredPeers() =
         runTest {
             val (manager, scope) = makeManager(testScheduler)

@@ -51,6 +51,15 @@ class ConnectionPool {
     fun getConnection(peerId: String): Socket? {
         return activeConnections[peerId]?.socket
     }
+
+    /**
+     * Returns the pooled wrapper itself so a caller that later removes the
+     * entry can use identity-safe [removePooledSocket] instead of the
+     * key-based [removeConnection], which may hit a newer replacement.
+     */
+    internal fun getPooledConnection(peerId: String): PooledSocket? {
+        return activeConnections[peerId]
+    }
     
     /**
      * Checks if a connection exists and is valid.

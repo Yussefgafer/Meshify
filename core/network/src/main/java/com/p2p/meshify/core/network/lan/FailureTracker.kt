@@ -12,17 +12,30 @@ import kotlin.concurrent.withLock
  * within [windowMs].
  *
  * Thread-safe: every read and mutation of a peer's failure list is serialized
- * by a per-peer [ReentrantLock], so concurrent sends and the periodic
- * [cleanupExpired] job can never interleave on the same peer's list.
+ * by a striped [ReentrantLock], so concurrent sends and the periodic
+ * [cleanupExpired] job can never interleave on the same peer's list. The
+ * stripe array is fixed-size, so tracking many distinct peers never grows
+ * lock memory for the process lifetime; peers that share a stripe merely
+ * serialize against each other briefly.
  */
 class FailureTracker(
     private val windowMs: Long = AppConfig.FAILURE_WINDOW_MS,
     private val maxFailures: Int = AppConfig.FAILURE_MAX_FAILURES
 ) {
-    private val failures = ConcurrentHashMap<String, MutableList<Long>>()
-    private val peerLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private companion object {
+        const val STRIPED_LOCK_COUNT = 64
+    }
 
-    private fun peerLock(peerId: String) = peerLocks.getOrPut(peerId) { ReentrantLock() }
+    private val failures = ConcurrentHashMap<String, MutableList<Long>>()
+    private val peerLocks = Array(STRIPED_LOCK_COUNT) { ReentrantLock() }
+
+    internal val lockStripeCount: Int
+        get() = peerLocks.size
+
+    private fun peerLock(peerId: String): ReentrantLock {
+        val stripe = (peerId.hashCode() and Int.MAX_VALUE) % STRIPED_LOCK_COUNT
+        return peerLocks[stripe]
+    }
 
     /**
      * Records a failure for [peerId] at [nowMs] and returns true when the

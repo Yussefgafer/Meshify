@@ -35,14 +35,15 @@ import java.net.SocketTimeoutException
  * - Comprehensive error handling with Result<T>
  */
 class SocketManager(
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val writeTimeoutMs: Long = WRITE_TIMEOUT_MS
 ) {
     private val _incomingPayloads = MutableSharedFlow<Pair<String, Payload>>(extraBufferCapacity = 64)
     val incomingPayloads = _incomingPayloads.asSharedFlow()
     
     // Specialized components
     private val socketFactory = SocketFactory()
-    private val connectionPool = ConnectionPool()
+    internal val connectionPool = ConnectionPool()
     private var keepAliveManager: KeepAliveManager? = null
     
     private var serverSocket: ServerSocket? = null
@@ -261,20 +262,27 @@ class SocketManager(
      */
     suspend fun sendPayload(targetAddress: String, payload: Payload): Result<Unit> = withContext(ioDispatcher) {
         val lock = connectionPool.getOrCreateConnectionLock(targetAddress)
-        
+
         lock.withLock {
+            // The exact pooled socket this send uses. Failure cleanup removes
+            // only this instance, so a healthy replacement installed by an
+            // inbound connection in the meantime is never closed by key.
+            var pooledForSend: PooledSocket? = null
             try {
                 Logger.d("SocketManager -> sendPayload START: target=$targetAddress, payloadType=${payload.type}")
-                
-                // Check if existing socket is valid
-                var socketValid = connectionPool.hasValidConnection(targetAddress)
-                
+
+                val existingPooled = connectionPool.getPooledConnection(targetAddress)
+                val socketValid = existingPooled != null &&
+                    existingPooled.socket.isConnected && !existingPooled.socket.isClosed
+
                 if (!socketValid) {
                     Logger.d("SocketManager -> No valid connection, opening new connection to $targetAddress")
-                    
-                    // Remove old connection if exists
-                    connectionPool.removeConnection(targetAddress, closeSocket = true)
-                    
+
+                    // Remove only the stale pooled socket captured above.
+                    existingPooled?.let {
+                        connectionPool.removePooledSocket(targetAddress, it, closeSocket = true)
+                    }
+
                     // Create new connection
                     val socket = try {
                         socketFactory.createClientSocket(targetAddress)
@@ -293,6 +301,7 @@ class SocketManager(
                         Logger.e("SocketManager -> Failed to add connection to pool for $targetAddress")
                         return@withContext Result.failure(Exception("Connection pool full"))
                     }
+                    pooledForSend = added
 
                     // Outbound connections receive replies (handshake answers,
                     // ACKs, PONGs) on the same socket. Without a reader those
@@ -300,58 +309,108 @@ class SocketManager(
                     startClientReader(targetAddress, added)
 
                     Logger.d("SocketManager -> Connection established to $targetAddress")
+                } else {
+                    pooledForSend = existingPooled
                 }
-                
-                // Get socket and mark as in use
-                val socket = connectionPool.getConnection(targetAddress)
-                    ?: return@withContext Result.failure(Exception("No connection available"))
-                
-                connectionPool.setConnectionInUse(targetAddress, true)
-                
-                // Send payload
+
+                val pooledSocket = pooledForSend
+                val socket = pooledSocket.socket
+
+                pooledSocket.isInUse = true
+
+                // Send payload. The blocking write runs in a child job (see
+                // writeWithDeadline) so the timeout can close the socket and
+                // unblock it instead of hanging on a stalled peer.
                 val outputStream = DataOutputStream(socket.getOutputStream())
                 val bytes = PayloadSerializer.serialize(payload)
-                
-                try {
-                    withTimeout(WRITE_TIMEOUT_MS) {
-                        outputStream.writeInt(bytes.size)
-                        outputStream.write(bytes)
-                        // Only flush for small payloads
-                        if (bytes.size < 64 * 1024) { // 64KB threshold
-                            outputStream.flush()
+
+                writeWithDeadline(
+                    timeoutMs = writeTimeoutMs,
+                    onTimeout = {
+                        try {
+                            socket.close()
+                        } catch (e: Exception) {
+                            Logger.w("SocketManager -> Failed to close socket on write timeout for $targetAddress: ${e.message}")
                         }
-                        Logger.d("SocketManager -> Payload sent successfully to $targetAddress")
                     }
-                } catch (e: TimeoutCancellationException) {
-                    Logger.e("SocketManager -> Write timeout to $targetAddress")
-                    throw SocketTimeoutException("Write timeout")
+                ) {
+                    outputStream.writeInt(bytes.size)
+                    outputStream.write(bytes)
+                    // Only flush for small payloads
+                    if (bytes.size < 64 * 1024) { // 64KB threshold
+                        outputStream.flush()
+                    }
                 }
-                
-                // Update last used timestamp
-                connectionPool.updateLastUsed(targetAddress)
+                Logger.d("SocketManager -> Payload sent successfully to $targetAddress")
+
+                pooledSocket.lastUsedAt = System.currentTimeMillis()
                 Logger.d("SocketManager -> sendPayload COMPLETE: target=$targetAddress")
                 Result.success(Unit)
-                
+
+            } catch (e: CancellationException) {
+                pooledForSend?.let { cleanupConnection(targetAddress, it) }
+                throw e
             } catch (e: SocketTimeoutException) {
                 Logger.e("SocketManager -> Send Timeout to $targetAddress", e)
-                cleanupConnection(targetAddress)
+                pooledForSend?.let { cleanupConnection(targetAddress, it) }
                 Result.failure(e)
             } catch (e: Exception) {
                 Logger.e("SocketManager -> Send Failed to $targetAddress", e)
-                cleanupConnection(targetAddress)
+                pooledForSend?.let { cleanupConnection(targetAddress, it) }
                 Result.failure(e)
             } finally {
-                // Always mark socket as not in use
-                connectionPool.setConnectionInUse(targetAddress, false)
+                // Always mark this send's socket as not in use.
+                pooledForSend?.isInUse = false
             }
         }
     }
-    
+
     /**
-     * Cleans up a failed connection.
+     * Runs a blocking [write] under a real deadline.
+     *
+     * `withTimeout` alone cannot interrupt a blocking socket write: there is
+     * no suspension point inside the syscall, so the timeout would never fire
+     * and the per-address send lock would be held forever. Instead the write
+     * runs in a child job on [ioDispatcher]; when the deadline passes,
+     * [onTimeout] closes the socket, which makes the blocked write throw
+     * `IOException`, and this function reports [SocketTimeoutException].
+     * The child is awaited after the close so the caller unwinds only once
+     * the blocked thread has actually exited. Caller cancellation closes the
+     * socket the same way and is rethrown, never swallowed.
      */
-    private fun cleanupConnection(targetAddress: String) {
-        connectionPool.removeConnection(targetAddress, closeSocket = true)
+    internal suspend fun writeWithDeadline(
+        timeoutMs: Long,
+        onTimeout: () -> Unit,
+        write: () -> Unit
+    ) {
+        // The blocking write runs in its own scope so the exception produced
+        // when closing the socket does not replace the timeout or cancellation
+        // reported to the caller.
+        val writeScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val writeJob = writeScope.async { write() }
+        try {
+            withTimeout(timeoutMs) { writeJob.await() }
+        } catch (e: TimeoutCancellationException) {
+            Logger.e("SocketManager -> Blocking write exceeded ${timeoutMs}ms; closing socket to unblock it")
+            onTimeout()
+            writeJob.join()
+            throw SocketTimeoutException("Write timeout after ${timeoutMs}ms")
+        } catch (e: CancellationException) {
+            writeJob.cancel()
+            onTimeout()
+            withContext(NonCancellable) { writeJob.join() }
+            throw e
+        } finally {
+            writeScope.cancel()
+        }
+    }
+
+    /**
+     * Cleans up a failed connection, removing only the exact pooled socket
+     * the failed send used.
+     */
+    internal fun cleanupConnection(targetAddress: String, pooledSocket: PooledSocket) {
+        connectionPool.removePooledSocket(targetAddress, pooledSocket, closeSocket = true)
         Logger.d("SocketManager -> Connection cleaned up: $targetAddress")
     }
     

@@ -110,6 +110,20 @@ class FailureTrackerTest {
     }
 
     @Test
+    fun peerLocks_areFixedStripedArray_boundedAfterManyPeers() {
+        val tracker = FailureTracker(windowMs = 60_000L, maxFailures = 5)
+        val before = tracker.lockStripeCount
+        assertTrue("striped lock array must be non-empty", before > 0)
+
+        repeat(1_000) { index ->
+            tracker.recordFailure("peer_$index", nowMs = 1_000L)
+        }
+
+        val after = tracker.lockStripeCount
+        assertEquals("lock count must not grow with distinct peers", before, after)
+    }
+
+    @Test
     fun concurrentRecordings_doNotLoseFailures() {
         // Cap above the total (8 threads x 25) so the threshold never trips mid-test
         val tracker = FailureTracker(windowMs = 60_000L, maxFailures = 250)

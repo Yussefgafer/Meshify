@@ -131,6 +131,33 @@ class ConnectionPoolTest {
     }
 
     @Test
+    fun removePooledSocket_staleEntry_doesNotRemoveReplacementOrReleasePermit() {
+        val pool = ConnectionPool()
+        val stale = pool.addConnection("peerA", newSocket())!!
+        val replacement = pool.addConnection("peerA", newSocket())!!
+
+        // Fill the remaining permits: peerA plus 99 others is a full pool.
+        for (i in 0 until 99) {
+            assertNotNull("filler_$i should fit", pool.addConnection("filler_$i", newSocket()))
+        }
+        assertNull(pool.addConnection("overflow", newSocket()))
+
+        // Removing the stale entry must leave the replacement mapped and
+        // must not release a semaphore permit.
+        pool.removePooledSocket("peerA", stale, closeSocket = true)
+
+        assertSame(replacement, pool.getActiveConnections()["peerA"])
+        assertEquals(100, pool.getActiveConnectionCount())
+        assertNull("stale removal must not free a permit", pool.addConnection("overflow2", newSocket()))
+
+        // Removing the exact replacement frees its permit again.
+        pool.removePooledSocket("peerA", replacement, closeSocket = true)
+
+        assertEquals(99, pool.getActiveConnectionCount())
+        assertNotNull(pool.addConnection("overflow2", newSocket()))
+    }
+
+    @Test
     fun setConnectionInUse_doesNotRemoveEntry() {
         val pool = ConnectionPool()
         pool.addConnection("peerA", newSocket())

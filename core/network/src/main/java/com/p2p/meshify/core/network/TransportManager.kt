@@ -13,6 +13,7 @@ import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.TransportMode
+import com.p2p.meshify.domain.model.TransportType
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,7 @@ class TransportManager(
     internal val socketManager = SocketManager() // Changed from private to internal
     private val transports = ConcurrentHashMap<String, IMeshTransport>()
     private val transportJobs = ConcurrentHashMap<String, Job>()
+    private val runtimeActiveJobs = ConcurrentHashMap<String, Job>()
 
     internal val managerScope: CoroutineScope = injectedManagerScope
         ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -70,6 +72,19 @@ class TransportManager(
     // list. The merged event flow is replay=0, so past discovery events are not replayed.
     private val _discoveredPeers = MutableStateFlow<Map<String, PeerDevice>>(emptyMap())
     val discoveredPeers: StateFlow<Map<String, PeerDevice>> = _discoveredPeers.asStateFlow()
+
+    // How each transport last reported each discovered peer. LAN and BLE
+    // share the peer id space, so a peer is dropped from [_discoveredPeers]
+    // only when its last reporting transport reports it lost. Guarded by
+    // [discoveredPeersLock] because forwarder coroutines run concurrently.
+    private data class DiscoveredTransportDetails(
+        val address: String,
+        val rssi: Int?
+    )
+
+    private val discoveredTransportsByPeer =
+        mutableMapOf<String, MutableMap<TransportType, DiscoveredTransportDetails>>()
+    private val discoveredPeersLock = Any()
 
     // Real BLE runtime-active state, mirrored from the BLE transport so the settings UI can
     // show actual BLE status instead of the bleEnabled preference (which stays true even when
@@ -91,9 +106,12 @@ class TransportManager(
         // if re-registered (e.g., BLE toggle). The prior transport is also removed
         // from the registry so it will never be returned by getTransport/... calls.
         transportJobs.remove(name)?.cancel()
+        runtimeActiveJobs.remove(name)?.cancel()
         transports[name] = transport
         if (name == "ble") {
-            transport.runtimeActive.onEach { _bleRuntimeActive.value = it }.launchIn(managerScope)
+            runtimeActiveJobs[name] = transport.runtimeActive
+                .onEach { _bleRuntimeActive.value = it }
+                .launchIn(managerScope)
         }
         transportJobs[name] = transport.events
             .onEach {
@@ -125,7 +143,9 @@ class TransportManager(
     fun unregisterTransport(name: String) {
         if (transports.remove(name) != null) {
             transportJobs.remove(name)?.cancel()
+            runtimeActiveJobs.remove(name)?.cancel()
             if (name == "ble") _bleRuntimeActive.value = false
+            purgeDiscoveredTransport(name)
         }
     }
 
@@ -225,20 +245,118 @@ class TransportManager(
     private fun updateDiscoveredPeers(event: TransportEvent) {
         when (event) {
             is TransportEvent.DeviceDiscovered -> {
-                val peer = PeerDevice(
-                    id = event.deviceId,
-                    name = event.deviceName,
-                    address = event.address,
-                    rssi = event.rssi,
-                    transportType = event.transportType
-                )
-                _discoveredPeers.update { it + (event.deviceId to peer) }
+                synchronized(discoveredPeersLock) {
+                    val transports = discoveredTransportsByPeer.getOrPut(event.deviceId) { mutableMapOf() }
+                    val details = DiscoveredTransportDetails(
+                        address = event.address,
+                        rssi = event.rssi
+                    )
+                    transportsOf(event.transportType).forEach { transport ->
+                        transports[transport] = details
+                    }
+                    val existingName = _discoveredPeers.value[event.deviceId]?.name
+                    val mergedPeer = PeerDevice(
+                        id = event.deviceId,
+                        name = mergePeerName(existingName, event.deviceName),
+                        address = mergedAddress(transports),
+                        rssi = mergedRssi(transports),
+                        transportType = mergedTransportType(transports.keys)
+                    )
+                    _discoveredPeers.update { it + (event.deviceId to mergedPeer) }
+                }
             }
             is TransportEvent.DeviceLost -> {
-                _discoveredPeers.update { it - event.deviceId }
+                synchronized(discoveredPeersLock) {
+                    val transports = discoveredTransportsByPeer[event.deviceId]
+                    if (transports == null) {
+                        _discoveredPeers.update { it - event.deviceId }
+                    } else {
+                        transportsOf(event.transportType).forEach { transports.remove(it) }
+                        applyRemainingTransports(event.deviceId, transports)
+                    }
+                }
             }
             else -> { /* ConnectionEstablished/Lost, PayloadReceived, Error don't change discovery */ }
         }
+    }
+
+    /**
+     * Removes a transport that is no longer registered. Peers that were only
+     * reported on it are dropped; peers still reported by another transport
+     * stay with that transport's address and signal.
+     */
+    private fun purgeDiscoveredTransport(name: String) {
+        val transportType = when (name) {
+            "lan" -> TransportType.LAN
+            "ble" -> TransportType.BLE
+            else -> return
+        }
+        synchronized(discoveredPeersLock) {
+            val peerIds = discoveredTransportsByPeer.keys.toList()
+            peerIds.forEach { peerId ->
+                val transports = discoveredTransportsByPeer[peerId] ?: return@forEach
+                transports.remove(transportType)
+                applyRemainingTransports(peerId, transports)
+            }
+        }
+    }
+
+    /**
+     * Recomputes a peer from the transports that still report it, or drops it
+     * when no transport remains. Must be called while holding [discoveredPeersLock].
+     */
+    private fun applyRemainingTransports(
+        peerId: String,
+        transports: MutableMap<TransportType, DiscoveredTransportDetails>
+    ) {
+        if (transports.isEmpty()) {
+            discoveredTransportsByPeer.remove(peerId)
+            _discoveredPeers.update { it - peerId }
+        } else {
+            val transportType = mergedTransportType(transports.keys)
+            val address = mergedAddress(transports)
+            val rssi = mergedRssi(transports)
+            _discoveredPeers.update { current ->
+                val existing = current[peerId] ?: return@update current
+                current + (peerId to existing.copy(
+                    address = address,
+                    rssi = rssi,
+                    transportType = transportType
+                ))
+            }
+        }
+    }
+
+    private fun transportsOf(transportType: TransportType): List<TransportType> = when (transportType) {
+        TransportType.BOTH -> listOf(TransportType.LAN, TransportType.BLE)
+        TransportType.LAN, TransportType.BLE -> listOf(transportType)
+    }
+
+    /** Prefer a real peer name over a generic "Peer_XXXX" label. */
+    private fun mergePeerName(existing: String?, incoming: String): String = when {
+        existing?.startsWith("Peer_") == true && !incoming.startsWith("Peer_") -> incoming
+        !incoming.startsWith("Peer_") -> incoming
+        else -> existing ?: incoming
+    }
+
+    /** LAN wins for the displayed address; a blank entry never hides another transport's address. */
+    private fun mergedAddress(transports: Map<TransportType, DiscoveredTransportDetails>): String =
+        transports[TransportType.LAN]?.address?.takeIf { it.isNotBlank() }
+            ?: transports[TransportType.BLE]?.address?.takeIf { it.isNotBlank() }
+            ?: transports.values.first().address
+
+    /** Strongest signal among the transports that currently report the peer. */
+    private fun mergedRssi(transports: Map<TransportType, DiscoveredTransportDetails>): Int? =
+        transports.values.mapNotNull { it.rssi }.maxOrNull()
+
+    /** Collapses the transports that currently report a peer into one badge type. */
+    private fun mergedTransportType(transports: Set<TransportType>): TransportType = when {
+        transports.contains(TransportType.BOTH) ||
+            (transports.contains(TransportType.LAN) && transports.contains(TransportType.BLE)) ->
+            TransportType.BOTH
+        transports.contains(TransportType.LAN) -> TransportType.LAN
+        transports.contains(TransportType.BLE) -> TransportType.BLE
+        else -> transports.first()
     }
 
     /**
