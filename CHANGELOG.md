@@ -4,6 +4,7 @@
 
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
+- [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.
 - [Feat] Onboarding is now two pages (Intro, then a grouped Permissions page with per-permission Grant buttons); Settings gains a Permissions section with live grant state and a system-settings action for permanently denied permissions, and the app no longer prompts for permissions automatically after onboarding.
 - [Feat] Peer key change recovery: when a peer advertises a different encryption or signing key, the rejected keys are held as one pending change and a chat dialog lets the user accept the new key or keep the current one; accepting updates both keys together.
 - [Feat] Typing indicator in the chat top bar, driven by shared LAN and BLE typing state with send, stop, and idle-timeout clearing.

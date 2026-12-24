@@ -12,10 +12,13 @@ android {
     compileSdkMinor = 2
 
     sourceSets {
-        // MigrationTestHelper reads the exported Room schema JSONs from the
-        // unit-test assets; point the test assets at the exported schemas so
-        // they are always current instead of copied by hand.
+        // MigrationTestHelper reads the exported Room schema JSONs from test
+        // assets; point both test source sets at the exported schemas so they
+        // stay current instead of being copied by hand.
         getByName("test") {
+            assets.srcDir("$projectDir/schemas")
+        }
+        getByName("androidTest") {
             assets.srcDir("$projectDir/schemas")
         }
     }
