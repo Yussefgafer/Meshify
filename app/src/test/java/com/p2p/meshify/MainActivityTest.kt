@@ -2,6 +2,7 @@ package com.p2p.meshify
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Bundle
 import android.os.LocaleList
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.ui.navigation.Screen
@@ -22,18 +23,18 @@ import org.robolectric.annotation.Config
 /**
  * Robolectric coverage for [MainActivity].
  *
- * Hilt notes — MainActivity is @AndroidEntryPoint, so a direct
- * Robolectric.buildActivity(MainActivity::class.java) would require
+ * Hilt notes — MainActivity is @AndroidEntryPoint, so driving its full
+ * onCreate (Compose NavHost + Hilt ViewModels) would require
  * hilt-android-testing + HiltTestApplication. That dependency is NOT on
- * the test classpath (app/build.gradle.kts has only junit/mockk/robolectric/
- * turbine/coroutines-test/core-testing). The established pattern in this
- * codebase for Hilt entry points is TestReplyApp/TestServiceApp:
- * subclass MeshifyApp, skip super.onCreate, set instance = this. We reuse
- * that strategy wherever an Application context is needed, and otherwise
- * exercise MainActivity's *observable behavior* (Screen sealed routes,
- * locale attach, intent extras, startDestination
- * selection) via the same helpers it calls. This keeps the suite on the
- * cheap JVM runner and avoids booting a real Hilt graph per test.
+ * the unit-test classpath (app/build.gradle.kts has only junit/mockk/
+ * robolectric/turbine/coroutines-test/core-testing). The intent, navigation
+ * decision, and recreation-state logic therefore lives in production helpers
+ * ([ChatLaunchIntents], [PendingChatDrafts], [chatLaunchAction],
+ * [stageLaunchDraft], [saveChatLaunchState], [resolveInitialChatLaunch],
+ * [startDestinationFor]) that these tests drive directly, plus the real
+ * `onNewIntent` and `pendingChatLaunch` on an unattached activity instance.
+ * This keeps the suite on the cheap JVM runner and avoids booting a real
+ * Hilt graph per test.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
@@ -88,25 +89,19 @@ class MainActivityTest {
     }
 
     @Test
-    fun `startDestination selection mirrors MainActivity onCreate hasCompletedOnboarding branch`() = runTest {
-        // When onboarding completed -> Home. Otherwise -> Onboarding.
-        suspend fun selectStartDestination(hasCompleted: Boolean): Screen =
-            if (hasCompleted) Screen.Home else Screen.Onboarding
+    fun `startDestinationFor selects Home only after onboarding completes`() = runTest {
+        // Production helper MainActivity.onCreate calls with the
+        // hasCompletedOnboarding flow value.
+        assertEquals(Screen.Home, startDestinationFor(true))
+        assertEquals(Screen.Onboarding, startDestinationFor(false))
 
-        assertEquals(Screen.Home, selectStartDestination(true))
-        assertEquals(Screen.Onboarding, selectStartDestination(false))
-
-        // With an inline ISettingsRepository fake (core:testing not on app test classpath):
         val fake = FakeSettings()
-        assertFalse(fake.hasCompletedOnboarding.first())
-        var dest = if (fake.hasCompletedOnboarding.first()) Screen.Home else Screen.Onboarding
-        assertEquals(Screen.Onboarding, dest)
+        assertEquals(Screen.Onboarding, startDestinationFor(fake.hasCompletedOnboarding.first()))
         fake.setOnboardingCompleted()
         assertTrue(fake.hasCompletedOnboarding.first())
-        dest = if (fake.hasCompletedOnboarding.first()) Screen.Home else Screen.Onboarding
-        assertEquals(Screen.Home, dest)
+        assertEquals(Screen.Home, startDestinationFor(fake.hasCompletedOnboarding.first()))
         fake.resetOnboardingCompleted()
-        assertFalse(fake.hasCompletedOnboarding.first())
+        assertEquals(Screen.Onboarding, startDestinationFor(fake.hasCompletedOnboarding.first()))
     }
 
     // -------------------------------------------------------------------------
@@ -120,39 +115,185 @@ class MainActivityTest {
     }
 
     @Test
-    fun `pending draft captured via intent extras round-trips through map logic`() {
-        // Mirrors MainActivity.onCreate / onNewIntent: intent extras -> pendingChatPeerId
-        // and LastLaunchDraft -> pendingDraftForPeer on navigation.
-        val pendingDraftForPeer = mutableMapOf<String, String>()
-        var lastLaunchDraft: String? = "hello draft"
-        val peerId = "peer-abc"
-        // Simulate navigation side-effect that drains lastLaunchDraft into map.
-        val draft: String? = lastLaunchDraft
-        if (!draft.isNullOrBlank()) {
-            pendingDraftForPeer[peerId] = draft
-            lastLaunchDraft = null
-        }
-        assertEquals("hello draft", pendingDraftForPeer[peerId])
-        assertNull(lastLaunchDraft)
-        // re-use same peer -> draft is consumed.
-        assertEquals("hello draft", pendingDraftForPeer.remove(peerId))
-        assertNull(pendingDraftForPeer[peerId])
+    fun `PendingChatDrafts hands each draft out exactly once`() {
+        // Production store MainActivity fills on notification navigation and
+        // drains when the Chat destination is composed.
+        val drafts = PendingChatDrafts()
+        drafts.put("peer-abc", "hello draft")
+        assertEquals("hello draft", drafts.take("peer-abc"))
+        assertNull("a taken draft must not be handed out again", drafts.take("peer-abc"))
+
+        drafts.put("peer-abc", "   ")
+        assertNull("blank drafts are never stored", drafts.take("peer-abc"))
+        drafts.put("peer-abc", null)
+        assertNull(drafts.take("peer-abc"))
     }
 
     @Test
-    fun `onNewIntent overwrites pendingChatPeerId and lastLaunchDraft`() {
-        // Reflection sanity: onNewIntent exists and is public override.
-        val m = MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
-        assertNotNull(m)
-        // Behavioral: intent extras are read correctly.
+    fun `consume returns the chat request once and strips extras so recreation cannot replay it`() {
+        val intent = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-abc")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "hello draft")
+        }
+        val request = ChatLaunchIntents.consume(intent)
+        assertNotNull(request)
+        assertEquals("peer-abc", request!!.peerId)
+        assertEquals("hello draft", request.draftText)
+
+        // The same intent object is what recreation re-reads: extras are gone.
+        assertNull(intent.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
+        assertNull(intent.getStringExtra(NotificationHelper.EXTRA_REPLY_TEXT))
+        assertNull("second consume (recreation) must yield no request", ChatLaunchIntents.consume(intent))
+    }
+
+    @Test
+    fun `consume ignores blank peer and blank draft`() {
+        val blankPeer = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "  ")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "orphan draft")
+        }
+        assertNull(ChatLaunchIntents.consume(blankPeer))
+        assertNull(blankPeer.getStringExtra(NotificationHelper.EXTRA_REPLY_TEXT))
+
+        val blankDraft = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-abc")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "   ")
+        }
+        val request = ChatLaunchIntents.consume(blankDraft)
+        assertNotNull(request)
+        assertEquals("peer-abc", request!!.peerId)
+        assertNull(request.draftText)
+
+        assertNull(ChatLaunchIntents.consume(Intent()))
+        assertNull(ChatLaunchIntents.consume(null))
+    }
+
+    @Test
+    fun `chatLaunchAction opens already visible chat without re-prefilling its draft`() {
+        val request = ChatLaunchRequest("peer-a", "draft")
+        assertEquals(
+            ChatLaunchAction.OpenAlreadyVisible("peer-a"),
+            chatLaunchAction(request, visibleChatPeerId = "peer-a")
+        )
+        assertEquals(
+            ChatLaunchAction.OpenChat("peer-a", "draft"),
+            chatLaunchAction(request, visibleChatPeerId = "peer-b")
+        )
+        assertEquals(
+            ChatLaunchAction.OpenChat("peer-a", "draft"),
+            chatLaunchAction(request, visibleChatPeerId = null)
+        )
+        // OpenChat action must differ from the same peer already visible.
+        assertNotEquals(
+            chatLaunchAction(ChatLaunchRequest("peer-b", "draft"), visibleChatPeerId = "peer-a"),
+            ChatLaunchAction.OpenAlreadyVisible("peer-a")
+        )
+    }
+
+    @Test
+    fun `stageLaunchDraft discards a queued draft when the chat is already visible`() {
+        val drafts = PendingChatDrafts()
+        drafts.put("peer-a", "queued draft")
+        val action = chatLaunchAction(ChatLaunchRequest("peer-a", "new draft"), visibleChatPeerId = "peer-a")
+        stageLaunchDraft(action, drafts)
+        assertNull("already-open chat must not receive a draft", drafts.take("peer-a"))
+    }
+
+    @Test
+    fun `stageLaunchDraft queues the notification draft for a new chat`() {
+        val drafts = PendingChatDrafts()
+        val action = chatLaunchAction(ChatLaunchRequest("peer-a", "new draft"), visibleChatPeerId = null)
+        stageLaunchDraft(action, drafts)
+        assertEquals("new draft", drafts.take("peer-a"))
+        assertNull("a draft is prefilled at most once", drafts.take("peer-a"))
+    }
+
+    @Test
+    fun `pending chat launch and queued drafts survive recreation state`() {
+        val initialIntent = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-abc")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "hello draft")
+        }
+        val pending = ChatLaunchIntents.consume(initialIntent)
+        assertEquals(ChatLaunchRequest("peer-abc", "hello draft"), pending)
+
+        val drafts = PendingChatDrafts()
+        drafts.put("peer-abc", "hello draft")
+        val savedState = Bundle()
+        saveChatLaunchState(savedState, pending, drafts)
+
+        // A recreated activity may still be handed the original intent or a
+        // stale launch request; saved state owns the pending request.
+        val restoredPending = resolveInitialChatLaunch(
+            savedState,
+            ChatLaunchRequest("stale-peer", "stale draft")
+        )
+        assertEquals(pending, restoredPending)
+        val restoredDrafts = PendingChatDrafts()
+        restorePendingChatDrafts(savedState, restoredDrafts)
+        assertEquals("hello draft", restoredDrafts.take("peer-abc"))
+        assertNull(restoredDrafts.take("peer-abc"))
+
+        // A fresh create uses the consumed launch request.
+        assertEquals(pending, resolveInitialChatLaunch(null, pending))
+        assertNull(resolveInitialChatLaunch(null, null))
+    }
+
+    @Test
+    fun `recreation after navigation keeps queued draft without replaying navigation`() {
+        val drafts = PendingChatDrafts()
+        drafts.put("peer-abc", "hello draft")
+        val savedState = Bundle()
+        saveChatLaunchState(savedState, pending = null, drafts = drafts)
+
+        assertNull(
+            "a delivered navigation must not replay after recreation",
+            resolveInitialChatLaunch(savedState, ChatLaunchRequest("peer-abc", "hello draft"))
+        )
+        val restoredDrafts = PendingChatDrafts()
+        restorePendingChatDrafts(savedState, restoredDrafts)
+        assertEquals("hello draft", restoredDrafts.take("peer-abc"))
+    }
+
+    @Test
+    fun `restorePendingChatLaunch ignores blank peer and blank draft`() {
+        val savedState = Bundle()
+        savedState.putString("meshify.pending_chat_peer", "  ")
+        savedState.putString("meshify.pending_chat_draft", "draft")
+        assertNull(restorePendingChatLaunch(savedState))
+
+        val draftState = Bundle()
+        draftState.putString("meshify.pending_chat_peer", "peer-a")
+        draftState.putString("meshify.pending_chat_draft", "   ")
+        assertEquals(ChatLaunchRequest("peer-a", null), restorePendingChatLaunch(draftState))
+    }
+
+    @Test
+    fun `onNewIntent installs the intent with setIntent and consumes extras exactly once`() {
+        // Real production onNewIntent on an unattached activity: it needs no
+        // Hilt graph, only setIntent plus the consume helper.
+        val activity = MainActivity()
         val intent = Intent().apply {
             putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "new-peer")
             putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "new draft")
         }
-        assertEquals("new-peer", intent.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
-        assertEquals("new draft", intent.getStringExtra(NotificationHelper.EXTRA_REPLY_TEXT))
-        val empty = Intent()
-        assertNull(empty.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
+        callOnNewIntent(activity, intent)
+
+        assertSame("onNewIntent must publish the new intent via setIntent", intent, activity.intent)
+        assertNull(activity.intent.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
+        assertNull(activity.intent.getStringExtra(NotificationHelper.EXTRA_REPLY_TEXT))
+        assertEquals(ChatLaunchRequest("new-peer", "new draft"), activity.pendingChatLaunch)
+        // Recreation re-reads activity.intent: nothing is left to replay, so
+        // no duplicate Chat destination and no stale prefilled draft.
+        assertNull(ChatLaunchIntents.consume(activity.intent))
+
+        // A follow-up intent without chat extras installs cleanly too and
+        // leaves the pending request intact.
+        val plain = Intent()
+        callOnNewIntent(activity, plain)
+        assertSame(plain, activity.intent)
+        assertNull(ChatLaunchIntents.consume(activity.intent))
+        assertEquals(ChatLaunchRequest("new-peer", "new draft"), activity.pendingChatLaunch)
     }
 
     @Test
@@ -295,6 +436,13 @@ class MainActivityTest {
         assertEquals(true, fake.dynamicColorEnabled.first())
         assertEquals(1f, fake.fontSizeScale.first(), 0.001f)
     }
+}
+
+private fun callOnNewIntent(activity: MainActivity, intent: Intent) {
+    MainActivity::class.java
+        .getDeclaredMethod("onNewIntent", Intent::class.java)
+        .apply { isAccessible = true }
+        .invoke(activity, intent)
 }
 
 private class FakeSettings : ISettingsRepository {

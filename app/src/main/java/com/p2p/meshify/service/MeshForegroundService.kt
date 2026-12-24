@@ -9,65 +9,23 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.p2p.meshify.core.util.Logger
-import kotlinx.coroutines.*
-import kotlinx.coroutines.TimeoutCancellationException
-import com.p2p.meshify.MeshifyApp
 
 /**
- * Foreground Service to keep the mesh network alive.
- * Incoming payloads are ingested solely by MeshifyApp's global event collector.
+ * Foreground Service that keeps the process alive and holds the Wi-Fi
+ * multicast lock while the mesh runs. It does not start or stop
+ * transports: MeshifyApp owns the transport lifecycle, and incoming
+ * payloads are ingested solely by its global event collector. Stopping
+ * this service therefore cannot stop Application-owned transports.
  */
 class MeshForegroundService : Service() {
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val shutdownScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var multicastLock: WifiManager.MulticastLock? = null
-
-    private var transportStarted = false
 
     override fun onCreate() {
         super.onCreate()
         Logger.i("Service -> onCreate")
 
         acquireMulticastLock()
-        startMeshNetwork()
-    }
-
-    private fun startMeshNetwork() {
-        serviceScope.launch {
-            val app = application as MeshifyApp
-            val transportManager = app.transportManager
-            transportManager.startAllTransports()
-            transportStarted = true
-        }
-    }
-
-    /**
-     * Deterministic shutdown - stops transport BEFORE cancelling scope.
-     * Uses runBlocking with timeout to prevent ANR if stopAllTransports() hangs.
-     */
-    private fun stopMeshNetworkDeterministic() {
-        if (!transportStarted) return
-
-        Logger.i("Service -> Stopping transport deterministically...")
-
-        // Use runBlocking with timeout to prevent ANR
-        runBlocking(Dispatchers.IO) {
-            try {
-                withTimeout(3000L) { // 3 second timeout
-                    val app = application as MeshifyApp
-                    app.transportManager.stopAllTransports()
-                }
-                transportStarted = false
-                Logger.i("Service -> Transport stopped successfully")
-            } catch (e: TimeoutCancellationException) {
-                Logger.e("Service -> Transport stop timed out after 3s, forcing shutdown")
-                transportStarted = false
-            } catch (e: Exception) {
-                Logger.e("Service -> Failed to stop transport", e)
-                transportStarted = false
-            }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -103,19 +61,16 @@ class MeshForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         Logger.i("Service -> onDestroy")
-        // 1. Stop transport FIRST (deterministic, blocking with timeout)
-        stopMeshNetworkDeterministic()
-        // 2. Release multicast lock
+        // Transports belong to MeshifyApp and keep running while the
+        // process lives; only the multicast lock is released here.
         multicastLock?.let { if (it.isHeld) it.release() }
-        // 3. Cancel coroutine scopes
-        shutdownScope.cancel()
-        serviceScope.cancel()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         // Deliberate: a swipe-away must not kill the mesh. The foreground service
-        // (START_STICKY) keeps transports alive; full teardown happens only in onDestroy.
+        // (START_STICKY) keeps the process alive; transports are stopped only
+        // when MeshifyApp terminates.
         Logger.i("Service -> onTaskRemoved - App removed from recents, keeping mesh alive")
     }
 

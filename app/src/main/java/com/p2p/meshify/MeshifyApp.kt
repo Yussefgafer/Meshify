@@ -32,7 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 
@@ -73,10 +75,67 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
     @androidx.annotation.VisibleForTesting
     internal var bleTransport: BleTransportImpl? = null
 
+    // The Application is the sole owner of transport start/stop. The
+    // foreground service is only a keep-alive/notification surface, so it
+    // never starts or stops transports. The mutex serializes lifecycle
+    // calls and the flag makes start/stop idempotent: a stopped transport
+    // set can be started again instead of staying stopped while the
+    // process lives.
+    private val transportLifecycleMutex = Mutex()
+
+    @Volatile
+    private var transportsStarted = false
+
+    @androidx.annotation.VisibleForTesting
+    internal val isTransportsStarted: Boolean get() = transportsStarted
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetTransportLifecycleForTest() {
+        transportsStarted = false
+    }
+
+    internal suspend fun startTransportsOnce() {
+        transportLifecycleMutex.withLock {
+            if (transportsStarted) return
+            try {
+                if (!transportManager.startAllTransports()) {
+                    // Leave the flag false: a failed transport must not be
+                    // recorded as started, so a later call can retry it.
+                    Logger.e("MeshifyApp -> One or more transports failed to start")
+                    return
+                }
+                if (!transportManager.startDiscoveryOnAll()) {
+                    Logger.e("MeshifyApp -> One or more transports failed to start discovery")
+                    return
+                }
+                transportsStarted = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.e("MeshifyApp -> Failed to start transports", e)
+            }
+        }
+    }
+
+    internal suspend fun stopTransportsOnce() {
+        transportLifecycleMutex.withLock {
+            if (!transportsStarted) return
+            try {
+                transportManager.stopAllTransports()
+            } catch (e: CancellationException) {
+                transportsStarted = false
+                throw e
+            } catch (e: Throwable) {
+                Logger.e("MeshifyApp -> Failed to stop transports", e)
+            } finally {
+                transportsStarted = false
+            }
+        }
+    }
+
     @androidx.annotation.VisibleForTesting
     internal fun startDependencies() {
-        applicationScope.launch { transportManager.startAllTransports() }
-        applicationScope.launch { transportManager.startDiscoveryOnAll() }
+        applicationScope.launch { startTransportsOnce() }
         applicationScope.launch {
             try {
                 chatRepository.recoverStrandedSendingMessages()
@@ -192,7 +251,7 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
                 }
 
                 // Stop all transports
-                transportManager.stopAllTransports()
+                stopTransportsOnce()
 
                 // Close chat repository
                 chatRepository.close()

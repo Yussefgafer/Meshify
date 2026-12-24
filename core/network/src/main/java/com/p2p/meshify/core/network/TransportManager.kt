@@ -14,6 +14,7 @@ import com.p2p.meshify.core.common.security.SimplePeerIdProvider
 import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.TransportMode
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -242,16 +243,23 @@ class TransportManager(
 
     /**
      * Start all registered transports.
-     * Each transport is started independently. Failures are logged but don't stop other transports.
+     * Each transport is started independently so one failure does not stop the
+     * others, and returns whether every transport started. Callers that track
+     * lifecycle state use the result to avoid marking a partial start complete.
      */
-    suspend fun startAllTransports() {
+    suspend fun startAllTransports(): Boolean {
+        var allStarted = true
         transports.forEach { (name, transport) ->
             try {
                 transport.start()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                allStarted = false
                 Logger.e("TransportManager -> Failed to start transport '$name': ${e.message}", e)
             }
         }
+        return allStarted
     }
 
     /**
@@ -270,15 +278,22 @@ class TransportManager(
 
     /**
      * Start discovery on all registered transports.
+     * Returns whether discovery started on every transport; one failure does
+     * not stop the others.
      */
-    suspend fun startDiscoveryOnAll() {
+    suspend fun startDiscoveryOnAll(): Boolean {
+        var allStarted = true
         transports.forEach { (name, transport) ->
             try {
                 transport.startDiscovery()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                allStarted = false
                 Logger.e("TransportManager -> Failed to start discovery on transport '$name': ${e.message}", e)
             }
         }
+        return allStarted
     }
 
     /**

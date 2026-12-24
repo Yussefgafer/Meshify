@@ -859,6 +859,50 @@ class ReplyReceiverTest {
     }
 
     @Test
+    fun `timed out chat lookup is a retryable unknown error, not chat not found`() {
+        every { notificationHelper.verifyReplySignature(any(), any(), any()) } returns true
+        val chatId = "slow-lookup"
+        val entity = ChatEntity(
+            peerId = chatId,
+            peerName = "peer-1",
+            lastMessage = null,
+            lastTimestamp = 0L
+        )
+        // First lookup overruns the 2s bound (cancelled by withTimeout);
+        // the retry lookup answers immediately.
+        var attempts = 0
+        coEvery { chatDao.getChatById(chatId) } coAnswers {
+            attempts++
+            if (attempts == 1) delay(5_000)
+            entity
+        }
+        coEvery { repository.sendMessage(chatId, "peer-1", "hello p2p", null) } returns kotlin.Result.success(Unit)
+
+        val errors = mutableListOf<String?>()
+        receiver.errorNotificationSink = { _, text -> errors += text }
+
+        val intent = buildValidReplyIntent(chatId = chatId, text = "hello p2p")
+        receiver.onReceive(context, intent)
+        testScheduler.runCurrent()
+        // Cross the 2s lookup bound without letting the retry fire yet.
+        testScheduler.advanceTimeBy(2001)
+        testScheduler.runCurrent()
+
+        assertEquals(
+            "a timed-out lookup must not be reported as chat not found",
+            listOf(context.getString(R.string.error_reply_unknown)),
+            errors
+        )
+        coVerify(exactly = 0) { repository.sendMessage(chatId, "peer-1", "hello p2p", null) }
+
+        // The scheduled retry (1s backoff) re-reads the chat and sends.
+        testScheduler.advanceTimeBy(1001)
+        testScheduler.advanceUntilIdle()
+        coVerify(exactly = 1) { repository.sendMessage(chatId, "peer-1", "hello p2p", null) }
+        assertEquals(2, attempts)
+    }
+
+    @Test
     fun `rate limited chat shows rate limited error`() {
         every { notificationHelper.verifyReplySignature(any(), any(), any()) } returns true
 

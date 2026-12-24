@@ -24,11 +24,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 
 /**
  * Secure BroadcastReceiver for handling inline reply actions from notifications.
@@ -499,9 +500,23 @@ class ReplyReceiver : BroadcastReceiver() {
                 val repository = localApp.chatRepository
                 val chatDao = localApp.database.chatDao()
 
-                // Validate chat exists INSIDE coroutine (no main thread blocking)
-                val chat = withTimeoutOrNull(2000) {
-                    chatDao.getChatById(chatId)
+                // Validate chat exists INSIDE coroutine (no main thread blocking).
+                // withTimeout (not withTimeoutOrNull) so a slow SQLCipher lookup
+                // is distinguished from a missing row: only an actual null is
+                // "chat not found", while a timeout follows the retryable
+                // failure path below instead of dropping the reply.
+                val chat = try {
+                    withTimeout(2000L) {
+                        chatDao.getChatById(chatId)
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Logger.e("ReplyReceiver -> Chat lookup timed out for reply", e)
+                    val errorMessage = replyErrorMessage(context, e, R.string.error_reply_unknown)
+                    withContext(Dispatchers.Main) {
+                        showReplyErrorNotification(context, errorMessage, chatId, sanitizedText)
+                    }
+                    scheduleRetry(context, chatId, sanitizedText)
+                    return@launch
                 }
 
                 if (chat == null) {

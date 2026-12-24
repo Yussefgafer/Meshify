@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.MeshifyApp
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -39,19 +40,24 @@ import org.robolectric.annotation.Config
  * sockets/NSD ever boot.
  */
 class TestServiceApp : MeshifyApp() {
+    /** Fake transport manager so tests can assert the service never starts/stops transports. */
+    lateinit var fakeTransportManager: com.p2p.meshify.core.network.TransportManager
+
     override fun onCreate() {
         // Do NOT call super.onCreate() — that would boot Hilt + transports.
         // Publish the singleton so code that reads MeshifyApp.instance succeeds.
         instance = this
-        // Fabricate the transportManager that MeshForegroundService.onCreate() touches.
-        // Using relaxed mockk so every suspend method returns Unit without stubbing each.
+        // Fabricate the transportManager MeshifyApp owns; the service must
+        // leave it untouched. Relaxed mockk so every suspend method returns
+        // Unit without stubbing each.
+        val fake = mockk<com.p2p.meshify.core.network.TransportManager>(relaxed = true)
+        coEvery { fake.startAllTransports() } returns true
+        coEvery { fake.stopAllTransports() } returns Unit
+        fakeTransportManager = fake
         @Suppress("DEPRECATION")
         try {
             val field = MeshifyApp::class.java.getDeclaredField("transportManager")
             field.isAccessible = true
-            val fake = mockk<com.p2p.meshify.core.network.TransportManager>(relaxed = true)
-            coEvery { fake.startAllTransports() } returns Unit
-            coEvery { fake.stopAllTransports() } returns Unit
             field.set(this, fake)
         } catch (_: Exception) {
             // Fallback — direct assignment if field is accessible
@@ -206,10 +212,12 @@ class MeshForegroundServiceTest {
     }
 
     @Test
-    fun `onDestroy completes without throwing when transport never started`() {
+    fun `onDestroy completes without throwing on immediate destroy`() {
         val controller = Robolectric.buildService(MeshForegroundService::class.java)
         val svc = controller.create().get()
-        // destroy immediately — transportStarted still false, so stopMeshNetworkDeterministic no-ops
+        // Destroy immediately, inside the window where a fire-and-forget
+        // transport start would still be in flight: there is no transport
+        // work to cancel or clean up, so this must simply complete.
         svc.onDestroy()
     }
 
@@ -218,10 +226,33 @@ class MeshForegroundServiceTest {
         val controller = Robolectric.buildService(MeshForegroundService::class.java)
         val svc = controller.create().get()
         svc.onStartCommand(Intent(), 0, 1)
-        // Give the IO coroutine that sets transportStarted = true time to run.
-        // Robolectric's main looper is paused by default; the IO dispatcher is real.
-        Thread.sleep(80)
         svc.onDestroy()
+    }
+
+    @Test
+    fun `service lifecycle never starts or stops Application transports`() {
+        val app = ApplicationProvider.getApplicationContext<TestServiceApp>()
+        val controller = Robolectric.buildService(MeshForegroundService::class.java)
+        val svc = controller.create().get()
+        svc.onStartCommand(Intent(), 0, 1)
+        svc.onTaskRemoved(Intent())
+        controller.destroy()
+
+        coVerify(exactly = 0) { app.fakeTransportManager.startAllTransports() }
+        coVerify(exactly = 0) { app.fakeTransportManager.stopAllTransports() }
+        coVerify(exactly = 0) { app.fakeTransportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun `immediate service destroy leaves transport state untouched`() {
+        val app = ApplicationProvider.getApplicationContext<TestServiceApp>()
+        val controller = Robolectric.buildService(MeshForegroundService::class.java)
+        controller.create()
+        controller.destroy()
+
+        coVerify(exactly = 0) { app.fakeTransportManager.startAllTransports() }
+        coVerify(exactly = 0) { app.fakeTransportManager.stopAllTransports() }
+        coVerify(exactly = 0) { app.fakeTransportManager.startDiscoveryOnAll() }
     }
 
     @Test

@@ -44,7 +44,8 @@ class TransportManagerExtendedTest {
         override val transportName: String,
         override val isAvailable: Boolean = true,
         override val capabilities: Set<TransportCapability> = emptySet(),
-        private val throwOnStart: Boolean = false
+        private val throwOnStart: Boolean = false,
+        private val throwOnStartDiscovery: Boolean = false
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
         private val _online = MutableStateFlow<Set<String>>(emptySet())
@@ -65,7 +66,10 @@ class TransportManagerExtendedTest {
             if (throwOnStart) throw RuntimeException("start fail")
         }
         override suspend fun stop() { stopCalled = true }
-        override suspend fun startDiscovery() { startDiscoveryCalled = true }
+        override suspend fun startDiscovery() {
+            startDiscoveryCalled = true
+            if (throwOnStartDiscovery) throw RuntimeException("discovery fail")
+        }
         override suspend fun stopDiscovery() { stopDiscoveryCalled = true }
         override suspend fun sendPayload(targetDeviceId: String, payload: com.p2p.meshify.domain.model.Payload): Result<Unit> = Result.success(Unit)
     }
@@ -228,9 +232,22 @@ class TransportManagerExtendedTest {
         val bad = FakeTransport("bad", throwOnStart = true)
         manager.registerTransport("lan", good)
         manager.registerTransport("bad", bad)
-        manager.startAllTransports()
+        val allStarted = manager.startAllTransports()
+        assertFalse(allStarted)
         assertTrue(good.startCalled)
         assertTrue(bad.startCalled)
+    }
+
+    @Test
+    fun startAllTransports_returnsTrueWhenEveryTransportStarts() = runTest {
+        val (manager, _) = makeManager(testScheduler)
+        val lan = FakeTransport("lan")
+        val ble = FakeTransport("ble")
+        manager.registerTransport("lan", lan)
+        manager.registerTransport("ble", ble)
+        assertTrue(manager.startAllTransports())
+        assertTrue(lan.startCalled)
+        assertTrue(ble.startCalled)
     }
 
     @Test
@@ -250,8 +267,20 @@ class TransportManagerExtendedTest {
         val (manager, _) = makeManager(testScheduler)
         val lan = FakeTransport("lan")
         manager.registerTransport("lan", lan)
-        manager.startDiscoveryOnAll()
+        assertTrue(manager.startDiscoveryOnAll())
         assertTrue(lan.startDiscoveryCalled)
+    }
+
+    @Test
+    fun startDiscoveryOnAll_reportsFailureWhileStartingOthers() = runTest {
+        val (manager, _) = makeManager(testScheduler)
+        val lan = FakeTransport("lan")
+        val bad = FakeTransport("bad", throwOnStartDiscovery = true)
+        manager.registerTransport("lan", lan)
+        manager.registerTransport("bad", bad)
+        assertFalse(manager.startDiscoveryOnAll())
+        assertTrue(lan.startDiscoveryCalled)
+        assertTrue(bad.startDiscoveryCalled)
     }
 
     @Test

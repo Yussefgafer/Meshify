@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,9 +42,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -183,8 +186,8 @@ class MeshifyAppTest {
 
         eventsFlow = MutableSharedFlow(extraBufferCapacity = 64)
         every { transportManager.getAllEventsFlow() } returns eventsFlow
-        coEvery { transportManager.startAllTransports() } returns Unit
-        coEvery { transportManager.startDiscoveryOnAll() } returns Unit
+        coEvery { transportManager.startAllTransports() } returns true
+        coEvery { transportManager.startDiscoveryOnAll() } returns true
         coEvery { transportManager.stopAllTransports() } returns Unit
         coEvery { transportManager.registerTransport(any(), any()) } returns Unit
         coEvery { transportManager.unregisterTransport(any()) } returns Unit
@@ -199,6 +202,7 @@ class MeshifyAppTest {
         app.bleTransportProvider = bleProvider
         app.applicationScopeOverride = testScope
         app.bleTransport = null
+        app.resetTransportLifecycleForTest()
         MeshifyApp.instance = app
     }
 
@@ -259,6 +263,91 @@ class MeshifyAppTest {
         testScheduler.advanceUntilIdle()
 
         coVerify(exactly = 1) { chatRepository.recoverStrandedSendingMessages() }
+    }
+
+    // -------------------------------------------------------------------------
+    // Transport lifecycle: single owner, idempotent start/stop, restartable
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `repeated startTransportsOnce starts transports and discovery exactly once`() = runTest {
+        app.startTransportsOnce()
+        app.startTransportsOnce()
+
+        assertTrue(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun `startTransportsOnce leaves flag false when a transport fails and retries later`() = runTest {
+        coEvery { transportManager.startAllTransports() } returns false
+
+        app.startTransportsOnce()
+
+        assertFalse(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
+
+        coEvery { transportManager.startAllTransports() } returns true
+        app.startTransportsOnce()
+
+        assertTrue(app.isTransportsStarted)
+        coVerify(exactly = 2) { transportManager.startAllTransports() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun `startTransportsOnce leaves flag false when discovery fails and retries later`() = runTest {
+        coEvery { transportManager.startDiscoveryOnAll() } returns false
+
+        app.startTransportsOnce()
+
+        assertFalse(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+
+        coEvery { transportManager.startDiscoveryOnAll() } returns true
+        app.startTransportsOnce()
+
+        assertTrue(app.isTransportsStarted)
+        coVerify(exactly = 2) { transportManager.startAllTransports() }
+        coVerify(exactly = 2) { transportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun `concurrent startTransportsOnce calls are serialized to one start`() = runTest {
+        val first = testScope.async { app.startTransportsOnce() }
+        val second = testScope.async { app.startTransportsOnce() }
+        testScheduler.advanceUntilIdle()
+        first.await()
+        second.await()
+
+        assertTrue(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun `stopTransportsOnce stops exactly once and transports restart afterwards`() = runTest {
+        // Stop before any start is a no-op and must not touch the manager.
+        app.stopTransportsOnce()
+        coVerify(exactly = 0) { transportManager.stopAllTransports() }
+
+        app.startTransportsOnce()
+        assertTrue(app.isTransportsStarted)
+
+        app.stopTransportsOnce()
+        app.stopTransportsOnce()
+        assertFalse(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.stopAllTransports() }
+
+        // Stopping while the process lives leaves a working restart path.
+        app.startTransportsOnce()
+        assertTrue(app.isTransportsStarted)
+        coVerify(exactly = 2) { transportManager.startAllTransports() }
+        coVerify(exactly = 2) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = 1) { transportManager.stopAllTransports() }
     }
 
     // -------------------------------------------------------------------------
