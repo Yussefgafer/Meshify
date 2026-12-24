@@ -7,6 +7,12 @@
     <!-- Tink device keysets: pref file names from AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY and SIGNING_KEYSET_PREF_KEY. Restoring them without their non-exportable Keystore master keys bricks the device identity. -->
     <exclude domain="sharedpref" path="device_keyset.xml"/>
     <exclude domain="sharedpref" path="device_signing_keyset.xml"/>
+    <!-- BLE peer ID; file name from SimplePeerIdProvider.PREFS_NAME. -->
+    <exclude domain="sharedpref" path="com.p2p.meshify.peer_id.xml"/>
     <exclude domain="database" />
-    <exclude domain="root" path="media/"/>
+    <!-- Media, staged files, avatars, and the settings DataStore live under filesDir, which domain="file" maps to. The settings DataStore holds device_id and onboarding state. -->
+    <exclude domain="file" path="media/"/>
+    <exclude domain="file" path="staging/"/>
+    <exclude domain="file" path="avatars/"/>
+    <exclude domain="file" path="datastore/"/>
 </full-backup-content>

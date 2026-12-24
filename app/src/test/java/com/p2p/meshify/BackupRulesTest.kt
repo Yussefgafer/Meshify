@@ -16,6 +16,13 @@ import javax.xml.parsers.DocumentBuilderFactory
  * device identity unloadable. The pref files named by
  * AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY and SIGNING_KEYSET_PREF_KEY
  * must stay excluded from cloud backup and device transfer.
+ *
+ * Media, staged files, avatars, and the settings DataStore live under
+ * filesDir, so they must be excluded with domain="file" (domain="root"
+ * maps to dataDir and never matched them). The settings DataStore holds
+ * device_id and onboarding state, and the BLE peer ID pref holds the
+ * announced identity; restoring either without the encrypted database and
+ * keys would create an already-onboarded clone, so both stay excluded.
  */
 class BackupRulesTest {
 
@@ -45,6 +52,50 @@ class BackupRulesTest {
     }
 
     @Test
+    fun `backup rules exclude media and identity files under filesDir`() {
+        val document = parseXml(locate("src/main/res/xml/backup_rules.xml", "app/src/main/res/xml/backup_rules.xml"))
+        val section = document.documentElement
+
+        assertFileAndIdentityExclusions(section, "backup_rules.xml")
+    }
+
+    @Test
+    fun `data extraction rules exclude media and identity files in cloud backup and device transfer`() {
+        val document = parseXml(locate("src/main/res/xml/data_extraction_rules.xml", "app/src/main/res/xml/data_extraction_rules.xml"))
+
+        for (sectionName in listOf("cloud-backup", "device-transfer")) {
+            val section = document.getElementsByTagName(sectionName).item(0) as? Element
+                ?: error("data_extraction_rules.xml is missing the $sectionName section")
+            assertFileAndIdentityExclusions(section, sectionName)
+        }
+    }
+
+    private fun assertFileAndIdentityExclusions(section: Element, sectionName: String) {
+        val excludedFilePaths = excludedPaths(section, "file")
+        for (path in FILE_EXCLUDED_PATHS) {
+            assertTrue("$sectionName must exclude file path $path", path in excludedFilePaths)
+        }
+
+        val excludedSharedPrefs = excludedPaths(section, "sharedpref")
+        assertTrue(
+            "$sectionName must exclude the peer ID pref file",
+            PEER_ID_PREF_FILE in excludedSharedPrefs,
+        )
+
+        // The database exclusion carries no path attribute, so its path
+        // reads as the empty string.
+        assertTrue(
+            "$sectionName must keep excluding the database",
+            "" in excludedPaths(section, "database"),
+        )
+
+        assertFalse(
+            "$sectionName must not rely on the ineffective root media exclusion",
+            "media/" in excludedPaths(section, "root"),
+        )
+    }
+
+    @Test
     fun `device identity hint does not tell the user to restart the app`() {
         val englishHint = stringValue(
             locate("core/common/src/main/res/values/strings.xml"),
@@ -63,12 +114,14 @@ class BackupRulesTest {
         assertTrue(arabicHint.contains("أزل التطبيق ثم أعد تثبيته"))
     }
 
-    private fun excludedSharedPrefPaths(section: Element): Set<String> {
+    private fun excludedSharedPrefPaths(section: Element): Set<String> = excludedPaths(section, "sharedpref")
+
+    private fun excludedPaths(section: Element, domain: String): Set<String> {
         val paths = mutableSetOf<String>()
         val children = section.childNodes
         for (index in 0 until children.length) {
             val child = children.item(index) as? Element ?: continue
-            if (child.tagName == "exclude" && child.getAttribute("domain") == "sharedpref") {
+            if (child.tagName == "exclude" && child.getAttribute("domain") == domain) {
                 paths.add(child.getAttribute("path"))
             }
         }
@@ -117,5 +170,17 @@ class BackupRulesTest {
             "device_keyset.xml",
             "device_signing_keyset.xml",
         )
+
+        // Directories under filesDir written by FileManagerImpl, avatar
+        // storage, staged attachments, and the preferences DataStore.
+        val FILE_EXCLUDED_PATHS = listOf(
+            "media/",
+            "staging/",
+            "avatars/",
+            "datastore/",
+        )
+
+        // File name from SimplePeerIdProvider.PREFS_NAME.
+        const val PEER_ID_PREF_FILE = "com.p2p.meshify.peer_id.xml"
     }
 }

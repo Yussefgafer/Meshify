@@ -8,6 +8,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,6 +69,10 @@ class CryptoModuleTest {
         assertEquals(PeerKeyStoreResult.Stored, store.store("wiring-peer", encryptionKey))
         assertEquals(PeerKeyStoreResult.Stored, store.storeSigningKey("wiring-peer", signingKey))
 
+        // Persistence commits run on a background executor, so the second
+        // store below may only be built once both queued writes have landed.
+        awaitPersistedValue("wiring-peer", "$encryptionKey\n$signingKey")
+
         val restartedStore = CryptoModule.providePeerPublicKeyStore(context)
         assertNotNull(restartedStore.getIfKnown("wiring-peer"))
         assertEquals(encryptionKey, exportKeyBase64(restartedStore.getIfKnown("wiring-peer")!!))
@@ -96,4 +101,25 @@ class CryptoModuleTest {
                 cipher.decrypt((result as EncryptResult.Success).ciphertext, "self", "self", "wiring-message"),
             )
         }
+
+    // Peer-key writes commit on a background executor, so a store built in
+    // this process only sees them after the commit lands in the prefs.
+    private fun awaitPersistedValue(
+        peerId: String,
+        expectedValue: String,
+    ) {
+        val persistedPreferences =
+            context.getSharedPreferences(SharedPreferencesPeerKeyPersistence.PREFS_NAME, Context.MODE_PRIVATE)
+        val deadlineNanos = System.nanoTime() + PERSISTENCE_WAIT_TIMEOUT_MS * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
+            if (persistedPreferences.getString(peerId, null) == expectedValue) return
+            Thread.sleep(PERSISTENCE_POLL_INTERVAL_MS)
+        }
+        fail("persisted peer keys for $peerId did not reach storage in time")
+    }
+
+    private companion object {
+        const val PERSISTENCE_WAIT_TIMEOUT_MS = 5_000L
+        const val PERSISTENCE_POLL_INTERVAL_MS = 5L
+    }
 }

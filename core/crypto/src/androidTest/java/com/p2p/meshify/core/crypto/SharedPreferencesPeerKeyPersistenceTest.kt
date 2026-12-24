@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,6 +64,17 @@ class SharedPreferencesPeerKeyPersistenceTest {
         return if (prefsFile.exists()) prefsFile.readText(Charsets.UTF_8) else ""
     }
 
+    // Peer-key commits run on a background executor, so assertions on disk
+    // state wait for the queued writes to land before creating a new store.
+    private fun awaitPrefsFile(condition: (String) -> Boolean, message: String) {
+        val deadlineNanos = System.nanoTime() + PERSISTENCE_WAIT_TIMEOUT_MS * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
+            if (condition(peerKeyPrefsFileText())) return
+            Thread.sleep(PERSISTENCE_POLL_INTERVAL_MS)
+        }
+        fail(message)
+    }
+
     private fun exportKeyBase64(handle: KeysetHandle): String {
         val output = ByteArrayOutputStream()
         CleartextKeysetHandle.write(handle, JsonKeysetWriter.withOutputStream(output))
@@ -79,12 +91,16 @@ class SharedPreferencesPeerKeyPersistenceTest {
         assertEquals(PeerKeyStoreResult.Stored, first.store("restart-peer", encryptionKey))
         assertEquals(PeerKeyStoreResult.Stored, first.storeSigningKey("restart-peer", signingKey))
 
-        // Before the second store reads anything, verify the first store's
-        // commits reached the real prefs file on disk.
-        val fileText = peerKeyPrefsFileText()
-        assertTrue("prefs file must contain the peer id entry after pinning", fileText.contains("restart-peer"))
-        assertTrue("prefs file must contain the encryption key after pinning", fileText.contains(encryptionKey))
-        assertTrue("prefs file must contain the signing key after pinning", fileText.contains(signingKey))
+        // Before the second store reads anything, wait for the first store's
+        // commits to reach the real prefs file on disk.
+        awaitPrefsFile(
+            {
+                it.contains("restart-peer") &&
+                    it.contains(encryptionKey) &&
+                    it.contains(signingKey)
+            },
+            "prefs file must contain the peer id, encryption key, and signing key after pinning",
+        )
 
         val second = createStore()
         assertNotNull(second.getIfKnown("restart-peer"))
@@ -104,6 +120,7 @@ class SharedPreferencesPeerKeyPersistenceTest {
 
         val first = createStore()
         assertEquals(PeerKeyStoreResult.Stored, first.store("restart-peer", pinnedKey))
+        awaitPrefsFile({ it.contains(pinnedKey) }, "pinned key must reach storage before restart")
 
         val second = createStore()
         assertEquals(PeerKeyStoreResult.Conflict, second.store("restart-peer", differingKey))
@@ -121,6 +138,7 @@ class SharedPreferencesPeerKeyPersistenceTest {
         val first = createStore()
         assertEquals(PeerKeyStoreResult.Stored, first.store("restart-peer", oldKey))
         assertEquals(PeerKeyStoreResult.Conflict, first.store("restart-peer", newKey))
+        awaitPrefsFile({ it.contains(oldKey) }, "original pinned key must reach storage before restart")
 
         // Pending changes are memory-only, so after the restart the change
         // must be offered again before it can be accepted explicitly.
@@ -129,6 +147,10 @@ class SharedPreferencesPeerKeyPersistenceTest {
         assertEquals(PeerKeyStoreResult.Conflict, second.store("restart-peer", newKey))
         assertTrue(second.acceptChangedKey("restart-peer"))
         assertEquals(newKey, exportKeyBase64(second.getIfKnown("restart-peer")!!))
+        awaitPrefsFile(
+            { it.contains(newKey) && !it.contains(oldKey) },
+            "replacement key must reach storage before restart",
+        )
 
         val third = createStore()
         assertEquals(newKey, exportKeyBase64(third.getIfKnown("restart-peer")!!))
@@ -143,6 +165,7 @@ class SharedPreferencesPeerKeyPersistenceTest {
 
         val first = createStore()
         assertEquals(PeerKeyStoreResult.Stored, first.storeSigningKey("signing-only-peer", signingKey))
+        awaitPrefsFile({ it.contains(signingKey) }, "signing-only key must reach storage before restart")
 
         val preferences =
             context.getSharedPreferences(SharedPreferencesPeerKeyPersistence.PREFS_NAME, Context.MODE_PRIVATE)
@@ -153,13 +176,18 @@ class SharedPreferencesPeerKeyPersistenceTest {
         second.markPeerAsUnsupported("signing-only-peer")
         assertNull(second.getSigningKeyIfKnown("signing-only-peer"))
         assertNull(preferences.getString("signing-only-peer", null))
-        assertFalse(
+        awaitPrefsFile(
+            { !it.contains("signing-only-peer") },
             "prefs file must no longer contain the peer entry after the remove commit",
-            peerKeyPrefsFileText().contains("signing-only-peer"),
         )
 
         val third = createStore()
         assertNull(third.getSigningKeyIfKnown("signing-only-peer"))
         assertNull(third.getIfKnown("signing-only-peer"))
+    }
+
+    private companion object {
+        const val PERSISTENCE_WAIT_TIMEOUT_MS = 5_000L
+        const val PERSISTENCE_POLL_INTERVAL_MS = 25L
     }
 }

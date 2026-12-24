@@ -201,11 +201,11 @@ class PeerPublicKeyStore(
         // nor a completed waiter, and time out with the key already available.
         knownKeys[peerId] = handle
         keyFingerprints[peerId] = fingerprint
-        // On the direct store() path, persist before completing the waiters
-        // so a waiter cannot observe Stored before persistence was at least
-        // attempted for this pin. applyHandshake passes persist = false: the
-        // waiters below still complete here, and the final pinned state is
-        // persisted once after both halves are applied under the same lock.
+        // On the direct store() path, enqueue persistence before completing the
+        // waiters so a waiter cannot observe Stored before the write is queued
+        // for this pin. applyHandshake passes persist = false: the waiters below
+        // still complete here, and the final pinned state is enqueued once after
+        // both halves are applied under the same lock.
         if (persist) {
             persistLocked(peerId)
         }
@@ -310,7 +310,7 @@ class PeerPublicKeyStore(
      * different handshakes. The signing half follows the encryption outcome:
      * stored or already pinned pins it, a conflict retains it as a pending
      * candidate, and an invalid encryption key leaves signing state untouched.
-     * Persistence is deferred while both halves are applied and written once,
+     * Persistence is deferred while both halves are applied and enqueued once,
      * before returning, when at least one half was newly pinned; a handshake
      * that pins nothing new writes nothing to storage.
      */
@@ -443,8 +443,8 @@ class PeerPublicKeyStore(
                 knownSigningKeys[peerId] = handle
                 signingFingerprints[peerId] = fingerprintOf(handle)
             }
-            // Both halves are replaced now; persist them together before
-            // reporting the accept.
+            // Both halves are replaced now; enqueue persisting them together
+            // on the background writer before reporting the accept.
             persistLocked(peerId)
             Logger.i(
                 "PeerPublicKeyStore -> Replaced the pinned key for $peerId after explicit user accept of the advertised change",

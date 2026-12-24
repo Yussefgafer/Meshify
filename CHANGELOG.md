@@ -2,6 +2,7 @@
 
 ## V1.1.6 (Unreleased)
 
+- [Security] Cloud backup and device transfer now exclude chat media, staged files, avatars, the settings DataStore, and the BLE peer-id preference; BLE peer-id writes commit synchronously and pinned-key writes drain on a serialized writer with failure logging.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.
