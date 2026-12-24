@@ -23,6 +23,10 @@ import com.p2p.meshify.core.data.local.entity.*
  * - v8: Added encryptedPayload column to pending_messages for encrypted retry
  * - v9: Added failureState column to messages to mark failed-decryption messages
  * - v10: Added lastMessageFailed column to chats to mark a failed-decryption preview
+ * - v11: Added fileName/fileSizeBytes to messages and message_attachments,
+ *   sortOrder to message_attachments, and album retry metadata to pending_messages
+ * - v12: Added expectedAttachmentCount to messages and pending_messages so a
+ *   partial album delivery is distinguishable from a complete one
  */
 @Database(
     entities = [
@@ -31,7 +35,7 @@ import com.p2p.meshify.core.data.local.entity.*
         MessageAttachmentEntity::class,
         PendingMessageEntity::class,
     ],
-    version = 10,
+    version = 12,
     exportSchema = true,
 )
 abstract class MeshifyDatabase : RoomDatabase() {
@@ -141,6 +145,33 @@ abstract class MeshifyDatabase : RoomDatabase() {
                 }
             }
 
+        /** v10 -> v11: original file names, sizes, album order and retry metadata. */
+        val MIGRATION_10_11 =
+            object : Migration(10, 11) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN fileName TEXT DEFAULT NULL")
+                    db.execSQL("ALTER TABLE messages ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE message_attachments ADD COLUMN fileName TEXT DEFAULT NULL")
+                    db.execSQL("ALTER TABLE message_attachments ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE message_attachments ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN groupId TEXT DEFAULT NULL")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN fileName TEXT DEFAULT NULL")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN caption TEXT DEFAULT NULL")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN attachmentIndex INTEGER DEFAULT NULL")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN mediaPath TEXT DEFAULT NULL")
+                }
+            }
+
+        /** v11 -> v12: expected album size on parent messages and grouped pending rows. */
+        val MIGRATION_11_12 =
+            object : Migration(11, 12) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN expectedAttachmentCount INTEGER DEFAULT NULL")
+                    db.execSQL("ALTER TABLE pending_messages ADD COLUMN expectedAttachmentCount INTEGER DEFAULT NULL")
+                }
+            }
+
+
         /**
          * The complete chain, in order. AppModule registers these with Room so
          * every old version upgrades in place instead of crashing.
@@ -156,6 +187,8 @@ abstract class MeshifyDatabase : RoomDatabase() {
                 MIGRATION_7_8,
                 MIGRATION_8_9,
                 MIGRATION_9_10,
+                MIGRATION_10_11,
+                MIGRATION_11_12,
             )
     }
 }

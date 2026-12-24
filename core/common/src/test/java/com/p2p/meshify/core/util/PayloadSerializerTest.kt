@@ -226,6 +226,85 @@ class PayloadSerializerTest {
     }
 
     @Test
+    fun serialize_then_deserializeSafe_roundTripsAlbumMetadata() {
+        val payload =
+            Payload(
+                id = UUID.randomUUID().toString(),
+                senderId = UUID.randomUUID().toString(),
+                timestamp = 99L,
+                type = Payload.PayloadType.FILE,
+                data = byteArrayOf(3, 4),
+                mediaType = "IMAGE",
+                fileName = "trip.png",
+                groupId = UUID.randomUUID().toString(),
+                caption = "Trip",
+                attachmentIndex = 2,
+                attachmentCount = 3,
+            )
+
+        val result = PayloadSerializer.deserializeSafe(PayloadSerializer.serialize(payload))
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals(payload.groupId, restored.groupId)
+        assertEquals("Trip", restored.caption)
+        assertEquals(2, restored.attachmentIndex)
+        assertEquals(3, restored.attachmentCount)
+        assertEquals("trip.png", restored.fileName)
+        assertEquals("IMAGE", restored.mediaType)
+    }
+
+    @Test
+    fun serialize_then_deserializeSafe_roundTripsReplyMetadata() {
+        val payload =
+            Payload(
+                id = UUID.randomUUID().toString(),
+                senderId = UUID.randomUUID().toString(),
+                timestamp = 55L,
+                type = Payload.PayloadType.TEXT,
+                data = byteArrayOf(5, 6),
+                replyToId = "orig-message-id",
+            )
+
+        val result = PayloadSerializer.deserializeSafe(PayloadSerializer.serialize(payload))
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals("orig-message-id", restored.replyToId)
+        assertArrayEquals(byteArrayOf(5, 6), restored.data)
+    }
+
+    @Test
+    fun deserializeSafe_legacyMetadataWithoutReplyFields_yieldsNullReply() {
+        val metadata =
+            """{"mediaType":"IMAGE","fileName":"photo.jpg"}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        val bytes = buildFrame(version = 6, type = "FILE", metadata = metadata, data = byteArrayOf(1))
+
+        val result = PayloadSerializer.deserializeSafe(bytes)
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals("IMAGE", restored.mediaType)
+        assertEquals(null, restored.replyToId)
+    }
+
+    @Test
+    fun deserializeSafe_metadataWithUnknownKeys_stillYieldsKnownFields() {
+        val metadata =
+            """{"mediaType":"FILE","fileName":"notes.txt","futureField":42}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        val bytes = buildFrame(version = 6, type = "FILE", metadata = metadata, data = byteArrayOf(1))
+
+        val result = PayloadSerializer.deserializeSafe(bytes)
+
+        assertTrue(result is DeserializeResult.Success)
+        val restored = (result as DeserializeResult.Success).payload
+        assertEquals("FILE", restored.mediaType)
+        assertEquals("notes.txt", restored.fileName)
+    }
+
+    @Test
     fun serialize_then_deserializeSafe_omitsMetadataBlockWhenAbsent() {
         val payload =
             Payload(

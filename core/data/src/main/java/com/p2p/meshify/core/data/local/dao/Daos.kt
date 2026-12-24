@@ -77,7 +77,7 @@ interface MessageDao {
      * Batched attachment fetch for album messages: attachments rows carry
      * messageId == album groupId, so one IN query serves every visible album.
      */
-    @Query("SELECT * FROM message_attachments WHERE messageId IN (:groupIds)")
+    @Query("SELECT * FROM message_attachments WHERE messageId IN (:groupIds) ORDER BY sortOrder ASC, id ASC")
     suspend fun getAttachmentsForGroups(groupIds: List<String>): List<MessageAttachmentEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -92,7 +92,7 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessageAttachments(attachments: List<MessageAttachmentEntity>)
 
-    @Query("SELECT * FROM message_attachments WHERE messageId = :messageId ORDER BY id")
+    @Query("SELECT * FROM message_attachments WHERE messageId = :messageId ORDER BY sortOrder ASC, id ASC")
     suspend fun getAttachmentsForMessage(messageId: String): List<MessageAttachmentEntity>
 
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")
@@ -114,6 +114,30 @@ interface MessageDao {
 
     @Query("DELETE FROM message_attachments WHERE messageId IN (:messageIds)")
     suspend fun deleteAttachmentsForMessages(messageIds: List<String>)
+
+    /** Removes the attachment occupying one album position (wire redelivery). */
+    @Query("DELETE FROM message_attachments WHERE messageId = :messageId AND sortOrder = :sortOrder")
+    suspend fun deleteAttachmentByGroupAndSortOrder(
+        messageId: String,
+        sortOrder: Int,
+    )
+
+    /** All messages of a chat as a one-shot list (chat deletion cleanup). */
+    @Query("SELECT * FROM messages WHERE chatId = :chatId")
+    suspend fun getMessagesByChatId(chatId: String): List<MessageEntity>
+
+    /**
+     * Counts attachment rows still referenced by a visible parent message.
+     * Rows of deleted parents do not protect their files.
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM message_attachments a
+        JOIN messages m ON a.messageId = m.id
+        WHERE a.filePath = :filePath AND m.isDeletedForMe = 0 AND m.isDeletedForEveryone = 0
+        """,
+    )
+    suspend fun countVisibleAttachmentsByFilePath(filePath: String): Int
 
     @Query("UPDATE messages SET isDeletedForMe = 1 WHERE id = :messageId")
     suspend fun markAsDeletedForMe(messageId: String)

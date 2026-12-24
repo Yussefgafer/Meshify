@@ -99,6 +99,15 @@ class PendingMessageRepository(
             var failureCount = 0
 
             pending.forEach { pm ->
+                // A grouped attachment's pending id is its payload id, not a
+                // message row id, so it has no entry in the batch map above.
+                // Its parent row, file path and wire metadata ride on the
+                // pending row itself.
+                if (pm.groupId != null) {
+                    val groupedResult = sendGroupedAttachmentWithBackoff(pm)
+                    if (groupedResult.isSuccess) successCount++ else failureCount++
+                    return@forEach
+                }
                 val msg = messages[pm.id]
                 if (msg != null) {
                     val result = sendMessageWithBackoff(pm, msg)
@@ -137,13 +146,123 @@ class PendingMessageRepository(
             val pm =
                 pendingMessageDao.getById(messageId)
                     ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
-            val msg =
-                messageDao.getMessageById(messageId)
-                    ?: return@withContext Result.failure(Exception("Message $messageId not found"))
-            val result = sendMessageWithBackoff(pm, msg, maxAttempts = 1, cleanupOnGiveUp = false)
+            val result =
+                if (pm.groupId != null) {
+                    sendGroupedAttachmentWithBackoff(pm, maxAttempts = 1, cleanupOnGiveUp = false)
+                } else {
+                    val msg =
+                        messageDao.getMessageById(messageId)
+                            ?: return@withContext Result.failure(Exception("Message $messageId not found"))
+                    sendMessageWithBackoff(pm, msg, maxAttempts = 1, cleanupOnGiveUp = false)
+                }
             refreshPendingState()
             result
         }
+
+    /**
+     * Retries one queued album attachment. The pending row carries everything
+     * the wire payload needs (payload id, group id, caption, index, original
+     * file name and the local album file); the parent message row supplies
+     * only the sender id and the shared timestamp. The parent is marked SENT
+     * once its last queued attachment is delivered, and FAILED when the
+     * bounded auto-retry gives up.
+     */
+    private suspend fun sendGroupedAttachmentWithBackoff(
+        pm: PendingMessageEntity,
+        maxAttempts: Int = AppConfig.PENDING_RETRY_MAX_ATTEMPTS,
+        cleanupOnGiveUp: Boolean = true,
+    ): Result<Unit> {
+        val groupId = pm.groupId ?: return Result.failure(Exception("Grouped pending message ${pm.id} has no group id"))
+        val parent =
+            messageDao.getMessageById(groupId)
+                ?: run {
+                    Logger.e("PendingMessageRepository -> Album parent $groupId not found for queued attachment ${pm.id}")
+                    if (cleanupOnGiveUp) pendingMessageDao.deleteById(pm.id)
+                    return Result.failure(Exception("Album parent not found: $groupId"))
+                }
+        var lastException: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val path = pm.mediaPath
+                if (path == null || !File(path).exists()) {
+                    Logger.e("PendingMessageRepository -> Album file not found for retry: $path")
+                    if (cleanupOnGiveUp) {
+                        messageDao.updateMessageStatus(groupId, MessageStatus.FAILED)
+                        pendingMessageDao.deleteById(pm.id)
+                    }
+                    return Result.failure(Exception("Media file not found: $path"))
+                }
+                val data = readMediaBytes(File(path))
+                if (data.isEmpty()) {
+                    Logger.e("PendingMessageRepository -> Refusing to send empty album payload for ${pm.id}")
+                    if (cleanupOnGiveUp) {
+                        messageDao.updateMessageStatus(groupId, MessageStatus.FAILED)
+                        pendingMessageDao.deleteById(pm.id)
+                    }
+                    return Result.failure(Exception("Empty payload for message ${pm.id}"))
+                }
+                val payload =
+                    Payload(
+                        id = pm.id,
+                        senderId = parent.senderId,
+                        timestamp = parent.timestamp,
+                        type = if (pm.type == MessageType.VIDEO) Payload.PayloadType.VIDEO else Payload.PayloadType.FILE,
+                        data = data,
+                        mediaType = pm.type.name,
+                        fileName = pm.fileName,
+                        groupId = groupId,
+                        caption = pm.caption ?: parent.text,
+                        attachmentIndex = pm.attachmentIndex,
+                        attachmentCount = pm.expectedAttachmentCount ?: parent.expectedAttachmentCount,
+                        replyToId = parent.replyToId,
+                    )
+                val transport = selectBestTransport(pm.recipientId)
+                val result = transport.sendPayload(pm.recipientId, payload)
+                if (result.isSuccess) {
+                    pendingMessageDao.deleteById(pm.id)
+                    val remaining =
+                        pendingMessageDao.getByRecipient(pm.recipientId)
+                            .filter { it.groupId == groupId && it.id != pm.id }
+                    // Drained queue means sent only when no sibling failed
+                    // permanently: a missing-file sibling already marked the
+                    // parent FAILED and removed its pending row, so an empty
+                    // queue alone must not revive it to SENT. A user-driven
+                    // grouped retry (ChatRepositoryImpl) is the only path
+                    // that legitimately clears FAILED.
+                    val currentParent = messageDao.getMessageById(groupId)
+                    if (remaining.isEmpty() && currentParent?.status != MessageStatus.FAILED) {
+                        messageDao.updateMessageStatus(groupId, MessageStatus.SENT)
+                    }
+                    return Result.success(Unit)
+                }
+                lastException = result.exceptionOrNull() as? Exception ?: Exception("Send failed")
+            } catch (e: Exception) {
+                Logger.e("PendingMessageRepository -> Album attempt $attempt failed for ${pm.id}", e)
+                lastException = e
+            }
+            if (attempt < maxAttempts) {
+                delay(calculateBackoffDelay(attempt))
+            }
+        }
+        if (cleanupOnGiveUp) {
+            messageDao.updateMessageStatus(groupId, MessageStatus.FAILED)
+        }
+        return Result.failure(lastException ?: Exception("Max retries exceeded"))
+    }
+
+    /** Streams a local media file into memory; callers run on an IO dispatcher. */
+    private fun readMediaBytes(file: File): ByteArray {
+        val outputStream =
+            java.io.ByteArrayOutputStream(file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        java.io.BufferedInputStream(java.io.FileInputStream(file)).use { inputStream ->
+            val buffer = ByteArray(8192)
+            var bytesRead: Int
+            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                outputStream.write(buffer, 0, bytesRead)
+            }
+        }
+        return outputStream.toByteArray()
+    }
 
     /**
      * Sends a single pending message with exponential backoff retry logic.
@@ -195,32 +314,22 @@ class PendingMessageRepository(
                                 MessageType.AUDIO, MessageType.DOCUMENT, MessageType.ARCHIVE,
                                 MessageType.APK,
                                 -> {
-                                    val path = msg.mediaPath
+                                    val path = msg.mediaPath ?: pm.mediaPath
                                     if (path != null) {
-                                        // Check file existence before reading
                                         val file = File(path)
                                         if (!file.exists()) {
                                             Logger.e("PendingMessageRepository -> Media file not found for retry: $path")
                                             return Result.failure(Exception("Media file not found: $path"))
                                         }
-                                        // Use streaming read with 8KB buffer instead of file.readBytes()
-                                        // to avoid loading the entire file into memory at once.
-                                        val outputStream =
-                                            java.io.ByteArrayOutputStream(file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                                        java.io.BufferedInputStream(java.io.FileInputStream(file)).use { inputStream ->
-                                            val buffer = ByteArray(8192)
-                                            var bytesRead: Int
-                                            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                                                outputStream.write(buffer, 0, bytesRead)
-                                            }
-                                        }
-                                        outputStream.toByteArray()
+                                        readMediaBytes(file)
                                     } else {
                                         // Without a recoverable file reference we must never
                                         // send an empty FILE payload (it would be marked SENT).
                                         Logger.e("PendingMessageRepository -> No media path for queued message ${msg.id}, cannot retry")
-                                        messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
-                                        pendingMessageDao.deleteById(pm.id)
+                                        if (cleanupOnGiveUp) {
+                                            messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
+                                            pendingMessageDao.deleteById(pm.id)
+                                        }
                                         return Result.failure(Exception("No media path for message ${msg.id}"))
                                     }
                                 }
@@ -245,16 +354,21 @@ class PendingMessageRepository(
                         // Keep the real media type on the wire for retries too, so a queued image
                         // is restored as IMAGE instead of a generic FILE.
                         mediaType = if (payloadType == Payload.PayloadType.TEXT) null else msg.type.name,
-                        fileName = null,
+                        fileName = if (payloadType == Payload.PayloadType.TEXT) null else (pm.fileName ?: msg.fileName),
+                        // The stored row carries the reply metadata, so retries
+                        // deliver the same quote as the first attempt.
+                        replyToId = msg.replyToId,
                     )
 
                 // Never mark SENT with an empty payload — an empty byte array
                 // means the content was lost and the send would be a silent no-op
                 if (data.isEmpty()) {
                     Logger.e("PendingMessageRepository -> Refusing to send empty payload for message ${msg.id}")
-                    messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
-                    pendingMessageDao.deleteById(pm.id)
-                    deleteStagedFile(msg.mediaPath)
+                    if (cleanupOnGiveUp) {
+                        messageDao.updateMessageStatus(msg.id, MessageStatus.FAILED)
+                        pendingMessageDao.deleteById(pm.id)
+                        deleteStagedFile(msg.mediaPath)
+                    }
                     return Result.failure(Exception("Empty payload for message ${msg.id}"))
                 }
 

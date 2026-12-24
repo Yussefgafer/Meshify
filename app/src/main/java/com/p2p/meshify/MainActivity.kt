@@ -235,6 +235,7 @@ class MainActivity : ComponentActivity() {
                                             viewModel = chatViewModel,
                                             peerId = peerId,
                                             peerName = peerName ?: "Peer",
+                                            foregroundChatState = app.foregroundChatState,
                                             onBackClick = { navController.popBackStack() }
                                         )
                                     },

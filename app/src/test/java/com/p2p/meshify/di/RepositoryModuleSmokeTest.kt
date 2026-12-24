@@ -95,6 +95,7 @@ class RepositoryModuleSmokeTest {
                 com.p2p.meshify.core.crypto.MessageCipher::class.java,
                 com.p2p.meshify.core.crypto.PeerPublicKeyStore::class.java,
                 com.p2p.meshify.core.crypto.DeviceIdentity::class.java,
+                com.p2p.meshify.core.util.ForegroundChatState::class.java,
             )
         assertNotNull(mRepo.getAnnotation(Singleton::class.java))
 
@@ -133,6 +134,7 @@ class RepositoryModuleSmokeTest {
                 messageCipher = cipher,
                 peerPublicKeyStore = store,
                 deviceIdentity = identity,
+                foregroundChatState = RepositoryModule.provideForegroundChatState(),
             )
         assertNotNull(repo)
 

@@ -23,6 +23,7 @@ import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.core.util.FileUtils
+import com.p2p.meshify.core.util.ForegroundChatState
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.model.AppConstants
@@ -30,6 +31,7 @@ import com.p2p.meshify.domain.model.DeleteRequest
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.Handshake
 import com.p2p.meshify.domain.model.MessageType
+import com.p2p.meshify.domain.model.OutgoingAttachment
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.model.ReactionUpdate
 import com.p2p.meshify.domain.repository.IChatRepository
@@ -105,6 +107,7 @@ class ChatRepositoryImpl(
     private val typingExpiryMs: Long = AppConfig.ChatUi.TYPING_EXPIRY_MS,
     private val peerPublicKeyStore: PeerPublicKeyStore = PeerPublicKeyStore(),
     private val deviceIdentity: DeviceIdentity? = null,
+    private val foregroundChatState: ForegroundChatState = ForegroundChatState.shared,
 ) : IChatRepository,
     Closeable {
     private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
@@ -431,7 +434,7 @@ class ChatRepositoryImpl(
         peerId: String,
         peerName: String,
         caption: String,
-        attachments: List<Pair<ByteArray, MessageType>>,
+        attachments: List<OutgoingAttachment>,
         replyToId: String?,
     ): Result<Unit> {
         if (attachments.isEmpty()) return Result.failure(Exception("No attachments"))
@@ -440,6 +443,16 @@ class ChatRepositoryImpl(
         val myId = settingsRepository.getDeviceId()
         val timestamp = System.currentTimeMillis()
 
+        // One visible row per send. A single attachment keeps its own type so
+        // a lone file renders as a file tile and a lone video as a video; a
+        // mixed album keeps the previous IMAGE/VIDEO parent rule.
+        val parentType =
+            when {
+                attachments.size == 1 -> attachments.single().type
+                attachments.all { it.type == MessageType.VIDEO } -> MessageType.VIDEO
+                attachments.all { it.type == MessageType.FILE } -> MessageType.FILE
+                else -> MessageType.IMAGE
+            }
         val message =
             MessageEntity(
                 id = messageId,
@@ -447,49 +460,106 @@ class ChatRepositoryImpl(
                 senderId = myId,
                 text = caption.ifBlank { null },
                 mediaPath = null,
-                type = if (attachments.all { it.second == MessageType.VIDEO }) MessageType.VIDEO else MessageType.IMAGE,
+                type = parentType,
                 timestamp = timestamp,
                 isFromMe = true,
                 status = MessageStatus.QUEUED,
                 replyToId = replyToId,
                 groupId = messageId,
+                fileName = if (attachments.size == 1) attachments.single().fileName else null,
+                fileSizeBytes = if (attachments.size == 1) attachments.single().bytes.size.toLong() else 0L,
+                expectedAttachmentCount = attachments.size,
             )
 
         val cleanName = parseName(peerName)
+        // Captured so a failed attachment save can restore the chat row
+        // exactly instead of leaving a preview pointing at a phantom send.
+        val priorChat = chatDao.getChatById(peerId)
         chatDao.insertChat(ChatEntity(peerId, cleanName, caption.ifBlank { "[Album]" }, timestamp))
         messageDao.insertMessage(message)
 
         val saveResult = messageAttachmentRepository.saveAttachments(messageId, attachments)
         if (saveResult.isFailure) {
+            // No zombie bubble: the parent row and the chat preview written
+            // above are rolled back. Attachment files written before the
+            // failure are deleted by MessageAttachmentRepository itself.
+            messageDao.deleteMessages(listOf(messageId))
+            if (priorChat == null) {
+                chatDao.deleteChatById(peerId)
+            } else {
+                chatDao.insertChat(priorChat)
+            }
             return Result.failure(saveResult.exceptionOrNull() ?: Exception("Failed to save attachments"))
         }
+        val savedAttachments = saveResult.getOrThrow()
+        // The parent row mirrors the single attachment's resolved name so a
+        // lone file sent without a picker name still shows a real name.
+        if (savedAttachments.size == 1 && message.fileName == null) {
+            messageDao.insertMessage(message.copy(fileName = savedAttachments.single().fileName))
+        }
 
-        var hasFailure = false
-        attachments.forEach { (bytes, type) ->
-            // Forward the real attachment type so each file keeps its media type and
-            // original name in the metadata block.
-            val result =
-                messageRepository.sendFileMessage(
-                    peerId = peerId,
-                    peerName = peerName,
-                    fileBytes = bytes,
-                    fileName = caption.ifBlank { "Media" },
-                    fileType = type,
+        // Each attachment rides as its own payload with a distinct payload id
+        // (transport dedup is by payload id) sharing groupId = messageId. No
+        // per-attachment message rows are created, so the sender sees exactly
+        // the one album row created above. An attachment that cannot go out
+        // now is queued on its pending row with the full wire metadata; the
+        // parent stays QUEUED until the queue drains.
+        val isOnline = transportManager.getAllTransports().any { it.onlinePeers.value.contains(peerId) }
+        var allSent = true
+        savedAttachments.forEachIndexed { index, saved ->
+            val outgoing = attachments[index]
+            val payloadId = UUID.randomUUID().toString()
+            val payload =
+                Payload(
+                    id = payloadId,
+                    senderId = myId,
+                    timestamp = timestamp,
+                    type = if (outgoing.type == MessageType.VIDEO) Payload.PayloadType.VIDEO else Payload.PayloadType.FILE,
+                    data = outgoing.bytes,
+                    mediaType = outgoing.type.name,
+                    fileName = saved.fileName,
+                    groupId = messageId,
+                    caption = caption.ifBlank { null },
+                    attachmentIndex = index,
+                    attachmentCount = attachments.size,
                     replyToId = replyToId,
                 )
-            if (result.isFailure) {
-                hasFailure = true
-                Logger.e("ChatRepository -> Failed to send album attachment: ${result.exceptionOrNull()?.message}")
+            val transport = if (isOnline) transportManager.selectBestTransport(peerId).firstOrNull() else null
+            val sent =
+                transport != null &&
+                    try {
+                        withTimeout(AppConfig.FILE_SEND_TIMEOUT_MS) { transport.sendPayload(peerId, payload) }.isSuccess
+                    } catch (e: Exception) {
+                        Logger.w("ChatRepository -> Album attachment $index send timed out or failed: ${e.message}")
+                        false
+                    }
+            if (!sent) {
+                allSent = false
+                pendingMessageDao.insert(
+                    com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
+                        id = payloadId,
+                        recipientId = peerId,
+                        recipientName = cleanName,
+                        content = caption.ifBlank { saved.fileName ?: "[Album]" },
+                        type = outgoing.type,
+                        timestamp = timestamp + index,
+                        groupId = messageId,
+                        fileName = saved.fileName,
+                        caption = caption.ifBlank { null },
+                        attachmentIndex = index,
+                        mediaPath = saved.filePath,
+                        expectedAttachmentCount = attachments.size,
+                    ),
+                )
+                Logger.w("ChatRepository -> Album attachment $index queued for ${saved.fileName}")
             }
         }
-        // Mirror the loop outcome onto the parent row so it stops showing a
-        // perpetual queued state. Offline-queued attachments report success
-        // here (their own rows carry the true pending state until delivery).
-        return if (hasFailure) {
-            messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-            Result.failure(Exception("Some album attachments failed to send"))
-        } else {
+        return if (allSent) {
             messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
+            Result.success(Unit)
+        } else {
+            // Rows are durably queued; the parent reads QUEUED until the
+            // pending retry delivers the last attachment.
             Result.success(Unit)
         }
     }
@@ -510,13 +580,15 @@ class ChatRepositoryImpl(
                 // undo window closes. The repository owns the timer so the cleanup
                 // is not tied to a Snackbar that can be replaced or cancelled.
                 messageDao.markAsDeletedForMe(messageId)
-                message.mediaPath?.let { path ->
-                    pendingUndoMediaPaths.add(path)
+                val undoPaths =
+                    (listOfNotNull(message.mediaPath) + attachmentPathsFor(message)).distinct()
+                if (undoPaths.isNotEmpty()) {
+                    pendingUndoMediaPaths.addAll(undoPaths)
                     pendingMediaCleanups[messageId]?.cancel()
                     pendingMediaCleanups[messageId] =
                         scope.launch {
                             delay(deleteUndoWindowMs)
-                            pendingUndoMediaPaths.remove(path)
+                            pendingUndoMediaPaths.removeAll(undoPaths.toSet())
                             val current = messageDao.getMessageById(messageId)
                             if (current?.isDeletedForMe == true) removeMediaIfUnreferenced(current)
                             pendingMediaCleanups.remove(messageId)
@@ -558,13 +630,14 @@ class ChatRepositoryImpl(
                 pendingMediaCleanups.remove(id)?.cancel()
             }
             val restored = messageDao.restoreForMe(messageIds)
-            pendingUndoMediaPaths.removeAll(
+            val restoredPaths =
                 messageDao
                     .getMessagesByIds(messageIds.toList())
                     .filter { !it.isDeletedForMe }
-                    .mapNotNull { it.mediaPath }
-                    .toSet(),
-            )
+                    .flatMap { restoredMessage ->
+                        listOfNotNull(restoredMessage.mediaPath) + attachmentPathsFor(restoredMessage)
+                    }.toSet()
+            pendingUndoMediaPaths.removeAll(restoredPaths)
             Result.success(restored)
         } catch (e: Exception) {
             Logger.e("ChatRepository -> Failed to restore messages: ${e.message}")
@@ -577,25 +650,59 @@ class ChatRepositoryImpl(
      * copies share one stored file. Never throws: media cleanup failure must
      * not fail the user-visible delete.
      */
+    /** Stored file paths of a message's album attachments (empty for singles). */
+    private suspend fun attachmentPathsFor(message: MessageEntity): List<String> =
+        messageDao.getAttachmentsForMessage(message.groupId ?: message.id).map { it.filePath }
+
     private suspend fun removeMediaIfUnreferenced(message: MessageEntity) {
-        val mediaPath = message.mediaPath ?: return
         try {
-            // A still-undoable delete owns this path even though its row is
-            // invisible to countByMediaPath; a shared album file must survive.
-            if (mediaPath in pendingUndoMediaPaths) return
-            if (messageDao.countByMediaPath(mediaPath) > 0) return
-            if (File(mediaPath).delete()) {
-                Logger.d("ChatRepository -> Removed media file for deleted message ${message.id}", tag = "ChatRepository")
-            } else {
-                Logger.w("ChatRepository -> Media file already absent: $mediaPath", tag = "ChatRepository")
+            val paths =
+                (listOfNotNull(message.mediaPath) + attachmentPathsFor(message)).distinct()
+            paths.forEach { path ->
+                // A still-undoable delete owns this path even though its row is
+                // invisible to the counts; a shared album file must survive.
+                if (path in pendingUndoMediaPaths) return@forEach
+                if (messageDao.countByMediaPath(path) > 0) return@forEach
+                if (messageDao.countVisibleAttachmentsByFilePath(path) > 0) return@forEach
+                if (File(path).delete()) {
+                    Logger.d("ChatRepository -> Removed media file for deleted message ${message.id}", tag = "ChatRepository")
+                } else {
+                    Logger.w("ChatRepository -> Media file already absent: $path", tag = "ChatRepository")
+                }
             }
+            // The parent is permanently deleted (delete-for-everyone, or the
+            // undo window expired): its attachment rows go with it so no
+            // orphan rows survive the files.
+            messageDao.deleteAttachmentsForMessages(listOf(message.groupId ?: message.id))
         } catch (e: Exception) {
             Logger.w("ChatRepository -> Could not remove media file for ${message.id}: ${e.message}", tag = "ChatRepository")
         }
     }
 
     override suspend fun deleteChat(peerId: String) {
-        chatManagementRepository.deleteChat(peerId)
+        try {
+            val messages = messageDao.getMessagesByChatId(peerId)
+            val paths =
+                messages
+                    .flatMap { listOfNotNull(it.mediaPath) + attachmentPathsFor(it) }
+                    .distinct()
+            val groupIds = messages.map { it.groupId ?: it.id }.distinct()
+            if (groupIds.isNotEmpty()) {
+                messageDao.deleteAttachmentsForMessages(groupIds)
+            }
+            chatManagementRepository.deleteChat(peerId)
+            paths.forEach { path ->
+                if (path in pendingUndoMediaPaths) return@forEach
+                if (messageDao.countByMediaPath(path) == 0 &&
+                    messageDao.countVisibleAttachmentsByFilePath(path) == 0
+                ) {
+                    File(path).delete()
+                }
+            }
+        } catch (e: Exception) {
+            Logger.e("ChatRepository -> Failed to delete chat $peerId", e)
+            throw e
+        }
     }
 
     override suspend fun markChatAsRead(peerId: String) {
@@ -740,6 +847,9 @@ class ChatRepositoryImpl(
             return true
         }
         messageDao.markAsDeletedForEveryone(req.messageId, req.deletedAt, req.deletedBy)
+        // Same media cleanup as the local delete-for-everyone path: a deleted
+        // album's files and attachment rows must not stay on disk invisibly.
+        removeMediaIfUnreferenced(message)
         return true
     }
 
@@ -839,6 +949,7 @@ class ChatRepositoryImpl(
                     type = MessageType.TEXT,
                     timestamp = payload.timestamp,
                     messageId = payload.id,
+                    replyToId = payload.replyToId,
                 )
 
             if (saveResult.isSuccess) {
@@ -859,6 +970,7 @@ class ChatRepositoryImpl(
                     type = MessageType.TEXT,
                     timestamp = payload.timestamp,
                     messageId = "processing_failed_${UUID.randomUUID()}",
+                    replyToId = payload.replyToId,
                 )
             return placeholderResult.isSuccess
         }
@@ -958,26 +1070,70 @@ class ChatRepositoryImpl(
                     else -> "bin" // Default to bin for generic files
                 }
 
+            // Only a well-formed UUID group id may name a local parent row; a
+            // malformed one degrades to a single message instead of minting a
+            // row under an attacker-chosen id. The album position and total
+            // are range-checked the same way: an index outside the staged
+            // limit, an index at or past the declared total, or a total
+            // outside the limit degrades the payload to a single message
+            // instead of corrupting a group.
+            val maxAttachments = AppConfig.MAX_ALBUM_ATTACHMENTS
+            val expectedCount =
+                payload.attachmentCount?.takeIf { it in 1..maxAttachments }
+            val attachmentIndex = payload.attachmentIndex ?: 0
+            val groupId =
+                payload.groupId
+                    ?.takeIf { candidate ->
+                        runCatching { UUID.fromString(candidate) }.isSuccess
+                    }?.takeIf {
+                        attachmentIndex in 0 until maxAttachments &&
+                            (expectedCount == null || attachmentIndex < expectedCount)
+                    }
+
+            // A deleted parent must stay deleted: a redelivered or retried
+            // attachment for its group is dropped here, before saveMedia.
+            // Grouped storage names are deterministic per group/index/name
+            // and saveMedia overwrites in place, so writing first could
+            // clobber (and a later delete could remove) a file still
+            // referenced by a visible copy or protected for undo-restore.
+            val rawExistingParent = groupId?.let { messageDao.getMessageById(it) }
+            if (rawExistingParent != null &&
+                (rawExistingParent.isDeletedForMe || rawExistingParent.isDeletedForEveryone)
+            ) {
+                Logger.w(
+                    "ChatRepository -> Dropping grouped payload ${payload.id} for deleted parent $groupId",
+                    tag = "ChatRepository",
+                )
+                return true
+            }
+
             // Store under a unique name that still embeds the sender's original
             // name so exports show it; unsafe characters are stripped here and
-            // again by FileManagerImpl.sanitizeFileName on write.
+            // again by FileManagerImpl.sanitizeFileName on write. Grouped
+            // attachments are keyed by album and position, singles by payload.
             val safeOriginalName =
                 payload.fileName
                     ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     ?.trim('.', '_')
                     ?.takeIf { it.isNotBlank() }
+            val storageStem =
+                if (groupId != null) {
+                    "received_album_${groupId}_$attachmentIndex"
+                } else {
+                    "received_${payload.id}"
+                }
             val fileName =
                 when {
                     safeOriginalName != null && safeOriginalName.contains('.') -> {
-                        "received_${payload.id}_$safeOriginalName"
+                        "${storageStem}_$safeOriginalName"
                     }
 
                     safeOriginalName != null -> {
-                        "received_${payload.id}_$safeOriginalName.$extension"
+                        "${storageStem}_$safeOriginalName.$extension"
                     }
 
                     else -> {
-                        "received_${payload.id}.$extension"
+                        "$storageStem.$extension"
                     }
                 }
             val savedPath = fileManager.saveMedia(fileName, fileBytes)
@@ -989,22 +1145,105 @@ class ChatRepositoryImpl(
 
             Logger.d("ChatRepository -> File saved successfully: $savedPath (${fileBytes.size} bytes)")
 
-            // Create message in database
+            // The display name is the sender's original name (path components
+            // stripped); the internal storage name above never reaches the UI.
+            val displayName =
+                payload.fileName
+                    ?.substringAfterLast('/')
+                    ?.substringAfterLast('\\')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+
+            // Grouped attachments rebuild ONE parent row (id = group id) with
+            // one attachment row per payload. The first arrival creates the
+            // parent and bumps unread/notification; later arrivals only add
+            // their attachment (and refine the parent type/caption).
+            // A group id may only extend a parent this same sender created in
+            // this same chat. Anything else degrades to a single message
+            // instead of rewriting an unrelated row.
+            val existingParent =
+                rawExistingParent?.takeIf { parent ->
+                    parent.chatId == peerId && parent.senderId == payload.senderId && !parent.isFromMe &&
+                        !parent.isDeletedForMe && !parent.isDeletedForEveryone &&
+                        parent.groupId == groupId && parent.type != MessageType.TEXT && parent.failureState == null
+                }
+            val effectiveGroupId = if (rawExistingParent != null && existingParent == null) null else groupId
+            val fetchedAttachments =
+                if (effectiveGroupId != null) {
+                    messageDao.getAttachmentsForMessage(effectiveGroupId)
+                } else {
+                    emptyList()
+                }
+            // Cap attachments per group: a new position beyond the limit
+            // degrades to a single message instead of growing the album.
+            val finalGroupId =
+                if (effectiveGroupId != null &&
+                    fetchedAttachments.none { it.sortOrder == attachmentIndex } &&
+                    fetchedAttachments.size >= maxAttachments
+                ) {
+                    null
+                } else {
+                    effectiveGroupId
+                }
+            val existingAttachments = if (finalGroupId != null) fetchedAttachments else emptyList()
+            val replacedFilePath =
+                existingAttachments.firstOrNull { it.sortOrder == attachmentIndex }?.filePath
+            val effectiveExpectedCount = existingParent?.expectedAttachmentCount ?: expectedCount
+            val deliveredCount =
+                existingAttachments.count { it.sortOrder != attachmentIndex } + 1
+            val parentStatus =
+                if (finalGroupId == null || effectiveExpectedCount == null ||
+                    deliveredCount >= effectiveExpectedCount
+                ) {
+                    MessageStatus.SENT
+                } else {
+                    MessageStatus.QUEUED
+                }
+            val allTypes = existingAttachments.map { it.type } + messageType
+            val parentType =
+                when {
+                    allTypes.all { it == MessageType.VIDEO } -> MessageType.VIDEO
+                    allTypes.all { it == MessageType.FILE } -> MessageType.FILE
+                    else -> MessageType.IMAGE
+                }
             val message =
-                MessageEntity(
-                    id = payload.id,
-                    chatId = peerId,
-                    senderId = payload.senderId,
-                    text = null,
-                    mediaPath = savedPath,
-                    type = messageType,
-                    timestamp = payload.timestamp,
-                    isFromMe = false,
-                    status = MessageStatus.SENT,
-                )
+                if (finalGroupId != null) {
+                    MessageEntity(
+                        id = finalGroupId,
+                        chatId = peerId,
+                        senderId = payload.senderId,
+                        text = existingParent?.text ?: payload.caption?.ifBlank { null },
+                        mediaPath = null,
+                        type = parentType,
+                        timestamp = existingParent?.timestamp ?: payload.timestamp,
+                        isFromMe = false,
+                        status = parentStatus,
+                        groupId = finalGroupId,
+                        replyToId = existingParent?.replyToId ?: payload.replyToId,
+                        fileName = displayName,
+                        fileSizeBytes = fileBytes.size.toLong(),
+                        expectedAttachmentCount = effectiveExpectedCount,
+                    )
+                } else {
+                    MessageEntity(
+                        id = payload.id,
+                        chatId = peerId,
+                        senderId = payload.senderId,
+                        text = payload.caption?.ifBlank { null },
+                        mediaPath = savedPath,
+                        type = messageType,
+                        timestamp = payload.timestamp,
+                        isFromMe = false,
+                        status = MessageStatus.SENT,
+                        replyToId = payload.replyToId,
+                        fileName = displayName,
+                        fileSizeBytes = fileBytes.size.toLong(),
+                    )
+                }
 
             // Save message to database — same unread-badge treatment as text:
             // carry the existing count over INSERT OR REPLACE, then bump it.
+            // Only the arrival that creates the parent bumps unread.
             val existingChat = chatDao.getChatById(peerId)
             val finalName =
                 if (existingChat !=
@@ -1014,18 +1253,54 @@ class ChatRepositoryImpl(
                 } else {
                     "${AppConstants.DEFAULT_PEER_NAME_PREFIX}${peerId.take(4)}"
                 }
+            val isNewParent = finalGroupId == null || existingParent == null
             transactionRunner.run {
                 val preservedUnread = chatDao.getChatById(peerId)?.unreadCount ?: 0
                 chatDao.insertChat(
-                    ChatEntity(peerId, finalName, "[${messageType.name}]", payload.timestamp)
-                        .copy(unreadCount = preservedUnread),
+                    ChatEntity(
+                        peerId,
+                        finalName,
+                        message.text ?: "[${messageType.name}]",
+                        payload.timestamp,
+                    ).copy(unreadCount = preservedUnread),
                 )
                 messageDao.insertMessage(message)
-                chatDao.incrementUnreadCount(peerId)
+                if (finalGroupId != null) {
+                    // One row per album position: a redelivery or a second
+                    // payload claiming this index replaces the old row
+                    // instead of leaving two rows pointing at one file.
+                    messageDao.deleteAttachmentByGroupAndSortOrder(finalGroupId, attachmentIndex)
+                    messageDao.insertMessageAttachment(
+                        com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity(
+                            id = payload.id,
+                            type = messageType,
+                            messageId = finalGroupId,
+                            filePath = savedPath,
+                            fileName = displayName,
+                            fileSizeBytes = fileBytes.size.toLong(),
+                            sortOrder = attachmentIndex,
+                        ),
+                    )
+                }
+                if (isNewParent) {
+                    chatDao.incrementUnreadCount(peerId)
+                }
             }
 
-            // Send notification
-            if (settingsRepository.notificationsEnabled.first()) {
+            // A replaced position's old file is removed once nothing else
+            // references it.
+            if (replacedFilePath != null && replacedFilePath != savedPath &&
+                messageDao.countByMediaPath(replacedFilePath) == 0 &&
+                messageDao.countVisibleAttachmentsByFilePath(replacedFilePath) == 0
+            ) {
+                File(replacedFilePath).delete()
+            }
+
+            // Send notification once per message, not once per album attachment,
+            // and never for the chat the user is currently looking at.
+            if (isNewParent && settingsRepository.notificationsEnabled.first() &&
+                !foregroundChatState.isChatVisible(peerId)
+            ) {
                 val playSound = settingsRepository.notificationSound.first()
                 val vibrate = settingsRepository.notificationVibrate.first()
                 notificationHelper.showMessageNotification(finalName, message, playSound, vibrate)
@@ -1080,6 +1355,68 @@ class ChatRepositoryImpl(
         ) {
             return Result.failure(Exception("Message is not in a failed state"))
         }
+        // A grouped parent has no single pending row: its attachments queue
+        // under their payload ids. Retry every queued attachment of the
+        // group, recreating entries from the attachment rows when none are
+        // queued (for example after the bounded auto-retry gave up).
+        if (message.groupId != null) {
+            val queued =
+                pendingMessageDao.getByRecipient(message.chatId)
+                    .filter { it.groupId == message.groupId }
+            if (queued.isEmpty()) {
+                val savedAttachments = messageDao.getAttachmentsForMessage(message.groupId)
+                if (savedAttachments.isEmpty()) {
+                    return Result.failure(Exception("Message has no attachments to retry"))
+                }
+                savedAttachments.forEach { saved ->
+                    pendingMessageDao.insert(
+                        com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
+                            id = UUID.randomUUID().toString(),
+                            recipientId = message.chatId,
+                            recipientName = parseName(peerName),
+                            content = message.text ?: saved.fileName ?: "[Album]",
+                            type = saved.type,
+                            timestamp = message.timestamp + saved.sortOrder,
+                            groupId = message.groupId,
+                            fileName = saved.fileName,
+                            caption = message.text,
+                            attachmentIndex = saved.sortOrder,
+                            mediaPath = saved.filePath,
+                            expectedAttachmentCount = message.expectedAttachmentCount ?: savedAttachments.size,
+                        ),
+                    )
+                }
+            }
+            val retryIds =
+                pendingMessageDao.getByRecipient(message.chatId)
+                    .filter { it.groupId == message.groupId }
+                    .map { it.id }
+            var failure: Throwable? = null
+            for (retryId in retryIds) {
+                val attempt = pendingMessageRepository.retrySingleMessage(retryId)
+                if (attempt.isFailure && failure == null) failure = attempt.exceptionOrNull()
+            }
+            val result =
+                if (failure == null) {
+                    // retrySingleMessage's grouped finalize already marks the
+                    // parent SENT when the queue drains; keep FAILED honest
+                    // when any attachment still failed.
+                    val remaining =
+                        pendingMessageDao.getByRecipient(message.chatId)
+                            .any { it.groupId == message.groupId }
+                    if (remaining) {
+                        messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+                        Result.failure(failure ?: Exception("Album retry incomplete"))
+                    } else {
+                        messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
+                        Result.success(Unit)
+                    }
+                } else {
+                    messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+                    Result.failure(failure)
+                }
+            return result
+        }
         if (pendingMessageDao.getById(messageId) == null) {
             pendingMessageDao.insert(
                 com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
@@ -1089,6 +1426,8 @@ class ChatRepositoryImpl(
                     content = message.text ?: "[Media]",
                     type = message.type,
                     timestamp = message.timestamp,
+                    fileName = message.fileName,
+                    mediaPath = message.mediaPath,
                 ),
             )
         }
@@ -1139,6 +1478,7 @@ class ChatRepositoryImpl(
             type = MessageType.TEXT,
             timestamp = payload.timestamp,
             messageId = payload.id,
+            replyToId = payload.replyToId,
             failureState = MessageFailureState.DECRYPTION_FAILED,
         )
 
@@ -1153,6 +1493,7 @@ class ChatRepositoryImpl(
         type: MessageType,
         timestamp: Long,
         messageId: String,
+        replyToId: String? = null,
         failureState: MessageFailureState? = null,
     ): Result<Unit> =
         try {
@@ -1176,6 +1517,7 @@ class ChatRepositoryImpl(
                     timestamp = timestamp,
                     isFromMe = false,
                     status = MessageStatus.SENT,
+                    replyToId = replyToId,
                     failureState = failureState,
                 )
             // Chat preview + message row must land together or not at all.
@@ -1194,7 +1536,9 @@ class ChatRepositoryImpl(
                 messageDao.insertMessage(message)
                 chatDao.incrementUnreadCount(peerId)
             }
-            if (settingsRepository.notificationsEnabled.first()) {
+            // No notification for the chat currently on screen; other chats and
+            // backgrounded delivery still notify.
+            if (settingsRepository.notificationsEnabled.first() && !foregroundChatState.isChatVisible(peerId)) {
                 val playSound = settingsRepository.notificationSound.first()
                 val vibrate = settingsRepository.notificationVibrate.first()
                 notificationHelper.showMessageNotification(finalName, message, playSound, vibrate)
@@ -1270,6 +1614,9 @@ class ChatRepositoryImpl(
                 timestamp = timestamp,
                 type = Payload.PayloadType.TEXT,
                 data = payloadData,
+                // Reply metadata rides outside the ciphertext, in the V6 metadata
+                // block; the envelope and its AAD binding are unchanged.
+                replyToId = replyToId,
             )
 
         return try {

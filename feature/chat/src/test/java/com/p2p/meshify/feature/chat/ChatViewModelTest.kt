@@ -1091,6 +1091,43 @@ class ChatViewModelTest {
         }
 
     @Test
+    fun `replyById cache — soft-delete of a cached quoted row propagates on the next messages emission`() =
+        runTest {
+            val quoted = messageEntity(id = "q-1", text = "Original", isFromMe = false, timestamp = 100L)
+            val reply = messageEntity(id = "m-1", replyToId = "q-1", timestamp = 200L)
+            var quotedRow: MessageEntity = quoted
+            coEvery { repository.getMessagesByIds(any()) } answers {
+                firstArg<List<String>>().mapNotNull { id -> quotedRow.takeIf { it.id == id } }
+            }
+            latestMessagesFlow.value = listOf(reply)
+            val vm = newVm()
+            // The fetch hops to the real IO dispatcher, which the test
+            // scheduler does not control: poll in real time (bounded) until
+            // the cached copy lands, mirroring ChatViewModelSendPathTest.
+            fun awaitCachedQuoted(deleted: Boolean) {
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (vm.uiState.value.replyById["q-1"]?.isDeletedForMe != deleted &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    testScheduler.advanceUntilIdle()
+                    Thread.sleep(20)
+                }
+                testScheduler.advanceUntilIdle()
+            }
+
+            awaitCachedQuoted(deleted = false)
+            assertEquals(false, vm.uiState.value.replyById["q-1"]?.isDeletedForMe)
+
+            // The quoted row is soft-deleted elsewhere; the next window change
+            // must refetch and replace the cached copy, not keep serving it.
+            quotedRow = quoted.copy(isDeletedForMe = true)
+            latestMessagesFlow.value = listOf(reply, messageEntity(id = "m-2", timestamp = 300L))
+            awaitCachedQuoted(deleted = true)
+
+            assertEquals(true, vm.uiState.value.replyById["q-1"]?.isDeletedForMe)
+        }
+
+    @Test
     fun `jumpToMessage — older target loads one page and enters the window`() =
         runTest {
             val older = messageEntity(id = "older", timestamp = 100L)

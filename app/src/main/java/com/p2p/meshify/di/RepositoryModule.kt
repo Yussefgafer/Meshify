@@ -10,6 +10,7 @@ import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.dao.PendingMessageDao
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.util.ForegroundChatState
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.repository.IChatRepository
 import com.p2p.meshify.domain.repository.IFileManager
@@ -36,6 +37,16 @@ object RepositoryModule {
     @Singleton
     fun providePendingMessageDao(database: MeshifyDatabase): PendingMessageDao = database.pendingMessageDao()
 
+    /**
+     * The one visible-chat state shared by the chat screen (which marks the
+     * open conversation) and the repository (which suppresses its
+     * notification). Binding the shared instance here keeps both sides on the
+     * same object in production.
+     */
+    @Provides
+    @Singleton
+    fun provideForegroundChatState(): ForegroundChatState = ForegroundChatState.shared
+
     @Provides
     @Singleton
     fun provideChatRepository(
@@ -51,6 +62,7 @@ object RepositoryModule {
         messageCipher: MessageCipher?,
         peerPublicKeyStore: PeerPublicKeyStore,
         deviceIdentity: DeviceIdentity,
+        foregroundChatState: ForegroundChatState,
     ): ChatRepositoryImpl =
         ChatRepositoryImpl(
             context = context,
@@ -65,6 +77,7 @@ object RepositoryModule {
             messageCipher = messageCipher,
             peerPublicKeyStore = peerPublicKeyStore,
             deviceIdentity = deviceIdentity,
+            foregroundChatState = foregroundChatState,
         )
 
     @Provides

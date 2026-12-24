@@ -22,7 +22,13 @@ private const val TAG = "PayloadSerializer"
  * decode compatibility branch is kept and every other version is rejected.
  * The metadata block carries the real media type and the original file name so
  * receivers restore IMAGE/VIDEO rows with proper extensions instead of a
- * generic ".bin" FILE. It is omitted (length 0) when no metadata is set.
+ * generic ".bin" FILE. It is omitted (length 0) when no metadata is set. Album
+ * attachments also carry the group id, caption and attachment index there, and
+ * replies carry only the quoted message id there (never quoted text, which
+ * would leak encrypted TEXT content in plaintext); older builds decode
+ * unknown metadata keys tolerantly only when they already ignore unknown
+ * keys, otherwise they drop the metadata block and deliver the attachment as
+ * a single file, which is the previous behavior.
  */
 object PayloadSerializer {
     private const val CURRENT_VERSION = 6
@@ -47,7 +53,7 @@ object PayloadSerializer {
     fun serialize(payload: Payload): ByteArray {
         val typeBytes = payload.type.name.toByteArray()
         val dataSize = payload.data.size
-        val metaBytes = encodeFileMetadata(payload.mediaType, payload.fileName)
+        val metaBytes = encodeFileMetadata(payload)
         // Length + Version + Timestamp + TypeLength + TypeName + MsgID + SenderID
         // + MetaLength + Metadata
         val headerSize = 4 + 4 + 8 + 4 + typeBytes.size + 16 + 16 + 4 + metaBytes.size
@@ -92,29 +98,67 @@ object PayloadSerializer {
      * JSON-encodes the optional file metadata. Returns an empty array when both
      * fields are absent so V6 frames stay exact-length for metadata-free payloads.
      */
-    private fun encodeFileMetadata(
-        mediaType: String?,
-        fileName: String?,
-    ): ByteArray {
-        if (mediaType == null && fileName == null) return ByteArray(0)
+    private fun encodeFileMetadata(payload: Payload): ByteArray {
+        if (payload.mediaType == null && payload.fileName == null && payload.groupId == null &&
+            payload.caption == null && payload.attachmentIndex == null && payload.attachmentCount == null &&
+            payload.replyToId == null
+        ) {
+            return ByteArray(0)
+        }
         return Json
-            .encodeToString(FileMetadataWire(mediaType, fileName))
-            .toByteArray(StandardCharsets.UTF_8)
+            .encodeToString(
+                FileMetadataWire(
+                    mediaType = payload.mediaType,
+                    fileName = payload.fileName,
+                    groupId = payload.groupId,
+                    caption = payload.caption,
+                    attachmentIndex = payload.attachmentIndex,
+                    attachmentCount = payload.attachmentCount,
+                    replyToId = payload.replyToId,
+                ),
+            ).toByteArray(StandardCharsets.UTF_8)
     }
 
-    private fun decodeFileMetadata(bytes: ByteArray): Pair<String?, String?> =
+    private data class DecodedFileMetadata(
+        val mediaType: String?,
+        val fileName: String?,
+        val groupId: String?,
+        val caption: String?,
+        val attachmentIndex: Int?,
+        val attachmentCount: Int?,
+        val replyToId: String?,
+    )
+
+    private fun decodeFileMetadata(bytes: ByteArray): DecodedFileMetadata =
         try {
-            val parsed = Json.decodeFromString<FileMetadataWire>(String(bytes, StandardCharsets.UTF_8))
-            parsed.mediaType to parsed.fileName
+            // Unknown keys are ignored so a metadata block written by a newer
+            // build still yields the fields this build understands.
+            val parsed =
+                Json { ignoreUnknownKeys = true }
+                    .decodeFromString<FileMetadataWire>(String(bytes, StandardCharsets.UTF_8))
+            DecodedFileMetadata(
+                parsed.mediaType,
+                parsed.fileName,
+                parsed.groupId,
+                parsed.caption,
+                parsed.attachmentIndex,
+                parsed.attachmentCount,
+                parsed.replyToId,
+            )
         } catch (e: Exception) {
             Logger.w("Unreadable file metadata block; continuing without it", tag = TAG)
-            null to null
+            DecodedFileMetadata(null, null, null, null, null, null, null)
         }
 
     @Serializable
     private data class FileMetadataWire(
         val mediaType: String? = null,
         val fileName: String? = null,
+        val groupId: String? = null,
+        val caption: String? = null,
+        val attachmentIndex: Int? = null,
+        val attachmentCount: Int? = null,
+        val replyToId: String? = null,
     )
 
     fun deserialize(bytes: ByteArray): Payload =
@@ -203,8 +247,7 @@ object PayloadSerializer {
             val senderId = UUID(senderMsb, senderLsb).toString()
 
             // File metadata block: [Int MetaLength][UTF-8 JSON]
-            var mediaType: String? = null
-            var fileName: String? = null
+            var metadata = DecodedFileMetadata(null, null, null, null, null, null, null)
             if (buffer.remaining() < 4) {
                 return DeserializeResult.Error("Insufficient bytes for metadata length", bytes)
             }
@@ -215,9 +258,7 @@ object PayloadSerializer {
             if (metaLength > 0) {
                 val metaBytes = ByteArray(metaLength)
                 buffer.get(metaBytes)
-                val (parsedMediaType, parsedFileName) = decodeFileMetadata(metaBytes)
-                mediaType = parsedMediaType
-                fileName = parsedFileName
+                metadata = decodeFileMetadata(metaBytes)
             }
 
             // Data (remaining bytes) with max size check
@@ -238,8 +279,13 @@ object PayloadSerializer {
                     timestamp = timestamp,
                     type = type,
                     data = data,
-                    mediaType = mediaType,
-                    fileName = fileName,
+                    mediaType = metadata.mediaType,
+                    fileName = metadata.fileName,
+                    groupId = metadata.groupId,
+                    caption = metadata.caption,
+                    attachmentIndex = metadata.attachmentIndex,
+                    attachmentCount = metadata.attachmentCount,
+                    replyToId = metadata.replyToId,
                 ),
             )
         } catch (e: BufferUnderflowException) {

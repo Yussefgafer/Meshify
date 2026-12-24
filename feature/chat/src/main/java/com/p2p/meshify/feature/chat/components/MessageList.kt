@@ -130,6 +130,9 @@ fun MessageList(
     onClick: (MessageEntity, Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReaction: (String, String?) -> Unit,
+    onVideoClick: (String) -> Unit = {},
+    onVideoError: () -> Unit = {},
+    onFileClick: (String) -> Unit = {},
     jumpTargetId: String? = null,
     jumpToken: Long = 0L,
     onJumpFailed: () -> Unit = {},
@@ -260,6 +263,9 @@ fun MessageList(
                     onClick = onClick,
                     onImageClick = onImageClick,
                     onReaction = onReaction,
+                    onVideoClick = onVideoClick,
+                    onVideoError = onVideoError,
+                    onFileClick = onFileClick,
                     jumpTargetId = jumpTargetId,
                     onCancelUpload = onCancelUpload,
                 )
@@ -283,6 +289,9 @@ private fun LazyListScope.messageItems(
     onClick: (MessageEntity, Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReaction: (String, String?) -> Unit,
+    onVideoClick: (String) -> Unit = {},
+    onVideoError: () -> Unit = {},
+    onFileClick: (String) -> Unit = {},
     jumpTargetId: String?,
     onCancelUpload: (String) -> Unit,
 ) {
@@ -291,9 +300,12 @@ private fun LazyListScope.messageItems(
         key = { _, m -> m.id },
         contentType = { _, m -> if (m.failureState != null) "failure" else m.type },
     ) { _, message ->
+        // The in-window row is fresher than the cached out-of-window copy:
+        // prefer it so a soft-delete of the quoted message shows the deleted
+        // placeholder instead of the stale cached text.
         val replyMessage =
-            message.replyToId?.let { replyById[it] }
-                ?: message.replyToId?.let { messageById[it] }
+            message.replyToId?.let { messageById[it] }
+                ?: message.replyToId?.let { replyById[it] }
         val attachments = message.groupId?.let { attachmentsByGroupId[it] } ?: emptyList()
 
         if (message.failureState != null) {
@@ -313,10 +325,14 @@ private fun LazyListScope.messageItems(
                 isSelected = message.id in selectedMessages,
                 uploadProgress = uploadProgressMap[message.id],
                 transportType = transportUsed[message.id],
-                mediaAvailable = mediaAvailability[message.id] ?: true,
+                mediaAvailable = message.mediaPath?.let { mediaAvailability[it] } ?: true,
+                attachmentAvailability = mediaAvailability,
                 onLongClick = { rect -> onLongClick(message, rect) },
                 onClick = { rect -> onClick(message, rect) },
                 onImageClick = onImageClick,
+                onVideoClick = onVideoClick,
+                onVideoError = onVideoError,
+                onFileClick = onFileClick,
                 onReactionClick = { reaction -> onReaction(message.id, reaction) },
                 isJumpHighlighted = message.id == jumpTargetId,
                 onCancelUpload = onCancelUpload,

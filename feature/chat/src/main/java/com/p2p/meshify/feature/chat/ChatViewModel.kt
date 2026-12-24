@@ -20,6 +20,7 @@ import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.AppConstants
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.MessageType
+import com.p2p.meshify.domain.model.OutgoingAttachment
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.repository.IChatRepository
 import com.p2p.meshify.domain.security.model.SecurityEvent
@@ -297,8 +298,11 @@ class ChatViewModel
                         }
                 }
 
-                // Reply previews that fall outside the loaded window: resolve by id once.
-                // Targets that truly do not exist stay absent — the bubble handles null.
+                // Reply previews that fall outside the loaded window: resolve
+                // by id on every message change and replace the cache, so a
+                // soft-delete (or removal) of a cached quoted row propagates
+                // instead of leaving its stale text on screen. Targets that
+                // truly do not exist stay absent — the bubble handles null.
                 viewModelScope.launch {
                     _uiState
                         .map { state ->
@@ -307,14 +311,16 @@ class ChatViewModel
                                 .mapNotNull { it.replyToId }
                                 .filter { it !in inWindow }
                                 .distinct()
-                        }.distinctUntilChanged()
-                        .collectLatest { missingIds ->
-                            if (missingIds.isEmpty()) return@collectLatest
+                        }.collectLatest { missingIds ->
                             val resolved =
-                                withContext(Dispatchers.IO) {
-                                    chatRepo.getMessagesByIds(missingIds)
-                                }.associateBy { it.id }
-                            _uiState.update { it.copy(replyById = it.replyById + resolved) }
+                                if (missingIds.isEmpty()) {
+                                    emptyMap()
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        chatRepo.getMessagesByIds(missingIds)
+                                    }.associateBy { it.id }
+                                }
+                            _uiState.update { it.copy(replyById = resolved) }
                         }
                 }
 
@@ -583,7 +589,10 @@ class ChatViewModel
 
                     if (hasAttachments) {
                         // Send grouped message with attachments
-                        val attachments = state.stagedAttachments.map { it.bytes to it.type }
+                        val attachments =
+                            state.stagedAttachments.map {
+                                OutgoingAttachment(bytes = it.bytes, type = it.type, fileName = it.fileName)
+                            }
                         val result = repository.sendGroupedMessage(peerId, peerName, state.inputText, attachments, state.replyTo?.id)
                         if (result.isFailure) {
                             val errorMessage = sendFailureMessage(result.exceptionOrNull())
@@ -852,7 +861,9 @@ class ChatViewModel
                                 failedCount++
                                 Logger.e("ChatViewModel -> Failed to read attachment: $uri")
                             } else {
-                                read.add(StagedAttachment(uri, bytes, type))
+                                val displayName =
+                                    withContext(Dispatchers.IO) { readAttachmentDisplayName(uri) }
+                                read.add(StagedAttachment(uri, bytes, type, fileName = displayName))
                             }
                         }
                         val current = _uiState.value.stagedAttachments
@@ -911,6 +922,40 @@ class ChatViewModel
         private fun endStagingOperation() {
             if (activeStagingOperations.decrementAndGet() == 0) {
                 _uiState.update { it.copy(isStagingAttachment = false) }
+            }
+        }
+
+        /**
+         * Reads the picker's display name for [uri]. The content resolver is
+         * the only source of the original file name; providers that do not
+         * expose it fall back to the URI's last path segment, and a failure
+         * here must never lose the attachment itself, so every failure path
+         * returns null and the send path supplies a type-based fallback.
+         */
+        private fun readAttachmentDisplayName(uri: Uri): String? {
+            return try {
+                var displayName: String? = null
+                context.contentResolver
+                    .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val columnIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (columnIndex >= 0) displayName = cursor.getString(columnIndex)
+                        }
+                    }
+                displayName
+                    ?.substringAfterLast('/')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment
+                        ?.substringAfterLast('/')
+                        ?.takeIf { it.isNotBlank() && '.' in it }
+            } catch (e: SecurityException) {
+                Logger.e("ChatViewModel -> SecurityException reading display name: $uri", e)
+                null
+            } catch (e: Exception) {
+                Logger.e("ChatViewModel -> Failed to read display name: $uri", e)
+                null
             }
         }
 

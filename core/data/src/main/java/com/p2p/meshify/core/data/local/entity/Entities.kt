@@ -50,6 +50,16 @@ data class MessageEntity(
     val replyToId: String? = null,
     val groupId: String? = null,
     val failureState: MessageFailureState? = null,
+    /** Original file name for FILE rows; null for text and legacy rows. */
+    val fileName: String? = null,
+    /** Size of the stored media file in bytes; 0 when unknown. */
+    val fileSizeBytes: Long = 0L,
+    /**
+     * Total attachments expected for a grouped parent. Until that many
+     * attachment rows exist the album is incomplete (receiver parents stay
+     * QUEUED); null for singles and rows stored before this column.
+     */
+    val expectedAttachmentCount: Int? = null,
 )
 
 @Entity(
@@ -69,6 +79,12 @@ data class MessageAttachmentEntity(
     val type: DomainMessageType,
     val messageId: String? = null, // Nullable to work around KSP type inference bug
     val filePath: String,
+    /** Original file name shown on the file tile; the storage path stays internal. */
+    val fileName: String? = null,
+    /** Attachment size in bytes; 0 when unknown. */
+    val fileSizeBytes: Long = 0L,
+    /** Position inside the album; attachments render in this order. */
+    val sortOrder: Int = 0,
 )
 
 @Entity(tableName = "pending_messages")
@@ -83,6 +99,23 @@ data class PendingMessageEntity(
     var retryCount: Int = 0,
     val maxRetries: Int = 3,
     val encryptedPayload: ByteArray? = null,
+    /**
+     * Album parent message id for a grouped attachment awaiting delivery.
+     * The pending row id is the attachment payload id, so the group link,
+     * the original file name, the caption and the album position must ride
+     * on this row for the retry to rebuild the same payload.
+     */
+    val groupId: String? = null,
+    /** Original file name to put back on the wire payload when retrying. */
+    val fileName: String? = null,
+    /** Album caption for a grouped attachment retry. */
+    val caption: String? = null,
+    /** Album position for a grouped attachment retry. */
+    val attachmentIndex: Int? = null,
+    /** Local file the retry reads its bytes from (album copy or staged copy). */
+    val mediaPath: String? = null,
+    /** Total attachments in the album, restored onto the retry payload. */
+    val expectedAttachmentCount: Int? = null,
 )
 
 enum class MessageStatus {

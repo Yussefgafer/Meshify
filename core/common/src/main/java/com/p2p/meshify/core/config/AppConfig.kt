@@ -29,6 +29,13 @@ object AppConfig {
     const val BLE_REASSEMBLY_TIMEOUT_MS: Long = 30_000L
     const val BLE_SEND_TIMEOUT_MS: Long = 15_000L
 
+    // Bound for one attachment payload send before it is queued for retry.
+    const val FILE_SEND_TIMEOUT_MS: Long = 30_000L
+
+    // Maximum attachments in one grouped send; receivers reject album
+    // metadata claiming more than this.
+    const val MAX_ALBUM_ATTACHMENTS: Int = 10
+
     // Per-peer GATT write rate limit (audit item H5): bounds server-side reassembly-buffer
     // ingestion so a flooding client cannot grow reassembly state without bound. Sliding window
     // over onCharacteristicWriteRequest: at most BLE_SERVER_WRITE_RATE_LIMIT_MAX writes from a

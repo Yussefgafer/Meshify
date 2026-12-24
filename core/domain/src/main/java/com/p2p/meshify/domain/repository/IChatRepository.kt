@@ -2,6 +2,7 @@ package com.p2p.meshify.domain.repository
 
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.MessageType
+import com.p2p.meshify.domain.model.OutgoingAttachment
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.security.model.SecurityEvent
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +73,7 @@ interface IChatRepository {
         peerId: String,
         peerName: String,
         caption: String,
-        attachments: List<Pair<ByteArray, MessageType>>,
+        attachments: List<OutgoingAttachment>,
         replyToId: String? = null,
     ): Result<Unit>
 

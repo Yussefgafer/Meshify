@@ -106,6 +106,10 @@
     <string name="dialog_delete_confirm">Delete</string>
     <string name="chat_message_media_not_found">Media file not found</string>
     <string name="chat_message_file_prefix">File: </string>
+    <string name="chat_file_open_desc">Open file %1$s</string>
+    <string name="chat_file_open_failed">Could not open this file</string>
+    <string name="chat_file_size_unknown">File</string>
+    <string name="chat_album_incomplete">%1$d of %2$d</string>
     
     <!-- Chat Screen - Reply -->
     <string name="chat_reply_label">Replying to</string>

@@ -29,24 +29,24 @@ class MeshifyMigrationTest {
         )
 
     @Test
-    fun `v3 database migrates through 4 to 10 and validates`() {
+    fun `v3 database migrates through 4 to 12 and validates`() {
         // v3 is the oldest exported schema (the pre-v2 schemas were never
-        // exported). Starting here exercises 3_4, 4_5, 5_6, 6_7, 7_8, 8_9 and 9_10.
+        // exported). Starting here exercises every migration up to 11_12.
         helper.createDatabase("migrate-from-3.db", 3).close()
         helper.runMigrationsAndValidate(
             "migrate-from-3.db",
-            10,
+            12,
             true,
             *MeshifyDatabase.MIGRATIONS.drop(2).toTypedArray(),
         )
     }
 
     @Test
-    fun `v5 database migrates through 6 to 10 and validates`() {
+    fun `v5 database migrates through 6 to 12 and validates`() {
         helper.createDatabase("migrate-from-5.db", 5).close()
         helper.runMigrationsAndValidate(
             "migrate-from-5.db",
-            10,
+            12,
             true,
             *MeshifyDatabase.MIGRATIONS.drop(4).toTypedArray(),
         )
@@ -56,7 +56,7 @@ class MeshifyMigrationTest {
     fun `migration chain covers every version step without gaps`() {
         val migrations: Array<Migration> = MeshifyDatabase.MIGRATIONS
         assertEquals("chain must start at version 1", 1, migrations.first().startVersion)
-        assertEquals("chain must end at version 10", 10, migrations.last().endVersion)
+        assertEquals("chain must end at version 12", 12, migrations.last().endVersion)
         for (i in 0 until migrations.size - 1) {
             assertEquals(
                 "gap between migration ${migrations[i].startVersion}->${migrations[i].endVersion} " +

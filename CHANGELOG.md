@@ -33,12 +33,17 @@
 - [Fix] Send and reply errors use localized messages instead of internal English text with peer ids.
 - [Fix] Failed-decryption messages are visibly marked in the chat, chat list, search, reply preview, and quoted preview; Room migrations v9 and v10 add the persisted failure state.
 - [Fix] Album messages no longer crash the chat list due to a nested lazy grid.
+- [Fix] Sending attachments creates one message row per send with no duplicate Media bubbles; albums arrive grouped under one message on the recipient, single attachments fill the bubble, and album videos open the video player.
+- [Fix] File attachments keep their original name and size through staging, offline queuing and delivery, render as a tappable file tile, and open in an external viewer; internal storage names no longer appear in chat.
+- [Fix] Partially delivered albums stay visibly incomplete until every attachment arrives, failed sends no longer leave a blank queued bubble, and deleting an album or chat now removes its stored files.
 - [Fix] Opening Settings no longer crashes while the device identity is being loaded.
 - [Fix] The chat composer shows a message placeholder when empty and uses the caption placeholder only when media is staged.
 - [Fix] Discovery rows show a clean peer address or a friendly local-network label without the IPv6 zone suffix, on one line clear of the transport badge.
 - [Fix] Home swipe rows clamp the animated corner radius to zero so spring overshoot when a chat changes position no longer crashes.
 - [Fix] Home swipe-to-delete now mirrors in RTL: a rightward swipe moves the row right with the finger and reveals Delete/Close on the left, and neighbouring rows shift in the same physical direction.
 - [Fix] Inline reply notifications finalize the original message notification in place, replacing the reply spinner with the sent state or a retryable error instead of posting a second stale notice.
+- [Fix] Replies now transmit the quoted message id to the recipient in the wire metadata, so the quote renders on both devices from each side's own message row, including after retries; deleted quoted messages show the deleted placeholder instead of their text.
+- [Fix] Incoming messages no longer post a heads-up notification for the conversation currently open on screen; other chats and backgrounded delivery still notify.
 - [Perf] Device identity public keys are exported once and cached instead of serialized on every handshake.
 - [Refactor] The peer key store uses 64 striped locks so lock memory stays bounded.
 - [Refactor] Send-path exceptions now live in `:core:data`, leaving `:core:crypto` with cryptographic errors only.

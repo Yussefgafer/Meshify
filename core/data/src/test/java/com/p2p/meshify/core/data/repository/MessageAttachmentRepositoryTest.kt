@@ -3,6 +3,7 @@ package com.p2p.meshify.core.data.repository
 import com.p2p.meshify.core.data.local.dao.MessageDao
 import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.domain.model.MessageType
+import com.p2p.meshify.domain.model.OutgoingAttachment
 import com.p2p.meshify.domain.repository.IFileManager
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -73,8 +74,8 @@ class MessageAttachmentRepositoryTest {
         val result = repo.saveAttachments(
             messageId = "album1",
             attachments = listOf(
-                ByteArray(4) to MessageType.IMAGE,
-                ByteArray(8) to MessageType.VIDEO
+                OutgoingAttachment(ByteArray(4), MessageType.IMAGE, fileName = "photo.png"),
+                OutgoingAttachment(ByteArray(8), MessageType.VIDEO, fileName = "clip.mov"),
             )
         )
 
@@ -82,6 +83,13 @@ class MessageAttachmentRepositoryTest {
         val saved = result.getOrThrow()
         assertEquals(2, saved.size)
         assertEquals(listOf("album1", "album1"), saved.map { it.messageId })
+        // Original names, sizes and album order are persisted with each row.
+        assertEquals(listOf("photo.png", "clip.mov"), saved.map { it.fileName })
+        assertEquals(listOf(4L, 8L), saved.map { it.fileSizeBytes })
+        assertEquals(listOf(0, 1), saved.map { it.sortOrder })
+        // The stored extension follows the original name, not the media type.
+        coVerify { fileManager.saveMedia(eq("sent_album_album1_0.png"), any()) }
+        coVerify { fileManager.saveMedia(eq("sent_album_album1_1.mov"), any()) }
 
         // One file-save + one batched insert for the two attachments.
         coVerify(exactly = 2) { fileManager.saveMedia(any(), any()) }
@@ -92,6 +100,23 @@ class MessageAttachmentRepositoryTest {
     }
 
     @Test
+    fun saveAttachments_noDisplayName_fallsBackToTypeBasedNameAndExtension() = runTest {
+        coEvery { fileManager.saveMedia(any(), any()) } returns "/tmp/stored"
+
+        val result = repo.saveAttachments(
+            messageId = "album9",
+            attachments = listOf(
+                OutgoingAttachment(ByteArray(3), MessageType.FILE),
+                OutgoingAttachment(ByteArray(5), MessageType.VIDEO),
+            )
+        )
+
+        val saved = result.getOrThrow()
+        assertEquals(listOf("file-0.bin", "video-1.mp4"), saved.map { it.fileName })
+        coVerify { fileManager.saveMedia(eq("sent_album_album9_0.bin"), any()) }
+    }
+
+    @Test
     fun saveAttachments_fileSaveFailure_returnsFailure() = runTest {
         // First attachment saves, second fails -> whole op must fail (no partial insert).
         coEvery { fileManager.saveMedia("sent_album_album1_0.jpg", any()) } returns "/tmp/ok.jpg"
@@ -99,7 +124,10 @@ class MessageAttachmentRepositoryTest {
 
         val result = repo.saveAttachments(
             messageId = "album1",
-            attachments = listOf(ByteArray(4) to MessageType.IMAGE, ByteArray(8) to MessageType.VIDEO)
+            attachments = listOf(
+                OutgoingAttachment(ByteArray(4), MessageType.IMAGE),
+                OutgoingAttachment(ByteArray(8), MessageType.VIDEO),
+            )
         )
         assertTrue(result.isFailure)
         coVerify(exactly = 0) { messageDao.insertMessageAttachments(any()) }

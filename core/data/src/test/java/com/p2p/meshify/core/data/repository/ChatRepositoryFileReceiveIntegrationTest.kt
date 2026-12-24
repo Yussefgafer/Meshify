@@ -12,6 +12,7 @@ import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.core.network.base.TransportEvent
+import com.p2p.meshify.core.util.ForegroundChatState
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
@@ -153,6 +154,7 @@ class ChatRepositoryFileReceiveIntegrationTest {
         notificationVibrate: Boolean = false,
         existingChat: ChatEntity? = null,
         sendResult: Result<Unit> = Result.success(Unit),
+        visiblePeerId: String? = null,
     ): ReceiveHarness {
         val lan = FakeTransport("lan", sendResult)
         lan.onlinePeers.value = setOf("alice-device")
@@ -193,6 +195,10 @@ class ChatRepositoryFileReceiveIntegrationTest {
                 transactionRunner =
                     object : TransactionRunner {
                         override suspend fun <T> run(block: suspend () -> T): T = block()
+                    },
+                foregroundChatState =
+                    ForegroundChatState().also { state ->
+                        visiblePeerId?.let(state::onChatVisible)
                     },
             )
         val harness = ReceiveHarness(repo, messageDao, chatDao, fileManager, notificationHelper, lan)
@@ -276,6 +282,47 @@ class ChatRepositoryFileReceiveIntegrationTest {
             assertEquals(1, acks.size)
             assertEquals("uuid-alice", acks.single().first)
             assertEquals("ACK_file-notify", String(acks.single().second.data))
+        }
+
+    /**
+     * The chat is on screen: the file is stored and ACKed but no notification
+     * is posted over the open conversation.
+     */
+    @Test
+    fun handleFilePayload_visibleChat_storesAndAcksWithoutNotifying() =
+        runTest {
+            val h =
+                setupReceive(
+                    testScheduler,
+                    notificationsEnabled = true,
+                    visiblePeerId = "alice-device",
+                )
+
+            h.repo.handleIncomingPayload("alice-device", imagePayload(id = "file-visible"))
+
+            coVerify(exactly = 1) { h.messageDao.insertMessage(any()) }
+            verify(exactly = 0) {
+                h.notificationHelper.showMessageNotification(any(), any(), any(), any())
+            }
+            val acks = h.lan.sentPayloads.filter { it.second.type == Payload.PayloadType.SYSTEM_CONTROL }
+            assertEquals(1, acks.size)
+        }
+
+    /**
+     * A file reply carries the quoted id on the wire; the stored row restores
+     * it so the quote renders on the recipient from its own quoted row.
+     */
+    @Test
+    fun handleFilePayload_replyPayload_storesReplyMetadataOnRow() =
+        runTest {
+            val h = setupReceive(testScheduler)
+            val payload = imagePayload(id = "file-reply").copy(replyToId = "orig-7")
+
+            h.repo.handleIncomingPayload("alice-device", payload)
+
+            val inserted = mutableListOf<MessageEntity>()
+            coVerify(exactly = 1) { h.messageDao.insertMessage(capture(inserted)) }
+            assertEquals("orig-7", inserted.single().replyToId)
         }
 
     /**

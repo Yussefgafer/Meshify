@@ -74,6 +74,10 @@
     <string name="chat_message_you">أنت</string>
     <string name="chat_message_media_not_found">ملف الوسائط غير موجود</string>
     <string name="chat_message_file_prefix">ملف: </string>
+    <string name="chat_file_open_desc">فتح الملف %1$s</string>
+    <string name="chat_file_open_failed">تعذّر فتح هذا الملف</string>
+    <string name="chat_file_size_unknown">ملف</string>
+    <string name="chat_album_incomplete">%1$d من %2$d</string>
 
     <!-- Developer Screen -->
     <string name="developer_clear_data_title">مسح جميع البيانات؟</string>

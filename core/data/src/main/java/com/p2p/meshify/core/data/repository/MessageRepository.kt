@@ -92,6 +92,8 @@ class MessageRepository(
                 isFromMe = true,
                 status = MessageStatus.QUEUED,
                 replyToId = replyToId,
+                fileName = fileName,
+                fileSizeBytes = fileBytes.size.toLong(),
             )
 
         // Videos ride as PayloadType.VIDEO, everything else as FILE with the real
@@ -160,6 +162,8 @@ class MessageRepository(
                         isFromMe = true,
                         status = MessageStatus.QUEUED,
                         replyToId = replyToId,
+                        fileName = file.name,
+                        fileSizeBytes = fileSize,
                     )
 
                 // Save chat + message atomically in a single transaction
@@ -222,6 +226,7 @@ class MessageRepository(
                         data = fileBytes,
                         mediaType = fileType.name,
                         fileName = file.name,
+                        replyToId = message.replyToId,
                     )
 
                 // Send payload with timeout
@@ -346,6 +351,7 @@ class MessageRepository(
                         data = data,
                         mediaType = if (payloadType == Payload.PayloadType.TEXT) null else message.type.name,
                         fileName = if (payloadType == Payload.PayloadType.TEXT) null else fileName,
+                        replyToId = message.replyToId,
                     )
 
                 Logger.d("MessageRepository -> Updating message status to SENDING")
@@ -407,8 +413,9 @@ class MessageRepository(
         content: String,
         stagePayload: (suspend () -> String?)?,
     ) {
+        var stagedPath: String? = null
         if (stagePayload != null) {
-            val stagedPath = stagePayload()
+            stagedPath = stagePayload()
             if (stagedPath != null) {
                 // Upsert so the retry path reads mediaPath from the message row
                 messageDao.insertMessage(message.copy(mediaPath = stagedPath))
@@ -426,6 +433,8 @@ class MessageRepository(
                 recipientName = recipientName,
                 content = content,
                 type = message.type,
+                fileName = message.fileName,
+                mediaPath = stagedPath,
             ),
         )
     }

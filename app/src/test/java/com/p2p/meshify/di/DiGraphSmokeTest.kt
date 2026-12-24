@@ -112,6 +112,7 @@ class DiGraphSmokeTest {
                 messageCipher = messageCipher,
                 peerPublicKeyStore = peerPublicKeyStore,
                 deviceIdentity = deviceIdentity,
+                foregroundChatState = RepositoryModule.provideForegroundChatState(),
             )
         val iChatRepository: IChatRepository =
             RepositoryModule.provideChatRepositoryAsInterface(chatRepository)

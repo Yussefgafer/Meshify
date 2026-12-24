@@ -500,4 +500,321 @@ class PendingMessageRepositoryTest {
                 temp.delete()
             }
         }
+
+    /**
+     * A queued generic file retry must restore the original file name on the
+     * wire instead of sending a null name that forces a ".bin" fallback.
+     */
+    @Test
+    fun retryPendingMessages_fileRetry_restoresOriginalFileName() =
+        runTest {
+            val temp =
+                java.io.File
+                    .createTempFile("staged", ".txt")
+                    .apply { writeBytes("hello".toByteArray()) }
+            try {
+                val pm =
+                    PendingMessageEntity(
+                        id = "m-file",
+                        recipientId = "peerA",
+                        recipientName = "Bob",
+                        content = "meshify-test-doc.txt",
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_000L,
+                        status = MessageStatus.QUEUED,
+                        fileName = "meshify-test-doc.txt",
+                        mediaPath = temp.absolutePath,
+                    )
+                val msg =
+                    MessageEntity(
+                        id = "m-file",
+                        chatId = "peerA",
+                        senderId = "me",
+                        text = "meshify-test-doc.txt",
+                        mediaPath = temp.absolutePath,
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_000L,
+                        isFromMe = true,
+                        status = MessageStatus.FAILED,
+                        fileName = "meshify-test-doc.txt",
+                        fileSizeBytes = 5L,
+                    )
+                val lan = FakeTransport("lan")
+                val s =
+                    setup(testScheduler, lan, pendingList = listOf(pm), messagesById = mapOf(msg.id to msg))
+
+                val result = s.repo.retryPendingMessages("peerA")
+
+                assertTrue(result.isSuccess)
+                val payload = lan.sentPayloads.single()
+                assertEquals("meshify-test-doc.txt", payload.fileName)
+                assertEquals("FILE", payload.mediaType)
+            } finally {
+                temp.delete()
+            }
+        }
+
+    /**
+     * A queued album attachment retries as its own payload (id = pending id)
+     * carrying the group id, caption, index and original name, reading bytes
+     * from the stored album file. Delivering the last queued attachment of
+     * the group marks the parent SENT.
+     */
+    @Test
+    fun retryPendingMessages_groupedAttachment_retriesWithGroupMetadataAndMarksParentSent() =
+        runTest {
+            val temp =
+                java.io.File
+                    .createTempFile("album", ".txt")
+                    .apply { writeBytes("notes".toByteArray()) }
+            try {
+                val parent =
+                    MessageEntity(
+                        id = "album-1",
+                        chatId = "peerA",
+                        senderId = "me",
+                        text = "Docs",
+                        mediaPath = null,
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_000L,
+                        isFromMe = true,
+                        status = MessageStatus.QUEUED,
+                        groupId = "album-1",
+                    )
+                val pm =
+                    PendingMessageEntity(
+                        id = "payload-7",
+                        recipientId = "peerA",
+                        recipientName = "Bob",
+                        content = "Docs",
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_001L,
+                        status = MessageStatus.QUEUED,
+                        groupId = "album-1",
+                        fileName = "notes.txt",
+                        caption = "Docs",
+                        attachmentIndex = 1,
+                        mediaPath = temp.absolutePath,
+                        expectedAttachmentCount = 2,
+                    )
+                val lan = FakeTransport("lan")
+                val s =
+                    setup(testScheduler, lan, pendingList = listOf(pm), messagesById = mapOf(parent.id to parent))
+
+                val result = s.repo.retryPendingMessages("peerA")
+
+                assertTrue(result.isSuccess)
+                val payload = lan.sentPayloads.single()
+                assertEquals("payload-7", payload.id)
+                assertEquals("album-1", payload.groupId)
+                assertEquals("Docs", payload.caption)
+                assertEquals(1, payload.attachmentIndex)
+                assertEquals(2, payload.attachmentCount)
+                assertEquals("notes.txt", payload.fileName)
+                assertEquals("FILE", payload.mediaType)
+                assertEquals(parent.timestamp, payload.timestamp)
+                assertEquals("me", payload.senderId)
+                coVerify(exactly = 1) { s.messageDao.updateMessageStatus("album-1", MessageStatus.SENT) }
+                coVerify(exactly = 1) { s.pendingDao.deleteById("payload-7") }
+            } finally {
+                temp.delete()
+            }
+        }
+
+    /**
+     * When a sibling attachment already failed permanently (parent FAILED,
+     * its pending row gone), draining the queue with a later success must
+     * not flip the partial album to SENT.
+     */
+    @Test
+    fun retryPendingMessages_groupedAttachment_parentFailedStaysFailedWhenQueueDrains() =
+        runTest {
+            val temp =
+                java.io.File
+                    .createTempFile("album", ".txt")
+                    .apply { writeBytes("notes".toByteArray()) }
+            try {
+                val parent =
+                    MessageEntity(
+                        id = "album-2",
+                        chatId = "peerA",
+                        senderId = "me",
+                        text = "Docs",
+                        mediaPath = null,
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_000L,
+                        isFromMe = true,
+                        status = MessageStatus.FAILED,
+                        groupId = "album-2",
+                        expectedAttachmentCount = 2,
+                    )
+                val pm =
+                    PendingMessageEntity(
+                        id = "payload-8",
+                        recipientId = "peerA",
+                        recipientName = "Bob",
+                        content = "Docs",
+                        type = MessageType.FILE,
+                        timestamp = 1_700_000_000_001L,
+                        status = MessageStatus.QUEUED,
+                        groupId = "album-2",
+                        fileName = "notes.txt",
+                        caption = "Docs",
+                        attachmentIndex = 1,
+                        mediaPath = temp.absolutePath,
+                        expectedAttachmentCount = 2,
+                    )
+                val lan = FakeTransport("lan")
+                val s =
+                    setup(testScheduler, lan, pendingList = listOf(pm), messagesById = mapOf(parent.id to parent))
+
+                val result = s.repo.retryPendingMessages("peerA")
+
+                assertTrue(result.isSuccess)
+                assertEquals(1, lan.sentPayloads.size)
+                coVerify(exactly = 0) { s.messageDao.updateMessageStatus("album-2", MessageStatus.SENT) }
+            } finally {
+                temp.delete()
+            }
+        }
+
+    /**
+     * A user-driven single retry (cleanupOnGiveUp=false) whose album file is
+     * missing must keep its pending row and leave the parent status alone,
+     * so a later retry can still deliver it.
+     */
+    @Test
+    fun retrySingleMessage_groupedMissingFile_keepsPendingRowAndParentStatus() =
+        runTest {
+            val parent =
+                MessageEntity(
+                    id = "album-3",
+                    chatId = "peerA",
+                    senderId = "me",
+                    text = null,
+                    mediaPath = null,
+                    type = MessageType.IMAGE,
+                    timestamp = 1_700_000_000_000L,
+                    isFromMe = true,
+                    status = MessageStatus.FAILED,
+                    groupId = "album-3",
+                    expectedAttachmentCount = 1,
+                )
+            val pm =
+                PendingMessageEntity(
+                    id = "payload-9",
+                    recipientId = "peerA",
+                    recipientName = "Bob",
+                    content = "[Album]",
+                    type = MessageType.IMAGE,
+                    timestamp = 1_700_000_000_000L,
+                    status = MessageStatus.QUEUED,
+                    groupId = "album-3",
+                    fileName = "gone.jpg",
+                    attachmentIndex = 0,
+                    mediaPath = "/nonexistent/gone.jpg",
+                    expectedAttachmentCount = 1,
+                )
+            val s =
+                setup(
+                    testScheduler,
+                    FakeTransport("lan"),
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(parent.id to parent),
+                )
+
+            val result = s.repo.retrySingleMessage("payload-9")
+
+            assertTrue(result.isFailure)
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+        }
+
+    /**
+     * A user-driven single retry keeps its queue entry and FAILED row when
+     * the message has no recoverable media path, matching the grouped path:
+     * the bounded auto-retry cleanup must not run under cleanupOnGiveUp=false.
+     */
+    @Test
+    fun retrySingleMessage_genericNoMediaPath_keepsPendingRowAndParentStatus() =
+        runTest {
+            val pm =
+                PendingMessageEntity(
+                    id = "m-nopath",
+                    recipientId = "peerA",
+                    recipientName = "Bob",
+                    content = "photo.jpg",
+                    type = MessageType.IMAGE,
+                    timestamp = 1_700_000_000_000L,
+                    status = MessageStatus.QUEUED,
+                    fileName = "photo.jpg",
+                )
+            val msg =
+                MessageEntity(
+                    id = "m-nopath",
+                    chatId = "peerA",
+                    senderId = "me",
+                    text = "photo.jpg",
+                    mediaPath = null,
+                    type = MessageType.IMAGE,
+                    timestamp = 1_700_000_000_000L,
+                    isFromMe = true,
+                    status = MessageStatus.FAILED,
+                )
+            val s =
+                setup(testScheduler, FakeTransport("lan"), pendingList = listOf(pm), messagesById = mapOf(msg.id to msg))
+
+            val result = s.repo.retrySingleMessage("m-nopath")
+
+            assertTrue(result.isFailure)
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+        }
+
+    /**
+     * Same contract for an empty staged file: a manual retry refuses the
+     * empty payload but keeps the pending row, the parent status and the
+     * staged file intact for a later retry.
+     */
+    @Test
+    fun retrySingleMessage_genericEmptyFile_keepsPendingRowAndParentStatus() =
+        runTest {
+            val temp = java.io.File.createTempFile("empty", ".jpg")
+            try {
+                val pm =
+                    PendingMessageEntity(
+                        id = "m-empty",
+                        recipientId = "peerA",
+                        recipientName = "Bob",
+                        content = "photo.jpg",
+                        type = MessageType.IMAGE,
+                        timestamp = 1_700_000_000_000L,
+                        status = MessageStatus.QUEUED,
+                        fileName = "photo.jpg",
+                        mediaPath = temp.absolutePath,
+                    )
+                val msg =
+                    MessageEntity(
+                        id = "m-empty",
+                        chatId = "peerA",
+                        senderId = "me",
+                        text = "photo.jpg",
+                        mediaPath = temp.absolutePath,
+                        type = MessageType.IMAGE,
+                        timestamp = 1_700_000_000_000L,
+                        isFromMe = true,
+                        status = MessageStatus.FAILED,
+                    )
+                val s =
+                    setup(testScheduler, FakeTransport("lan"), pendingList = listOf(pm), messagesById = mapOf(msg.id to msg))
+
+                val result = s.repo.retrySingleMessage("m-empty")
+
+                assertTrue(result.isFailure)
+                coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+                coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+            } finally {
+                temp.delete()
+            }
+        }
 }

@@ -183,6 +183,18 @@ class MeshifyDatabaseTest {
     }
 
     @Test
+    fun `MIGRATION_10_11 has correct version bounds`() {
+        assertEquals(10, MeshifyDatabase.MIGRATION_10_11.startVersion)
+        assertEquals(11, MeshifyDatabase.MIGRATION_10_11.endVersion)
+    }
+
+    @Test
+    fun `MIGRATION_11_12 has correct version bounds`() {
+        assertEquals(11, MeshifyDatabase.MIGRATION_11_12.startVersion)
+        assertEquals(12, MeshifyDatabase.MIGRATION_11_12.endVersion)
+    }
+
+    @Test
     fun `runInTransaction executes block`() {
         val database = newInMemoryDb()
         var executed = false

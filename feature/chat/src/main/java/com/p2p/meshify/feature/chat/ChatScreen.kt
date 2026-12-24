@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,16 +83,21 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.ui.components.FullImageViewer
+import com.p2p.meshify.core.ui.components.FullVideoViewer
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
+import com.p2p.meshify.core.util.ForegroundChatState
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.feature.chat.components.BackConfirmationDialog
 import com.p2p.meshify.feature.chat.components.ChatContextMenu
@@ -128,6 +134,42 @@ private suspend fun androidx.compose.foundation.lazy.LazyListState.animateScroll
     }
 }
 
+/**
+ * Opens a stored attachment file with an external viewer through the app's
+ * FileProvider. Returns false when the file is missing or no installed app
+ * can handle its type, so the caller can surface a localized message
+ * instead of failing silently.
+ */
+internal fun openAttachmentFile(context: android.content.Context, filePath: String): Boolean {
+    val file = File(filePath)
+    if (!file.exists()) return false
+    return try {
+        val uri =
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+        val extension = file.extension.lowercase()
+        val mimeType =
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                ?: "*/*"
+        val intent =
+            android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        context.startActivity(android.content.Intent.createChooser(intent, null))
+        true
+    } catch (e: android.content.ActivityNotFoundException) {
+        com.p2p.meshify.core.util.Logger.w("ChatScreen -> No viewer for attachment: $filePath")
+        false
+    } catch (e: Exception) {
+        com.p2p.meshify.core.util.Logger.w("ChatScreen -> Could not open attachment $filePath: ${e.message}")
+        false
+    }
+}
+
 /** Returns the text left after removing the sent prefix, or null if it is not a prefix. */
 internal fun stripSentPrefix(
     current: String,
@@ -157,6 +199,9 @@ internal fun stripSentPrefix(
  * @param viewModel ChatViewModel providing state and business logic
  * @param peerId ID of the chat peer
  * @param peerName Display name of the chat peer
+ * @param foregroundChatState Visible-chat state shared with the repository;
+ *   production passes the DI-bound instance, previews/tests default to the
+ *   shared one
  * @param onBackClick Callback invoked when the user navigates back
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -165,6 +210,7 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     peerId: String,
     peerName: String,
+    foregroundChatState: ForegroundChatState = ForegroundChatState.shared,
     onBackClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -174,12 +220,31 @@ fun ChatScreen(
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    // Suppress heads-up notifications for this conversation while it is on
+    // screen: the back-stack entry lifecycle pauses with the app, so the mark
+    // clears on backgrounding and on navigating away.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, peerId, foregroundChatState) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> foregroundChatState.onChatVisible(peerId)
+                Lifecycle.Event.ON_PAUSE -> foregroundChatState.onChatHidden(peerId)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            foregroundChatState.onChatHidden(peerId)
+        }
+    }
     val listState = rememberLazyListState()
     val searchFocusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboardManager.current
     var menuMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     var selectedFullImage by remember { mutableStateOf<String?>(null) }
+    var selectedVideoPath by remember { mutableStateOf<String?>(null) }
 
     // Stored reaction values are the existing emoji protocol strings; the
     // visible labels come from resources so TalkBack reads a localized name.
@@ -264,8 +329,12 @@ fun ChatScreen(
     // File existence is resolved once per message window off the main thread;
     // doing File.exists() inside a bubble recomposes it on every scroll frame.
     var mediaAvailability by remember { mutableStateOf(emptyMap<String, Boolean>()) }
-    LaunchedEffect(uiState.messages) {
-        val paths = uiState.messages.mapNotNull { it.mediaPath }.distinct()
+    LaunchedEffect(uiState.messages, uiState.attachmentsByGroupId) {
+        val paths =
+            (
+                uiState.messages.mapNotNull { it.mediaPath } +
+                    uiState.attachmentsByGroupId.values.flatMap { attachments -> attachments.map { it.filePath } }
+            ).distinct()
         mediaAvailability =
             if (paths.isEmpty()) {
                 emptyMap()
@@ -298,6 +367,8 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val retryLabel = stringResource(R.string.notification_action_retry)
+    // Shared by the full video viewer and inline video playback failures.
+    val fileOpenFailedLabel = stringResource(R.string.chat_file_open_failed)
     // Hoisted: LaunchedEffect's block is suspend, not @Composable.
     val undoCount = uiState.pendingUndoDelete?.count ?: 1
     val undoSingleText = stringResource(R.string.chat_delete_undo_single)
@@ -491,15 +562,20 @@ fun ChatScreen(
         pendingDeleteAction != null ||
             menuMessage != null ||
             selectedFullImage != null ||
+            selectedVideoPath != null ||
             showBackConfirmationDialog ||
             uiState.pendingKeyChange
     BackHandler(enabled = !hasOverlay) { requestBack() }
 
-    // The full-image viewer is a full-screen Box, not a Dialog: it does not
-    // consume system back on its own. Give it its own handler so back closes
-    // the image instead of being swallowed by the disabled screen handler.
+    // The full-image and full-video viewers are full-screen Boxes, not
+    // Dialogs: they do not consume system back on their own. Give each its
+    // own handler so back closes the viewer instead of being swallowed by
+    // the disabled screen handler.
     BackHandler(enabled = selectedFullImage != null) {
         selectedFullImage = null
+    }
+    BackHandler(enabled = selectedVideoPath != null) {
+        selectedVideoPath = null
     }
 
     Scaffold(
@@ -820,6 +896,19 @@ fun ChatScreen(
                             haptics.perform(HapticPattern.Pop)
                             selectedFullImage = imagePath
                         },
+                        onVideoClick = { videoPath ->
+                            haptics.perform(HapticPattern.Pop)
+                            selectedVideoPath = videoPath
+                        },
+                        onVideoError = {
+                            scope.launch { snackbarHostState.showSnackbar(fileOpenFailedLabel) }
+                        },
+                        onFileClick = { filePath ->
+                            haptics.perform(HapticPattern.Pop)
+                            if (!openAttachmentFile(context, filePath)) {
+                                scope.launch { snackbarHostState.showSnackbar(fileOpenFailedLabel) }
+                            }
+                        },
                         onReaction = { messageId, reaction ->
                             haptics.perform(HapticPattern.Tick)
                             viewModel.addReaction(messageId, reaction)
@@ -877,6 +966,20 @@ fun ChatScreen(
     // Full Image Viewer
     selectedFullImage?.let { imagePath ->
         FullImageViewer(imagePath) { selectedFullImage = null }
+    }
+
+    // Full Video Viewer: album videos open here, never the image viewer.
+    // A missing file or playback error dismisses with the same localized
+    // failure message as a failed file open, instead of a black screen.
+    selectedVideoPath?.let { videoPath ->
+        FullVideoViewer(
+            videoPath = videoPath,
+            onDismiss = { selectedVideoPath = null },
+            onError = {
+                selectedVideoPath = null
+                scope.launch { snackbarHostState.showSnackbar(fileOpenFailedLabel) }
+            },
+        )
     }
 
     // Back Confirmation Dialog

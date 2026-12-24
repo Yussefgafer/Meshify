@@ -19,6 +19,7 @@ import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.TransportEvent
+import com.p2p.meshify.core.util.ForegroundChatState
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.core.util.Logger
 import javax.inject.Provider
@@ -47,6 +48,8 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
     }
 
     @Inject lateinit var chatRepository: ChatRepositoryImpl
+
+    @Inject lateinit var foregroundChatState: ForegroundChatState
     @Inject lateinit var transportManager: TransportManager
     @Inject lateinit var settingsRepository: ISettingsRepository
     @Inject lateinit var wifiStateChecker: WifiStateChecker

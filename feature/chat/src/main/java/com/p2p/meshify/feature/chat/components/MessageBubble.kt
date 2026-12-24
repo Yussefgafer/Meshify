@@ -100,10 +100,18 @@ fun MessageBubble(
     transportType: TransportType? = null,
     /** Resolved once by the screen off the main thread; see ChatScreen's IO pass. */
     mediaAvailable: Boolean = true,
+    /** Per-attachment-path availability for album items; see ChatScreen's IO pass. */
+    attachmentAvailability: Map<String, Boolean> = emptyMap(),
     onClick: (Rect) -> Unit = {},
     onLongClick: (Rect) -> Unit,
     onImageClick: (String) -> Unit,
     onReactionClick: (String?) -> Unit,
+    /** Video attachments open the video player, never the image viewer. */
+    onVideoClick: (String) -> Unit = {},
+    /** Inline video playback failures surface user feedback instead of a blank player. */
+    onVideoError: () -> Unit = {},
+    /** File attachments open the stored file instead of rendering plain text. */
+    onFileClick: (String) -> Unit = {},
     /** Transient highlight after a jump from search; a token color change, not an alpha jump. */
     isJumpHighlighted: Boolean = false,
     onCancelUpload: (String) -> Unit,
@@ -180,11 +188,16 @@ fun MessageBubble(
                         )
                     } else {
                         if (message.replyToId != null) {
+                            // A deleted quote must not resurrect its text, and a
+                            // blank caption on media reads as the media label,
+                            // never an empty quote header.
                             val quoteText =
                                 when {
-                                    replyMessage?.text != null -> replyMessage.text ?: ""
-                                    replyMessage != null -> stringResource(R.string.chat_reply_media)
-                                    else -> stringResource(R.string.chat_reply_unavailable)
+                                    replyMessage == null -> stringResource(R.string.chat_reply_unavailable)
+                                    replyMessage.isDeletedForMe || replyMessage.isDeletedForEveryone ->
+                                        stringResource(R.string.chat_message_deleted)
+                                    !replyMessage.text.isNullOrBlank() -> replyMessage.text ?: ""
+                                    else -> stringResource(R.string.chat_reply_media)
                                 }
                             Surface(
                                 color = contentColor.copy(alpha = AppConfig.ChatUi.QUOTE_SURFACE_ALPHA),
@@ -222,9 +235,11 @@ fun MessageBubble(
                         if (attachments.isNotEmpty()) {
                             if (message.text != null) Spacer(Modifier.height(MeshifyDesignSystem.Spacing.Xs))
                             AlbumMediaGrid(
-                                attachments = attachments.map { it.toAttachmentUiModel() },
+                                attachments = attachments.map { it.toAttachmentUiModel(attachmentAvailability) },
                                 caption = null,
                                 onImageClick = onImageClick,
+                                onVideoClick = onVideoClick,
+                                onFileClick = onFileClick,
                             )
                         } else {
                             // Single media (legacy support)
@@ -256,13 +271,20 @@ fun MessageBubble(
                                                         .width(AppConfig.ChatUi.VIDEO_WIDTH_DP.dp)
                                                         .height(AppConfig.ChatUi.VIDEO_HEIGHT_DP.dp)
                                                         .clip(MeshifyDesignSystem.Shapes.CardSmall),
+                                                onPlayerError = onVideoError,
                                             )
                                         }
 
                                         else -> {
-                                            Text(
-                                                stringResource(R.string.chat_message_file_prefix) + File(path).name,
-                                                style = MaterialTheme.typography.bodySmall,
+                                            com.p2p.meshify.core.ui.components.FileAttachmentTile(
+                                                fileName = message.fileName ?: fallbackStoredFileName(path),
+                                                fileSizeBytes =
+                                                    if (message.fileSizeBytes > 0L) {
+                                                        message.fileSizeBytes
+                                                    } else {
+                                                        File(path).length()
+                                                    },
+                                                onClick = { onFileClick(path) },
                                             )
                                         }
                                     }
@@ -346,6 +368,17 @@ fun MessageBubble(
                                 .align(Alignment.End)
                                 .padding(top = MeshifyDesignSystem.Spacing.Xxs),
                     ) {
+                        // A partially delivered album stays visibly incomplete
+                        // until every expected attachment has arrived.
+                        val expectedCount = message.expectedAttachmentCount
+                        if (message.groupId != null && expectedCount != null && attachments.size < expectedCount) {
+                            Text(
+                                text = stringResource(R.string.chat_album_incomplete, attachments.size, expectedCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = contentColor.copy(alpha = AppConfig.ChatUi.TIMESTAMP_ALPHA),
+                            )
+                            Spacer(Modifier.width(AppConfig.ChatUi.STATUS_GAP_DP.dp))
+                        }
                         Text(
                             text =
                                 com.p2p.meshify.core.common.util
@@ -517,9 +550,20 @@ private fun TransportTypeIcon(
  * Maps a [MessageAttachmentEntity] to an [AttachmentUiModel] for use in UI components
  * that should not depend on data-layer entities directly.
  */
-private fun MessageAttachmentEntity.toAttachmentUiModel() =
+private fun MessageAttachmentEntity.toAttachmentUiModel(availability: Map<String, Boolean> = emptyMap()) =
     AttachmentUiModel(
         id = id,
         type = type,
         filePath = filePath,
+        fileName = fileName,
+        fileSizeBytes = fileSizeBytes,
+        available = availability[filePath] ?: true,
     )
+
+/**
+ * Last-resort display name for single-file rows stored before original names
+ * were kept: users see the name embedded after the internal storage prefix,
+ * never the full `sent_...`/`received_...` storage name.
+ */
+private fun fallbackStoredFileName(path: String): String =
+    com.p2p.meshify.core.ui.model.displayNameFromStoredPath(path)

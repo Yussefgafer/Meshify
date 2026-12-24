@@ -224,6 +224,32 @@ class PendingMessageRetryIntegrationTest {
         }
 
     /**
+     * A queued reply keeps the quoted id across the retry: the stored row
+     * carries replyToId, so the redelivered payload renders the quote on the
+     * recipient exactly like the first attempt would have.
+     */
+    @Test
+    fun retrySingleMessage_replyQueued_redeliversWithReplyMetadata() =
+        runTest {
+            val lan = FakeTransport("lan", sendResult = Result.success(Unit))
+            val (pm, msg) = textPending()
+            val replyMsg = msg.copy(replyToId = "orig-3")
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(replyMsg.id to replyMsg),
+                )
+
+            val result = s.repo.retrySingleMessage("msg1")
+
+            assertTrue(result.isSuccess)
+            val wire = lan.sentPayloads.single()
+            assertEquals("orig-3", wire.replyToId)
+        }
+
+    /**
      * No transport can carry the peer: the batch gives up, the row lands on
      * FAILED, and the queue entry stays so the next handshake's auto-retry can
      * still deliver it. The give-up path waits out the real exponential backoff

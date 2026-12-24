@@ -235,6 +235,111 @@ class ChatComponentsTest {
         rule.onNodeWithText("Reply text").assertIsDisplayed()
     }
 
+    @Test fun `MessageBubble with deleted quoted message shows deleted placeholder not its text`() {
+        val reply =
+            MessageEntity(
+                id = "r1",
+                chatId = "c",
+                senderId = "peer",
+                text = "Original",
+                timestamp = 0,
+                isFromMe = false,
+                isDeletedForMe = true,
+            )
+        val msg =
+            MessageEntity(id = "m1", chatId = "c", senderId = "me", text = "Reply text", timestamp = 0, isFromMe = true, replyToId = "r1")
+        rule.setContent {
+            DxTestThemeChat {
+                MessageBubble(
+                    message = msg,
+                    replyMessage = reply,
+                    attachments = emptyList(),
+                    peerName = "P",
+                    onLongClick = { _ -> },
+                    onImageClick = {},
+                    onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
+                )
+            }
+        }
+        rule.onNodeWithText("This message was deleted").assertIsDisplayed()
+        rule.onNodeWithText("Original").assertDoesNotExist()
+        rule.onNodeWithText("Reply text").assertIsDisplayed()
+    }
+
+    @Test fun `MessageList prefers fresh deleted quoted row over stale cached reply copy`() {
+        // The fresh in-window row is soft-deleted; replyById still caches the
+        // pre-delete copy. The quote must show the deleted placeholder, never
+        // the stale cached text.
+        val freshDeleted =
+            MessageEntity(
+                id = "r1",
+                chatId = "c",
+                senderId = "peer",
+                text = "Original",
+                timestamp = 0,
+                isFromMe = false,
+                isDeletedForMe = true,
+            )
+        val staleCached =
+            MessageEntity(id = "r1", chatId = "c", senderId = "peer", text = "Original", timestamp = 0, isFromMe = false)
+        val msg =
+            MessageEntity(id = "m1", chatId = "c", senderId = "me", text = "Reply text", timestamp = 1, isFromMe = true, replyToId = "r1")
+        rule.setContent {
+            DxTestThemeChat {
+                MessageList(
+                    attachmentsByGroupId = emptyMap(),
+                    replyById = mapOf("r1" to staleCached),
+                    messages = listOf(freshDeleted, msg),
+                    isLoading = false,
+                    selectedMessages = emptySet(),
+                    uploadProgressMap = emptyMap(),
+                    transportUsed = emptyMap(),
+                    peerName = "P",
+                    onLongClick = { _, _ -> },
+                    onClick = { _, _ -> },
+                    onImageClick = {},
+                    onReaction = { _: String, _: String? -> },
+                    onCancelUpload = {},
+                )
+            }
+        }
+        rule.onNodeWithText("This message was deleted").assertIsDisplayed()
+        rule.onNodeWithText("Original").assertDoesNotExist()
+        rule.onNodeWithText("Reply text").assertIsDisplayed()
+    }
+
+    @Test fun `MessageBubble with blank quoted media caption shows media label`() {
+        val reply =
+            MessageEntity(
+                id = "r1",
+                chatId = "c",
+                senderId = "peer",
+                text = "  ",
+                timestamp = 0,
+                isFromMe = false,
+                type = com.p2p.meshify.domain.model.MessageType.IMAGE,
+            )
+        val msg =
+            MessageEntity(id = "m1", chatId = "c", senderId = "me", text = "Reply text", timestamp = 0, isFromMe = true, replyToId = "r1")
+        rule.setContent {
+            DxTestThemeChat {
+                MessageBubble(
+                    message = msg,
+                    replyMessage = reply,
+                    attachments = emptyList(),
+                    peerName = "P",
+                    onLongClick = { _ -> },
+                    onImageClick = {},
+                    onReactionClick = { _: String? -> },
+                    onCancelUpload = {},
+                )
+            }
+        }
+        rule.onNodeWithText("Media").assertIsDisplayed()
+        rule.onNodeWithText("Reply text").assertIsDisplayed()
+    }
+
     @Test fun `ReplyIndicator hidden when null`() {
         rule.setContent { DxTestThemeChat { ReplyIndicator(replyTo = null, onDismissClick = {}) } }
         rule.onNodeWithText("Replying to").assertDoesNotExist()
