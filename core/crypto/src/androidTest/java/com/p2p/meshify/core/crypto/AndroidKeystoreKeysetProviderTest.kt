@@ -18,10 +18,9 @@ import org.junit.runner.RunWith
  * On-device tests for the production [AndroidKeystoreKeysetProvider] identity.
  *
  * A second [DeviceIdentity] backed by a fresh [AndroidKeystoreKeysetProvider]
- * re-reads SharedPreferences and the Android Keystore master key from scratch,
- * which is exactly what a new process does after a restart: all state lives in
- * SharedPreferences plus the Keystore master key, so instance A to instance B
- * is the persistence proof for a process restart.
+ * re-reads SharedPreferences and the Android Keystore master key from scratch.
+ * This covers storage reloads; the app's host-driven process-death suite covers
+ * identity persistence across an actual force-stop and fresh process.
  */
 @RunWith(AndroidJUnit4::class)
 class AndroidKeystoreKeysetProviderTest {
@@ -70,6 +69,31 @@ class AndroidKeystoreKeysetProviderTest {
                 .getPrimitive(HybridDecrypt::class.java)
                 .decrypt(ciphertext, ByteArray(0))
         assertArrayEquals(plaintext, decrypted)
+    }
+
+    @Test
+    fun corruptedEncryptionPreferences_preserveSigningIdentityWithoutRegeneration() {
+        val valid = createIdentity()
+        val signingPublicKey = valid.signingPublicKeyBase64
+
+        corruptStoredKeyset(
+            prefFileName = AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY,
+            prefKey = AndroidKeystoreKeysetProvider.KEYSET_PREF_NAME,
+        )
+
+        val corrupted = createIdentity()
+        assertThrows(KeystoreUnavailableException::class.java) { corrupted.publicKeyBase64 }
+
+        val signingOnly = createIdentity()
+        assertEquals(signingPublicKey, signingOnly.signingPublicKeyBase64)
+        assertEquals(
+            CORRUPTED_KEYSET_VALUE,
+            context
+                .getSharedPreferences(
+                    AndroidKeystoreKeysetProvider.KEYSET_PREF_KEY,
+                    Context.MODE_PRIVATE,
+                ).getString(AndroidKeystoreKeysetProvider.KEYSET_PREF_NAME, null),
+        )
     }
 
     @Test

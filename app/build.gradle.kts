@@ -198,6 +198,7 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.tink)
     androidTestImplementation(libs.hilt.android.testing)
     androidTestImplementation(project(":core:testing:android"))
     kspAndroidTest(libs.hilt.compiler)
