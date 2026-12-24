@@ -514,13 +514,20 @@ fun ChatScreen(
     }
 
     // Pagination trigger: near the top of the loaded window, fetch the next older page.
+    // The loading and history flags are read inside snapshotFlow so the collector
+    // sees their current values instead of the ones captured at first composition.
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { index ->
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                uiState.isLoading,
+                uiState.hasNoMoreHistory,
+            )
+        }.distinctUntilChanged()
+            .collect { (index, isLoading, hasNoMoreHistory) ->
                 if (
-                    !uiState.isLoading &&
-                    !uiState.hasNoMoreHistory &&
+                    !isLoading &&
+                    !hasNoMoreHistory &&
                     index <= AppConfig.ChatUi.PAGINATION_TRIGGER_INDEX
                 ) {
                     viewModel.loadOlderMessages()
@@ -1098,18 +1105,28 @@ private fun SearchResultsList(
 }
 
 /** Builds the highlighted text outside composition-time loops. */
-private fun buildHighlightedText(
+internal fun buildHighlightedText(
     text: String,
     query: String,
     highlightColor: Color,
 ): AnnotatedString {
     if (query.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
-        val lowerText = text.lowercase()
-        val lowerQuery = query.lowercase()
+        // Scan the original text with equal-length case-insensitive matches.
+        // Lowercasing copies first would misalign indices when case folding
+        // changes length, as the dotted capital I does, and crash on substring.
         var startIndex = 0
         while (startIndex < text.length) {
-            val matchIndex = lowerText.indexOf(lowerQuery, startIndex)
+            var matchIndex = -1
+            var candidate = startIndex
+            val lastCandidate = text.length - query.length
+            while (candidate <= lastCandidate) {
+                if (text.regionMatches(candidate, query, 0, query.length, true)) {
+                    matchIndex = candidate
+                    break
+                }
+                candidate++
+            }
             if (matchIndex == -1) {
                 append(text.substring(startIndex))
                 break

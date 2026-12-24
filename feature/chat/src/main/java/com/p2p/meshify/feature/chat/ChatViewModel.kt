@@ -361,6 +361,10 @@ class ChatViewModel
                         @Suppress("REDUNDANT_ELSE_IN_WHEN")
                         when (event.type) {
                             SecurityEvent.EventType.MESSAGE_SEND_FAILED -> {
+                                if (event.timestampNanos < createdAtNanos) {
+                                    Logger.w("ChatViewModel -> Ignoring a replayed message send failure: ${event.messageId}")
+                                    return@collect
+                                }
                                 _uiState.update {
                                     it.copy(
                                         sendError =
@@ -695,22 +699,34 @@ class ChatViewModel
 
                     // Record transport type for the newly sent message.
                     // The repository insert is synchronous (suspend), so the message is already in the DB.
-                    val currentMessages = chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE).first()
-                    val lastSentMessage = currentMessages.firstOrNull { it.isFromMe } // window is DESC — newest first
-                    if (lastSentMessage != null) {
-                        _uiState.update { currentState ->
-                            val updated = currentState.transportUsed + (lastSentMessage.id to transportType)
-                            // Cap map size to prevent unbounded growth
-                            val capped =
-                                if (updated.size > TRANSPORT_HISTORY_MAX_SIZE) {
-                                    // Keep only the most recent entries by dropping oldest
-                                    updated.toList().takeLast(TRANSPORT_HISTORY_MAX_SIZE).toMap()
-                                } else {
-                                    updated
-                                }
-                            currentState.copy(transportUsed = capped)
+                    // This label is cosmetic metadata for a send that already
+                    // succeeded: a failed read here must only be logged, never
+                    // reach the send catch (which would restore the sent text
+                    // as if the send had failed) or its failed-message lookup.
+                    try {
+                        val currentMessages = chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE).first()
+                        val lastSentMessage = currentMessages.firstOrNull { it.isFromMe } // window is DESC — newest first
+                        if (lastSentMessage != null) {
+                            _uiState.update { currentState ->
+                                val updated = currentState.transportUsed + (lastSentMessage.id to transportType)
+                                // Cap map size to prevent unbounded growth
+                                val capped =
+                                    if (updated.size > TRANSPORT_HISTORY_MAX_SIZE) {
+                                        // Keep only the most recent entries by dropping oldest
+                                        updated.toList().takeLast(TRANSPORT_HISTORY_MAX_SIZE).toMap()
+                                    } else {
+                                        updated
+                                    }
+                                currentState.copy(transportUsed = capped)
+                            }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.w("ChatViewModel -> Could not record transport used for peer $peerId: ${e.message}")
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Logger.e("ChatViewModel -> Failed to send message", e)
                     // Surface the send error and restore the draft text on failure
@@ -828,11 +844,20 @@ class ChatViewModel
          * exactly that message.
          */
         private suspend fun resolveFailedMessageId(): String? =
-            chatRepo
-                .observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
-                .first()
-                .firstOrNull { it.isFromMe && it.status == MessageStatus.FAILED } // window is DESC — newest first
-                ?.id
+            try {
+                chatRepo
+                    .observeLatestMessages(peerId, MESSAGE_PAGE_SIZE)
+                    .first()
+                    .firstOrNull { it.isFromMe && it.status == MessageStatus.FAILED } // window is DESC — newest first
+                    ?.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The send failure is already being surfaced by the caller; a
+                // failed lookup here must not replace it with an uncaught error.
+                Logger.w("ChatViewModel -> Could not resolve failed message for peer $peerId: ${e.message}")
+                null
+            }
 
         fun stageAttachment(
             uri: Uri,
@@ -1230,19 +1255,50 @@ class ChatViewModel
                 _uiState.value.messages
                     .firstOrNull()
                     ?.timestamp ?: return
+            if (oldestTimestamp == Long.MAX_VALUE) {
+                hasNoMoreHistory = true
+                _uiState.update { it.copy(hasNoMoreHistory = true) }
+                return
+            }
             isLoadingOlder = true
             viewModelScope.launch {
                 try {
+                    // The DAO cursor is exclusive (timestamp < cursor), so pass
+                    // oldest + 1 to include messages sharing the boundary
+                    // timestamp; ties already loaded are filtered out below.
+                    val loadedIds =
+                        (olderPages.value + _uiState.value.messages)
+                            .mapTo(mutableSetOf()) { it.id }
+                    fun unseenMessages(page: List<MessageEntity>): List<MessageEntity> =
+                        page.filter { it.id !in loadedIds }.distinctBy { it.id }
+
                     val page =
                         withContext(Dispatchers.IO) {
-                            chatRepo.getMessagesBefore(peerId, oldestTimestamp, MESSAGE_PAGE_SIZE)
+                            chatRepo.getMessagesBefore(peerId, oldestTimestamp + 1, MESSAGE_PAGE_SIZE)
                         }.reversed() // DAO returns DESC — display order is ascending
-                    if (page.isEmpty()) {
+                    var newMessages = unseenMessages(page)
+                    if (newMessages.isEmpty() && page.size == MESSAGE_PAGE_SIZE) {
+                        // A full page can consist only of already-loaded rows
+                        // sharing the boundary timestamp. Probe strictly older
+                        // than that timestamp so older history stays reachable
+                        // instead of the cursor saturating on the same ties.
+                        val olderProbe =
+                            withContext(Dispatchers.IO) {
+                                chatRepo.getMessagesBefore(peerId, oldestTimestamp, MESSAGE_PAGE_SIZE)
+                            }.reversed()
+                        newMessages = unseenMessages(olderProbe)
+                    }
+                    if (newMessages.isEmpty()) {
                         hasNoMoreHistory = true
                         _uiState.update { it.copy(hasNoMoreHistory = true) }
+                        if (page.isNotEmpty()) {
+                            Logger.w(
+                                "ChatViewModel -> Older page for peer $peerId contained only loaded boundary messages",
+                            )
+                        }
                     } else {
-                        olderPages.value = page + olderPages.value
-                        _historyPrepends.emit(HistoryPrepended(page.size))
+                        olderPages.value = (newMessages + olderPages.value).distinctBy { it.id }
+                        _historyPrepends.emit(HistoryPrepended(newMessages.size))
                     }
                 } catch (e: CancellationException) {
                     throw e

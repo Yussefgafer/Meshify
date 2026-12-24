@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -13,11 +14,15 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageFailureState
+import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.ui.model.StagedAttachment
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.testing.MainDispatcherRule
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Rule
@@ -25,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -33,19 +39,26 @@ class ChatScreenTest {
 
     @get:Rule val compose = createComposeRule()
 
-    private fun createVm(peerId: String = "p1"): ChatViewModel {
+    private fun createVm(
+        peerId: String = "p1",
+        latestMessages: Flow<List<MessageEntity>> = MutableStateFlow(emptyList()),
+        configureRepository: (ChatRepositoryImpl) -> Unit = {},
+    ): ChatViewModel {
         // ChatViewModel casts the repository as ChatRepositoryImpl, so the mock must be the concrete impl
-        val impl = mockk<com.p2p.meshify.core.data.repository.ChatRepositoryImpl>(relaxed = true)
+        val impl = mockk<ChatRepositoryImpl>(relaxed = true)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val handle = SavedStateHandle(mapOf("peerId" to peerId, "peerName" to "Ahmed"))
         every { impl.onlinePeers } returns MutableStateFlow(setOf(peerId))
         every { impl.securityEvents } returns kotlinx.coroutines.flow.MutableSharedFlow()
         every { impl.typingPeers } returns MutableStateFlow(emptySet())
-        every { impl.observeLatestMessages(any(), any()) } returns MutableStateFlow(emptyList())
+        every { impl.peerAvatarHashes } returns
+            MutableStateFlow<Map<String, com.p2p.meshify.domain.repository.PeerAvatarHash>>(emptyMap())
+        every { impl.observeLatestMessages(any(), any()) } returns latestMessages
         io.mockk.coEvery { impl.getMessagesByIds(any()) } returns emptyList()
         io.mockk.coEvery { impl.getAttachmentsForGroups(any()) } returns emptyList()
         io.mockk.coEvery { impl.getMessagesBefore(any(), any(), any()) } returns emptyList()
         io.mockk.coEvery { impl.markChatAsRead(any()) } returns Unit
+        configureRepository(impl)
         return ChatViewModel(context, handle, impl)
     }
 
@@ -222,6 +235,96 @@ class ChatScreenTest {
         injectChatState(vm, "_isSearching", true)
         compose.setContent { DxTestThemeChat { ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {}) } }
         compose.onNodeWithText("Search messages…").assertIsDisplayed()
+    }
+
+    @Test fun `search highlighting handles dotted capital I without crashing`() {
+        // Lowercasing the dotted capital I expands it to two chars, so indices
+        // taken from a lowercased copy point past the end of this text.
+        val highlightedX = buildHighlightedText("İx", "x", Color.Red)
+        org.junit.Assert.assertEquals("İx", highlightedX.text)
+        org.junit.Assert.assertEquals(
+            listOf(1 to 2),
+            highlightedX.spanStyles.map { it.start to it.end },
+        )
+
+        val highlightedQuery = buildHighlightedText("İ", "xyz", Color.Red)
+        org.junit.Assert.assertEquals("İ", highlightedQuery.text)
+        org.junit.Assert.assertTrue(highlightedQuery.spanStyles.isEmpty())
+    }
+
+    @Test fun `search highlighting stays case insensitive across repeated matches`() {
+        val highlighted = buildHighlightedText("Hello HELLO İstanbul İ", "hello", Color.Red)
+        org.junit.Assert.assertEquals("Hello HELLO İstanbul İ", highlighted.text)
+        org.junit.Assert.assertEquals(
+            listOf(0 to 5, 6 to 11),
+            highlighted.spanStyles.map { it.start to it.end },
+        )
+
+        val dotted = buildHighlightedText("İstanbul İ", "İ", Color.Red)
+        org.junit.Assert.assertEquals(
+            listOf(0 to 1, 9 to 10),
+            dotted.spanStyles.map { it.start to it.end },
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `clearing loading at the top requests older messages`() {
+        val oldest =
+            MessageEntity(
+                id = "old-1",
+                chatId = "p1",
+                senderId = "peer",
+                text = "old",
+                timestamp = 100L,
+                isFromMe = false,
+            )
+        // No window emission yet: the screen starts in its loading state. The
+        // first window emission clears loading while the list is at the top;
+        // the pagination trigger must then request older history.
+        val latestMessages = MutableSharedFlow<List<MessageEntity>>(extraBufferCapacity = 1)
+        val queried = CountDownLatch(1)
+        val vm =
+            createVm(latestMessages = latestMessages) { impl ->
+                io.mockk.coEvery { impl.getMessagesBefore("p1", 101L, 100) } coAnswers {
+                    queried.countDown()
+                    emptyList()
+                }
+            }
+
+        compose.setContent {
+            DxTestThemeChat {
+                ChatScreen(viewModel = vm, peerId = "p1", peerName = "Ahmed", onBackClick = {})
+            }
+        }
+        compose.waitForIdle()
+        val subscribeDeadline = System.currentTimeMillis() + 5_000L
+        while (latestMessages.subscriptionCount.value == 0 &&
+            System.currentTimeMillis() < subscribeDeadline
+        ) {
+            dispatcherRule.dispatcher.scheduler.runCurrent()
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+        org.junit.Assert.assertEquals(1, latestMessages.subscriptionCount.value)
+        org.junit.Assert.assertEquals(
+            "pagination must wait while the initial window is still loading",
+            1,
+            queried.count,
+        )
+
+        org.junit.Assert.assertTrue(latestMessages.tryEmit(listOf(oldest)))
+        val queryDeadline = System.currentTimeMillis() + 5_000L
+        while (queried.count > 0L && System.currentTimeMillis() < queryDeadline) {
+            dispatcherRule.dispatcher.scheduler.runCurrent()
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+
+        org.junit.Assert.assertEquals(
+            "clearing loading at the top must request older messages",
+            0,
+            queried.count,
+        )
     }
 
     @Test fun `typing during send keeps the extra characters after success`() {

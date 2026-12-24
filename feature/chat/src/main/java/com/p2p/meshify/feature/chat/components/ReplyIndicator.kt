@@ -103,7 +103,7 @@ fun ReplyIndicator(
                         )
                     }
                     IconButton(onClick = onDismissClick) {
-                        Icon(Icons.Default.Close, null)
+                        Icon(Icons.Default.Close, stringResource(R.string.content_desc_close))
                     }
                 }
             }

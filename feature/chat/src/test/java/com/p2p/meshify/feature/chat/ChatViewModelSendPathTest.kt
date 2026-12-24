@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -607,5 +608,57 @@ class ChatViewModelSendPathTest {
             assertNull(vm.uiState.value.transportUsed["m-1"])
             // Newest entry retained.
             assertNotNull(vm.uiState.value.transportUsed["m-101"])
+        }
+
+    @Test
+    fun `sendMessage — post-send transport read failure leaves the successful send untouched`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            // The send succeeds; only the follow-up read that records the
+            // transport label fails. The window observer keeps the flow it
+            // already subscribed to, so swapping the stub here affects only
+            // the post-send read.
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } coAnswers {
+                every { repository.observeLatestMessages(any(), any()) } returns
+                    flow { throw IllegalStateException("window read failed") }
+                Result.success(Unit)
+            }
+
+            vm.onInputChanged("hello")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            // The successful send stays successful: no restored draft that
+            // could be sent again, no send error, and no crash.
+            assertEquals("", vm.uiState.value.inputText)
+            assertEquals("", vm.uiState.value.draftText)
+            assertNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertFalse(vm.uiState.value.isSending)
+            assertTrue(vm.uiState.value.transportUsed.isEmpty())
+        }
+
+    @Test
+    fun `sendMessage — failed-message lookup failure keeps the send error`() =
+        runTest {
+            val vm = newVm()
+            advanceUntilIdle()
+
+            coEvery { repository.sendMessage(any(), any(), any(), any()) } coAnswers {
+                every { repository.observeLatestMessages(any(), any()) } returns
+                    flow { throw IllegalStateException("failed-message lookup failed") }
+                Result.failure(IllegalStateException("send failed"))
+            }
+
+            vm.onInputChanged("hello")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            assertEquals("hello", vm.uiState.value.inputText)
+            assertNotNull(vm.uiState.value.sendError)
+            assertNull(vm.uiState.value.failedMessageId)
+            assertFalse(vm.uiState.value.isSending)
         }
 }

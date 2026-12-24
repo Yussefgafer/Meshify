@@ -351,6 +351,12 @@ class ChatComponentsTest {
         rule.onNodeWithText("Replying to").assertIsDisplayed()
     }
 
+    @Test fun `ReplyIndicator dismiss button has a close content description`() {
+        val reply = MessageEntity(id = "r", chatId = "c", senderId = "peer", text = "Hi", timestamp = 0, isFromMe = false)
+        rule.setContent { DxTestThemeChat { ReplyIndicator(replyTo = reply, onDismissClick = {}) } }
+        rule.onNode(hasContentDescription("Close")).assertIsDisplayed()
+    }
+
     @Test fun `ScrollToFAB gating visible false does not show`() {
         rule.setContent { DxTestThemeChat { ScrollToFAB(isVisible = false, onScrollToBottom = {}) } }
         // FAB icon description "Scroll to bottom" hidden when not visible -> not displayed
