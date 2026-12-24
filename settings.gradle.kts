@@ -28,6 +28,7 @@ include(":core:domain")
 include(":core:network")
 include(":core:ui")
 include(":core:testing")
+include(":core:testing:android")
 
 // Feature modules
 include(":feature:home")

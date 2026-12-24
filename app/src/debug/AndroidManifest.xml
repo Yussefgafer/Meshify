@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Declared in the debug app so instrumentation can launch it in the target process;
+             an activity in the test APK always runs in the test APK's own process. -->
+        <activity
+            android:name=".HiltSmokeActivity"
+            android:exported="false" />
+    </application>
+</manifest>

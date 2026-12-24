@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Declared so the test APK package can hold this runtime permission; PermissionTestHelper
+         grant/revoke smoke tests target com.p2p.meshify.test, which has no running process. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+</manifest>

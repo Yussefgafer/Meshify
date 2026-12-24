@@ -28,6 +28,7 @@ coreTesting = "2.2.0"
 robolectric = "4.18.1"
 testCore = "1.7.0"
 testRunner = "1.7.0"
+uiAutomator = "2.4.1"
 # Kotlinx
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
@@ -82,7 +83,9 @@ room_testing = { group = "androidx.room", name = "room-testing", version.ref = "
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx_test_core = { group = "androidx.test", name = "core-ktx", version.ref = "testCore" }
 androidx_test_runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
+androidx_test_uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiAutomator" }
 hilt_android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
+hilt_android_testing = { group = "com.google.dagger", name = "hilt-android-testing", version.ref = "hilt" }
 hilt_compiler = { group = "com.google.dagger", name = "hilt-compiler", version.ref = "hilt" }
 hilt_navigation_compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hiltNavigationCompose" }
 
