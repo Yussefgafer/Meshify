@@ -67,12 +67,11 @@ private val Context.testSettingsDataStore by preferencesDataStore(name = TEST_SE
  * {@code scripts/run-room-process-death.sh} enforces the writer-PID-gone
  * assertion, always runs the reader, and removes the test-only files.
  *
- * Known production gap (reported separately, NOT tested here as consistent): a
- * kill strictly during {@code sendPayload} leaves the message row in SENDING
- * with no pending-queue row, and no startup sweep recovers it because retry
- * rides pending rows only. The {@code pending_queue} suite instead covers the
- * production-reachable state where a failed TEXT send leaves a FAILED message
- * plus a matching QUEUED pending row carrying the encrypted payload.
+ * The pending_queue suite covers the state left by a failed or interrupted
+ * TEXT send: the encrypted pending entry is persisted atomically with the
+ * SENDING transition before the transport call, and startup recovery marks a
+ * leftover SENDING row FAILED, so the resulting FAILED message keeps its
+ * matching QUEUED pending row.
  */
 @RunWith(AndroidJUnit4::class)
 class RoomProcessDeathInstrumentedTest {
@@ -226,12 +225,11 @@ class RoomProcessDeathInstrumentedTest {
         cleanTestState()
         val db = openDatabase()
         runBlocking {
-            // Exact production-reachable state after a failed TEXT send
-            // (ChatRepositoryImpl sendTextPayload "All transports failed"
-            // path): the message row is FAILED and a matching pending row
-            // carries the encrypted payload, ready for retry. A kill strictly
-            // during sendPayload (SENDING with no pending row and no startup
-            // sweep) is a separate production gap and is not simulated here.
+            // State equivalent to a failed TEXT send, or a kill during
+            // sendPayload followed by startup recovery: the message row is
+            // FAILED and a matching pending row carries the encrypted payload,
+            // ready for retry. (The send-path and recovery transitions are
+            // covered by ChatRepositorySendPathTest.)
             db.chatDao().insertChat(
                 ChatEntity(
                     peerId = PENDING_QUEUE_PEER_ID,

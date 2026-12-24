@@ -13,11 +13,13 @@ import com.p2p.meshify.core.data.local.entity.PendingMessageEntity
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.core.network.base.IMeshTransport
 import com.p2p.meshify.core.util.NotificationHelper
+import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -43,10 +46,13 @@ import java.nio.ByteBuffer
  * Focused send-path tests for [ChatRepositoryImpl].
  *
  * Mirrors the production flow `encryptOrRollback` → `sendTextPayload`:
- * - `sendMessage` happy path: encrypted payload rides the wire, message marked SENT.
- * - first send failure: message marked FAILED and a pending-queue entry is written.
+ * - `sendMessage` happy path: encrypted payload rides the wire, pending row staged
+ *   with the SENDING transition and cleared on success, message marked SENT.
+ * - first send failure: message marked FAILED with its staged pending row kept.
  * - `retryFailedMessage` (via `PendingMessageRepository.retrySingleMessage`):
  *   delivers the queued payload and clears the pending entry + SENT status.
+ * - startup recovery marks leftover outgoing SENDING TEXT rows FAILED while
+ *   skipping sends still in flight.
  * - MULTI_PATH dedup: the same `payload.id` delivered twice inserts exactly one row,
  *   with a cipher wired so the TEXT frame is decrypted on ingestion.
  *
@@ -135,8 +141,9 @@ class ChatRepositorySendPathTest {
         )
 
     /**
-     * encryptOrRollback encrypts the envelope; the wire payload must carry the
-     * ciphertext and message status must land at SENT — with no pending write.
+     * encryptOrRollback encrypts the envelope; sendTextPayload persists the
+     * encrypted pending row before the transport call and clears it with the
+     * SENT transition on success.
      */
     @Test
     fun `sendMessage — success path sends encrypted payload and updates status to SENT`() =
@@ -153,6 +160,8 @@ class ChatRepositorySendPathTest {
                     plaintext = any(),
                 )
             } returns EncryptResult.Success("cipher".toByteArray())
+            val pendingSlot = slot<PendingMessageEntity>()
+            coEvery { pendingMessageDao.insert(capture(pendingSlot)) } returns Unit
 
             val captured = mutableListOf<Payload>()
             coEvery { transport.sendPayload(eq("peer-a"), capture(captured)) } returns Result.success(Unit)
@@ -166,10 +175,25 @@ class ChatRepositorySendPathTest {
             assertEquals("self-id", senderSlot.captured)
             assertEquals("peer-a", recipientSlot.captured)
             assertEquals(captured.single().id, messageSlot.captured)
+            assertEquals(captured.single().id, pendingSlot.captured.id)
+            assertEquals("peer-a", pendingSlot.captured.recipientId)
+            assertEquals(MessageType.TEXT, pendingSlot.captured.type)
+            assertTrue(
+                "pending row must carry the encrypted payload for retry",
+                pendingSlot.captured.encryptedPayload!!.contentEquals("cipher".toByteArray()),
+            )
+            coVerifyOrder {
+                messageDao.updateMessageStatus(captured.single().id, MessageStatus.SENDING)
+                pendingMessageDao.insert(any())
+                transport.sendPayload(eq("peer-a"), any())
+                messageDao.updateMessageStatus(captured.single().id, MessageStatus.SENT)
+                pendingMessageDao.deleteById(captured.single().id)
+            }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENDING) }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
             coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
-            coVerify(exactly = 0) { pendingMessageDao.insert(any()) }
+            coVerify(exactly = 1) { pendingMessageDao.insert(any()) }
+            coVerify(exactly = 1) { pendingMessageDao.deleteById(any()) }
         }
 
     /**
@@ -195,8 +219,8 @@ class ChatRepositorySendPathTest {
         }
 
     /**
-     * All transports fail → the message is marked FAILED and a pending-queue
-     * entry is persisted so a later retry can deliver the payload.
+     * All transports fail → the message is marked FAILED; the pending-queue
+     * entry already staged before sendPayload stays for retry.
      */
     @Test
     fun `sendMessage — first failure queues pending message and marks FAILED`() =
@@ -209,10 +233,215 @@ class ChatRepositorySendPathTest {
             val result = repo.sendMessage("peer-a", "Alice", "hello", null)
 
             assertTrue(result.isFailure)
+            coVerifyOrder {
+                messageDao.updateMessageStatus(any(), MessageStatus.SENDING)
+                pendingMessageDao.insert(any<PendingMessageEntity>())
+                transport.sendPayload(any(), any())
+                messageDao.updateMessageStatus(any(), MessageStatus.FAILED)
+            }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENDING) }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
             coVerify(exactly = 1) { pendingMessageDao.insert(any<PendingMessageEntity>()) }
+            coVerify(exactly = 0) { pendingMessageDao.deleteById(any()) }
             coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
+        }
+
+    /**
+     * Startup recovery repairs a TEXT row left in SENDING by a killed process:
+     * the row becomes FAILED while its pending-queue entry stays for retry.
+     */
+    @Test
+    fun `startup recovery marks stranded outgoing SENDING text messages FAILED`() =
+        runTest {
+            coEvery {
+                messageDao.getOutgoingMessageIdsByStatusAndType(MessageStatus.SENDING, MessageType.TEXT)
+            } returns listOf("stranded-1", "stranded-2")
+
+            val repo = newRepo()
+            repo.recoverStrandedSendingMessages()
+
+            coVerify(exactly = 1) {
+                messageDao.updateMessageStatusIfCurrent("stranded-1", MessageStatus.SENDING, MessageStatus.FAILED)
+            }
+            coVerify(exactly = 1) {
+                messageDao.updateMessageStatusIfCurrent("stranded-2", MessageStatus.SENDING, MessageStatus.FAILED)
+            }
+            coVerify(exactly = 0) { pendingMessageDao.deleteById(any()) }
+        }
+
+    /**
+     * Recovery runs at startup while a new send may already be in flight; that
+     * active row must not be flipped to FAILED behind the running send.
+     */
+    @Test
+    fun `startup recovery skips a TEXT send still in flight`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns
+                EncryptResult.Success("cipher".toByteArray())
+            val pendingSlot = slot<PendingMessageEntity>()
+            coEvery { pendingMessageDao.insert(capture(pendingSlot)) } returns Unit
+            coEvery {
+                messageDao.getOutgoingMessageIdsByStatusAndType(MessageStatus.SENDING, MessageType.TEXT)
+            } coAnswers {
+                listOf(pendingSlot.captured.id)
+            }
+            lateinit var repo: ChatRepositoryImpl
+            coEvery { transport.sendPayload(eq("peer-a"), any()) } coAnswers {
+                repo.recoverStrandedSendingMessages()
+                Result.success(Unit)
+            }
+            repo = newRepo(cipher)
+
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
+
+            assertTrue(result.isSuccess)
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
+        }
+
+    /**
+     * A handshake arriving while the initial send is still in flight sees the
+     * staged pending row; the retry must skip that owned id instead of racing
+     * the same payload and overwriting its result.
+     */
+    @Test
+    fun `handshake retry during in-flight TEXT send skips the duplicate send`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns
+                EncryptResult.Success("cipher".toByteArray())
+            val messageSlot = slot<MessageEntity>()
+            coEvery { messageDao.insertMessage(capture(messageSlot)) } returns Unit
+            val pendingSlot = slot<PendingMessageEntity>()
+            coEvery { pendingMessageDao.insert(capture(pendingSlot)) } returns Unit
+            coEvery { pendingMessageDao.getByRecipient("peer-a") } answers {
+                listOf(pendingSlot.captured)
+            }
+            coEvery { messageDao.getMessagesByIds(any()) } answers {
+                listOf(messageSlot.captured)
+            }
+            lateinit var repo: ChatRepositoryImpl
+            coEvery { transport.sendPayload(eq("peer-a"), any()) } coAnswers {
+                assertTrue(repo.retryPendingMessages("peer-a").isSuccess)
+                Result.failure(RuntimeException("down"))
+            }
+            repo = newRepo(cipher)
+
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
+
+            assertTrue(result.isFailure)
+            coVerify(exactly = 1) { transport.sendPayload(eq("peer-a"), any()) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENDING) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
+            coVerify(exactly = 0) { pendingMessageDao.deleteById(any()) }
+        }
+
+    /**
+     * A manual Retry tapped while the initial TEXT send is in flight must
+     * fail as in-progress without replaying the payload or overwriting the
+     * owning send's status.
+     */
+    @Test
+    fun `manual retry during in-flight TEXT send fails in-progress and leaves owning send result`() =
+        runBlocking {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns
+                EncryptResult.Success("cipher".toByteArray())
+            val messageSlot = slot<MessageEntity>()
+            coEvery { messageDao.insertMessage(capture(messageSlot)) } returns Unit
+            coEvery { messageDao.getMessageById(any()) } answers {
+                messageSlot.captured.copy(status = MessageStatus.SENDING)
+            }
+            val pendingSlot = slot<PendingMessageEntity>()
+            coEvery { pendingMessageDao.insert(capture(pendingSlot)) } returns Unit
+            coEvery { pendingMessageDao.getById(any()) } answers {
+                pendingSlot.captured
+            }
+            lateinit var repo: ChatRepositoryImpl
+            var retryResult: Result<Unit>? = null
+            var retryCrash: Throwable? = null
+            coEvery { transport.sendPayload(eq("peer-a"), any()) } coAnswers {
+                try {
+                    retryResult = repo.retryFailedMessage(messageSlot.captured.id, "Alice")
+                } catch (t: Throwable) {
+                    retryCrash = t
+                }
+                Result.failure(RuntimeException("down"))
+            }
+            repo = newRepo(cipher)
+
+            val result = repo.sendMessage("peer-a", "Alice", "hello", null)
+
+            assertTrue(result.isFailure)
+            val manual = retryResult
+            assertTrue(
+                "manual retry must fail while the first send owns the id (result=$manual, crash=$retryCrash)",
+                manual?.isFailure == true,
+            )
+            assertTrue(manual?.exceptionOrNull() is MessageSendInProgressException)
+            coVerify(exactly = 1) { transport.sendPayload(eq("peer-a"), any()) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.SENDING) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus(any(), MessageStatus.SENT) }
+            coVerify(exactly = 0) { pendingMessageDao.deleteById(any()) }
+            coVerify(exactly = 1) { pendingMessageDao.insert(any()) }
+        }
+
+    /**
+     * Handshake auto-retry already owns a stranded TEXT row when startup
+     * recovery scans it. Recovery must skip the claimed id, leaving the retry
+     * to land SENT instead of flipping the row to FAILED mid-send.
+     */
+    @Test
+    fun `startup recovery skips a pending TEXT retry already in flight`() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            coEvery { cipher.encryptFor(eq("peer-a"), any(), any(), any()) } returns
+                EncryptResult.Success("fresh-retry-payload".toByteArray())
+            val pending =
+                PendingMessageEntity(
+                    id = "retry-1",
+                    recipientId = "peer-a",
+                    recipientName = "Alice",
+                    content = "hello",
+                    type = MessageType.TEXT,
+                    encryptedPayload = "stale".toByteArray(),
+                )
+            val message =
+                MessageEntity(
+                    id = "retry-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                    text = "hello",
+                    mediaPath = null,
+                    type = MessageType.TEXT,
+                    timestamp = 1L,
+                    isFromMe = true,
+                    status = MessageStatus.SENDING,
+                )
+            coEvery { pendingMessageDao.getByRecipient("peer-a") } returns listOf(pending)
+            coEvery { pendingMessageDao.getById("retry-1") } returns pending
+            coEvery { pendingMessageDao.getAll() } returns emptyList()
+            coEvery { messageDao.getMessagesByIds(any()) } returns listOf(message)
+            coEvery {
+                messageDao.getOutgoingMessageIdsByStatusAndType(MessageStatus.SENDING, MessageType.TEXT)
+            } returns listOf("retry-1")
+            lateinit var repo: ChatRepositoryImpl
+            coEvery { transport.sendPayload(eq("peer-a"), any()) } coAnswers {
+                repo.recoverStrandedSendingMessages()
+                Result.success(Unit)
+            }
+            repo = newRepo(cipher)
+
+            val result = repo.retryPendingMessages("peer-a")
+
+            assertTrue(result.isSuccess)
+            coVerify(exactly = 0) { messageDao.updateMessageStatusIfCurrent(any(), any(), any()) }
+            coVerify(exactly = 1) { messageDao.updateMessageStatus("retry-1", MessageStatus.SENT) }
+            coVerify(exactly = 1) { pendingMessageDao.deleteById("retry-1") }
+            coVerify(exactly = 0) { messageDao.updateMessageStatus("retry-1", MessageStatus.FAILED) }
         }
 
     /**
@@ -379,7 +608,13 @@ class ChatRepositorySendPathTest {
             val result = repo.sendMessage("peer-a", "Alice", "hi", null)
 
             assertTrue("send must report failure", result.isFailure)
+            coVerifyOrder {
+                messageDao.updateMessageStatus(any(), MessageStatus.SENDING)
+                pendingMessageDao.insert(any<PendingMessageEntity>())
+                messageDao.updateMessageStatus(any(), MessageStatus.FAILED)
+            }
             coVerify(exactly = 1) { messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
             coVerify(exactly = 1) { pendingMessageDao.insert(any()) }
+            coVerify(exactly = 0) { pendingMessageDao.deleteById(any()) }
         }
 }

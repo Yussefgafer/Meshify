@@ -392,6 +392,51 @@ class DaosTest {
     }
 
     @Test
+    fun messageDao_updateMessageStatusIfCurrent_onlyUpdatesMatchingStatus() = runTest {
+        messageDao.insertMessage(msg("m1", "c1", status = MessageStatus.SENDING))
+        messageDao.insertMessage(msg("m2", "c1", status = MessageStatus.SENT))
+
+        assertEquals(
+            1,
+            messageDao.updateMessageStatusIfCurrent("m1", MessageStatus.SENDING, MessageStatus.FAILED),
+        )
+        assertEquals(
+            0,
+            messageDao.updateMessageStatusIfCurrent("m2", MessageStatus.SENDING, MessageStatus.FAILED),
+        )
+        assertEquals(MessageStatus.FAILED, messageDao.getMessageById("m1")!!.status)
+        assertEquals(MessageStatus.SENT, messageDao.getMessageById("m2")!!.status)
+    }
+
+    @Test
+    fun messageDao_getOutgoingMessageIdsByStatusAndType_filtersAllThree() = runTest {
+        messageDao.insertMessage(
+            msg("m-out-text", "c1", senderId = "me", isFromMe = true, status = MessageStatus.SENDING),
+        )
+        messageDao.insertMessage(
+            msg("m-in-text", "c1", senderId = "remote", isFromMe = false, status = MessageStatus.SENDING),
+        )
+        messageDao.insertMessage(
+            msg(
+                "m-out-image",
+                "c1",
+                senderId = "me",
+                type = MessageType.IMAGE,
+                isFromMe = true,
+                status = MessageStatus.SENDING,
+            ),
+        )
+        messageDao.insertMessage(
+            msg("m-out-sent", "c1", senderId = "me", isFromMe = true, status = MessageStatus.SENT),
+        )
+
+        assertEquals(
+            listOf("m-out-text"),
+            messageDao.getOutgoingMessageIdsByStatusAndType(MessageStatus.SENDING, MessageType.TEXT),
+        )
+    }
+
+    @Test
     fun messageDao_deleteMessages_removesByIdList() = runTest {
         messageDao.insertMessages(listOf(msg("m1", "c1"), msg("m2", "c1"), msg("m3", "c1")))
         messageDao.deleteMessages(listOf("m1", "m3"))

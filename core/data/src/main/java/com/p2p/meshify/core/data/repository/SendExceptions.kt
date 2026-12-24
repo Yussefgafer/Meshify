@@ -20,3 +20,13 @@ class PeerPublicKeyUnavailableException(
     val peerId: String,
     message: String = "Encryption key for peer $peerId is not yet available",
 ) : Exception(message)
+
+/**
+ * Thrown when a send or retry already owns the same message or payload id in
+ * this process. Callers must keep the message retryable instead of treating
+ * the request as delivered or overwriting the owning send's status.
+ */
+class MessageSendInProgressException(
+    val messageId: String,
+    message: String = "Message $messageId is already being sent",
+) : Exception(message)

@@ -13,6 +13,7 @@ import com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.MessageSendInProgressException
 import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.repository.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.ui.model.StagedAttachment
@@ -797,6 +798,10 @@ class ChatViewModel
          */
         private fun sendFailureMessage(cause: Throwable?): String =
             when (cause) {
+                is MessageSendInProgressException -> {
+                    context.getString(R.string.error_message_send_in_progress)
+                }
+
                 is KeystoreUnavailableException -> {
                     context.getString(R.string.error_device_identity_unavailable)
                 }

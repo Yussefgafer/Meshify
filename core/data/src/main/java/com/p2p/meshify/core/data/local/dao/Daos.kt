@@ -101,6 +101,17 @@ interface MessageDao {
         status: MessageStatus,
     )
 
+    /**
+     * Transitions only while the row still has [expectedStatus], so a stale
+     * startup-recovery pass cannot overwrite a concurrent send or retry result.
+     */
+    @Query("UPDATE messages SET status = :newStatus WHERE id = :messageId AND status = :expectedStatus")
+    suspend fun updateMessageStatusIfCurrent(
+        messageId: String,
+        expectedStatus: MessageStatus,
+        newStatus: MessageStatus,
+    ): Int
+
     @Query("DELETE FROM messages WHERE id IN (:messageIds)")
     suspend fun deleteMessages(messageIds: List<String>)
 
@@ -170,6 +181,16 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE id = :messageId")
     suspend fun getMessageById(messageId: String): MessageEntity?
+
+    /**
+     * Outgoing message ids in [status] with [type] (startup recovery of rows
+     * stranded in SENDING by a killed process).
+     */
+    @Query("SELECT id FROM messages WHERE isFromMe = 1 AND status = :status AND type = :type")
+    suspend fun getOutgoingMessageIdsByStatusAndType(
+        status: MessageStatus,
+        type: com.p2p.meshify.domain.model.MessageType,
+    ): List<String>
 
     @Query("SELECT * FROM messages WHERE id IN (:ids)")
     suspend fun getMessagesByIds(ids: List<String>): List<MessageEntity>

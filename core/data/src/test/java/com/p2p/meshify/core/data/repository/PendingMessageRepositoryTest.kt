@@ -32,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * PendingMessageRepositoryTest — Mocks PendingMessageDao, MessageDao,
@@ -113,6 +114,7 @@ class PendingMessageRepositoryTest {
                 envelope: ByteArray,
             ) -> ByteArray?
         )? = null,
+        inFlightIds: MutableSet<String> = ConcurrentHashMap.newKeySet(),
     ): TestSetup {
         val pendingDao = mockk<PendingMessageDao>(relaxed = true)
         coEvery { pendingDao.getAll() } returns pendingList
@@ -143,7 +145,15 @@ class PendingMessageRepositoryTest {
             manager.registerTransport("lan", transport)
         }
 
-        val repo = PendingMessageRepository(pendingDao, messageDao, manager, fileManager, textReencryptor)
+        val repo =
+            PendingMessageRepository(
+                pendingMessageDao = pendingDao,
+                messageDao = messageDao,
+                transportManager = manager,
+                fileManager = fileManager,
+                textReencryptor = textReencryptor,
+                inFlightIds = inFlightIds,
+            )
         return TestSetup(repo, pendingDao, messageDao, transport)
     }
 
@@ -213,6 +223,123 @@ class PendingMessageRepositoryTest {
             val s = setup(scheduler, FakeTransport("lan"), pendingList = emptyList())
             val result = s.repo.retryPendingMessages("peerA")
             assertTrue(result.isSuccess)
+        }
+
+    @Test
+    fun retryPendingMessages_idOwnedByActiveSend_skipsWithoutReleasingClaim() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val (pm, msg) = textPending()
+            val inFlight = ConcurrentHashMap.newKeySet<String>().apply { add(pm.id) }
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                    textReencryptor = { _, _, _, _ -> "FRESH-CIPHERTEXT".toByteArray() },
+                    inFlightIds = inFlight,
+                )
+
+            val result = s.repo.retryPendingMessages("peerA")
+
+            assertTrue(result.isSuccess)
+            assertTrue("active send owns the id, retry must not send", lan.sentPayloads.isEmpty())
+            assertTrue("retry must leave the other owner's claim intact", pm.id in inFlight)
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+        }
+
+    @Test
+    fun retrySingleMessage_idOwnedByActiveSend_failsInProgressAndKeepsClaim() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val (pm, msg) = textPending()
+            val inFlight = ConcurrentHashMap.newKeySet<String>().apply { add(pm.id) }
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    messagesById = mapOf(msg.id to msg),
+                    inFlightIds = inFlight,
+                )
+
+            val result = s.repo.retrySingleMessage(pm.id)
+
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is MessageSendInProgressException)
+            assertTrue(lan.sentPayloads.isEmpty())
+            assertTrue(pm.id in inFlight)
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+        }
+
+    @Test
+    fun retryPendingMessages_groupedIdOwnedByActiveSend_skipsWithoutReleasingClaim() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val pm =
+                PendingMessageEntity(
+                    id = "payload-owned",
+                    recipientId = "peerA",
+                    recipientName = "Bob",
+                    content = "Docs",
+                    type = MessageType.FILE,
+                    timestamp = 1_700_000_000_000L,
+                    status = MessageStatus.QUEUED,
+                    groupId = "album-owned",
+                )
+            val inFlight = ConcurrentHashMap.newKeySet<String>().apply { add(pm.id) }
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    inFlightIds = inFlight,
+                )
+
+            val result = s.repo.retryPendingMessages("peerA")
+
+            assertTrue(result.isSuccess)
+            assertTrue(lan.sentPayloads.isEmpty())
+            assertTrue(pm.id in inFlight)
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
+        }
+
+    @Test
+    fun retrySingleMessage_groupedIdOwnedByActiveSend_failsInProgress() =
+        runTest {
+            val lan = FakeTransport("lan")
+            val pm =
+                PendingMessageEntity(
+                    id = "payload-owned",
+                    recipientId = "peerA",
+                    recipientName = "Bob",
+                    content = "Docs",
+                    type = MessageType.FILE,
+                    timestamp = 1_700_000_000_000L,
+                    status = MessageStatus.QUEUED,
+                    groupId = "album-owned",
+                )
+            val inFlight = ConcurrentHashMap.newKeySet<String>().apply { add(pm.id) }
+            val s =
+                setup(
+                    testScheduler,
+                    lan,
+                    pendingList = listOf(pm),
+                    inFlightIds = inFlight,
+                )
+
+            val result = s.repo.retrySingleMessage(pm.id)
+
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull() is MessageSendInProgressException)
+            assertTrue(lan.sentPayloads.isEmpty())
+            assertTrue(pm.id in inFlight)
+            coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), any()) }
+            coVerify(exactly = 0) { s.pendingDao.deleteById(any()) }
         }
 
     @Test

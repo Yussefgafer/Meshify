@@ -356,6 +356,7 @@
     <string name="error_decryption_failed">[فشل فك التشفير: خطأ أمني]</string>
     <string name="error_message_processing_failed">[فشل معالجة الرسالة]</string>
     <string name="error_peer_encryption_unsupported">لم يعلن هذا الطرف عن مفتاح تشفير. لم يتم إرسال الرسالة.</string>
+    <string name="error_message_send_in_progress">هذه الرسالة قيد الإرسال بالفعل. انتظر انتهاء المحاولة الجارية.</string>
 
     <!-- Security Warning Messages (for ChatViewModel) -->
     <string name="security_warning_decryption_failed">فشل فك تشفير رسالة من %1$s: %2$s</string>

@@ -113,6 +113,15 @@ class ChatRepositoryImpl(
     private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
     private val typingExpiryJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    /**
+     * Message or payload ids currently owned by an in-flight send or retry in
+     * this process. Shared with PendingMessageRepository so a handshake-driven
+     * retry skips an active send instead of sending the same payload
+     * concurrently, and startup recovery does not flip a row while an initial
+     * send or retry owns it.
+     */
+    private val inFlightSendIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     init {
         require(context.applicationContext != null) {
             "Context must be Application Context to prevent memory leaks"
@@ -143,6 +152,7 @@ class ChatRepositoryImpl(
             messageDao = messageDao,
             transportManager = transportManager,
             fileManager = fileManager,
+            inFlightIds = inFlightSendIds,
             // With the re-encryptor wired (as it is in production) a stored
             // ciphertext is never replayed on retry: the peer's key may have
             // changed since the message was queued, so the plaintext envelope is
@@ -1338,6 +1348,35 @@ class ChatRepositoryImpl(
     override suspend fun retryPendingMessages(peerId: String): Result<Unit> = pendingMessageRepository.retryPendingMessages(peerId)
 
     /**
+     * Startup recovery for outgoing TEXT rows left in SENDING by a killed
+     * process. The encrypted pending-queue row is persisted before a TEXT
+     * message enters SENDING, so flipping the leftover row to FAILED makes the
+     * message retryable (on the next handshake or by manual Retry) instead of
+     * stranding it in SENDING forever. Sends and retries still active in this
+     * process claim their id in [inFlightSendIds] and are skipped.
+     */
+    suspend fun recoverStrandedSendingMessages() {
+        val strandedIds =
+            messageDao.getOutgoingMessageIdsByStatusAndType(
+                status = MessageStatus.SENDING,
+                type = MessageType.TEXT,
+            )
+        strandedIds.forEach { id ->
+            if (inFlightSendIds.add(id)) {
+                try {
+                    messageDao.updateMessageStatusIfCurrent(
+                        messageId = id,
+                        expectedStatus = MessageStatus.SENDING,
+                        newStatus = MessageStatus.FAILED,
+                    )
+                } finally {
+                    inFlightSendIds.remove(id)
+                }
+            }
+        }
+    }
+
+    /**
      * P0-08: Re-sends the original content of a failed message identified by
      * [messageId]. Reads the persisted message row (never live UI input),
      * ensures a pending-queue entry exists (some failure paths don't create
@@ -1392,28 +1431,48 @@ class ChatRepositoryImpl(
                     .filter { it.groupId == message.groupId }
                     .map { it.id }
             var failure: Throwable? = null
+            var inProgress: MessageSendInProgressException? = null
             for (retryId in retryIds) {
                 val attempt = pendingMessageRepository.retrySingleMessage(retryId)
-                if (attempt.isFailure && failure == null) failure = attempt.exceptionOrNull()
-            }
-            val result =
-                if (failure == null) {
-                    // retrySingleMessage's grouped finalize already marks the
-                    // parent SENT when the queue drains; keep FAILED honest
-                    // when any attachment still failed.
-                    val remaining =
-                        pendingMessageDao.getByRecipient(message.chatId)
-                            .any { it.groupId == message.groupId }
-                    if (remaining) {
-                        messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-                        Result.failure(failure ?: Exception("Album retry incomplete"))
-                    } else {
-                        messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
-                        Result.success(Unit)
+                if (attempt.isFailure) {
+                    val error = attempt.exceptionOrNull()
+                    if (error is MessageSendInProgressException) {
+                        if (inProgress == null) inProgress = error
+                    } else if (failure == null) {
+                        failure = error
                     }
-                } else {
-                    messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-                    Result.failure(failure)
+                }
+            }
+            val failed = failure
+            val owned = inProgress
+            val result =
+                when {
+                    failed != null -> {
+                        messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+                        Result.failure(failed)
+                    }
+
+                    owned != null -> {
+                        // Another send owns at least one attachment and decides
+                        // the parent's final status; do not overwrite it here.
+                        Result.failure(owned)
+                    }
+
+                    else -> {
+                        // retrySingleMessage's grouped finalize already marks the
+                        // parent SENT when the queue drains; keep FAILED honest
+                        // when any attachment still failed.
+                        val remaining =
+                            pendingMessageDao.getByRecipient(message.chatId)
+                                .any { it.groupId == message.groupId }
+                        if (remaining) {
+                            messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
+                            Result.failure(Exception("Album retry incomplete"))
+                        } else {
+                            messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
+                            Result.success(Unit)
+                        }
+                    }
                 }
             return result
         }
@@ -1432,7 +1491,7 @@ class ChatRepositoryImpl(
             )
         }
         val result = pendingMessageRepository.retrySingleMessage(messageId)
-        if (result.isFailure) {
+        if (result.isFailure && result.exceptionOrNull() !is MessageSendInProgressException) {
             // Failed replay must leave an honest FAILED state so Retry stays available
             messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
         }
@@ -1590,20 +1649,20 @@ class ChatRepositoryImpl(
                 envelopeData = envelopeData,
             )
         val payloadData: ByteArray = txResult.getOrElse { return Result.failure(it) }
+        val pendingMessage =
+            com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
+                id = messageId,
+                recipientId = peerId,
+                recipientName = cleanName,
+                content = message.text ?: "[Message]",
+                type = MessageType.TEXT,
+                encryptedPayload = payloadData,
+            )
 
         val isOnline = transportManager.getAllTransports().any { it.onlinePeers.value.contains(peerId) }
 
         if (!isOnline) {
-            pendingMessageDao.insert(
-                com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
-                    id = messageId,
-                    recipientId = peerId,
-                    recipientName = cleanName,
-                    content = message.text ?: "[Message]",
-                    type = MessageType.TEXT,
-                    encryptedPayload = payloadData,
-                ),
-            )
+            pendingMessageDao.insert(pendingMessage)
             return Result.success(Unit)
         }
 
@@ -1619,24 +1678,21 @@ class ChatRepositoryImpl(
                 replyToId = replyToId,
             )
 
+        if (!inFlightSendIds.add(messageId)) {
+            return Result.failure(MessageSendInProgressException(messageId))
+        }
         return try {
-            messageDao.updateMessageStatus(messageId, MessageStatus.SENDING)
+            // Persist the encrypted pending entry in the same transaction
+            // as SENDING, before the transport call. A process kill during
+            // sendPayload then leaves a SENDING row that startup recovery
+            // can mark FAILED while its retryable pending row survives.
+            transactionRunner.run {
+                messageDao.updateMessageStatus(messageId, MessageStatus.SENDING)
+                pendingMessageDao.insert(pendingMessage)
+            }
             val transports = transportManager.selectBestTransport(peerId)
             if (transports.isEmpty()) {
-                // The row was just moved to SENDING. Without an explicit FAILED transition
-                // and a pending-queue entry it would sit in SENDING forever and
-                // the retry path would never pick it up.
                 messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-                pendingMessageDao.insert(
-                    com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
-                        id = messageId,
-                        recipientId = peerId,
-                        recipientName = cleanName,
-                        content = message.text ?: "[Message]",
-                        type = MessageType.TEXT,
-                        encryptedPayload = payloadData,
-                    ),
-                )
                 Result.failure(Exception("No available transport"))
             } else {
                 val results =
@@ -1650,20 +1706,13 @@ class ChatRepositoryImpl(
 
                 val firstSuccess = results.find { it.getOrNull()?.isSuccess ?: false }
                 if (firstSuccess != null) {
-                    messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
+                    transactionRunner.run {
+                        messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
+                        pendingMessageDao.deleteById(messageId)
+                    }
                     Result.success(Unit)
                 } else {
                     messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
-                    pendingMessageDao.insert(
-                        com.p2p.meshify.core.data.local.entity.PendingMessageEntity(
-                            id = messageId,
-                            recipientId = peerId,
-                            recipientName = cleanName,
-                            content = message.text ?: "[Message]",
-                            type = MessageType.TEXT,
-                            encryptedPayload = payloadData,
-                        ),
-                    )
                     Result.failure(Exception("All transports failed"))
                 }
             }
@@ -1671,6 +1720,8 @@ class ChatRepositoryImpl(
             messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
             Logger.e("ChatRepository -> Exception sending TEXT message", e)
             Result.failure(e)
+        } finally {
+            inFlightSendIds.remove(messageId)
         }
     }
 

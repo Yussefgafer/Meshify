@@ -26,6 +26,7 @@ import javax.inject.Provider
 import com.p2p.meshify.receivers.ReplyReceiver
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,6 +77,17 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
     internal fun startDependencies() {
         applicationScope.launch { transportManager.startAllTransports() }
         applicationScope.launch { transportManager.startDiscoveryOnAll() }
+        applicationScope.launch {
+            try {
+                chatRepository.recoverStrandedSendingMessages()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Recovery is best-effort startup repair: a database or native
+                // library failure must not take down the process.
+                Logger.e("MeshifyApp -> Failed to recover stranded SENDING messages", e)
+            }
+        }
         applicationScope.launch {
             transportManager.getAllEventsFlow().collect { event ->
                 when (event) {

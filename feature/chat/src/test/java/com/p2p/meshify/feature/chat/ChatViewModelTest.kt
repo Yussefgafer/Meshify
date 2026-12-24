@@ -10,6 +10,7 @@ import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.data.local.entity.MessageEntity
 import com.p2p.meshify.core.data.local.entity.MessageStatus
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
+import com.p2p.meshify.core.data.repository.MessageSendInProgressException
 import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
 import com.p2p.meshify.core.data.repository.PeerUnsupportedEncryptionException
 import com.p2p.meshify.core.ui.model.StagedAttachment
@@ -514,6 +515,25 @@ class ChatViewModelTest {
 
             assertEquals(
                 "str_${com.p2p.meshify.core.common.R.string.error_encryption_key_pending}",
+                vm.uiState.value.sendError,
+            )
+            assertEquals("msg-y", vm.uiState.value.failedMessageId)
+        }
+
+    @Test
+    fun `retryFailedMessage — owned in-progress send surfaces localized message and keeps failed id`() =
+        runTest {
+            coEvery { repository.retryFailedMessage(any(), any()) } returns
+                Result.failure(MessageSendInProgressException("msg-y"))
+
+            val vm = newVm()
+            advanceUntilIdle()
+
+            vm.retryFailedMessage("msg-y")
+            advanceUntilIdle()
+
+            assertEquals(
+                "str_${com.p2p.meshify.core.common.R.string.error_message_send_in_progress}",
                 vm.uiState.value.sendError,
             )
             assertEquals("msg-y", vm.uiState.value.failedMessageId)

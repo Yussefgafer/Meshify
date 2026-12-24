@@ -253,6 +253,14 @@ class MeshifyAppTest {
         coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
     }
 
+    @Test
+    fun `startDependencies recovers stranded sending messages once`() = runTest {
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { chatRepository.recoverStrandedSendingMessages() }
+    }
+
     // -------------------------------------------------------------------------
     // TransportEvent merged flow -> handleIncomingPayload under Semaphore(4)
     // -------------------------------------------------------------------------

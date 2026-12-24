@@ -42,4 +42,13 @@ class SendExceptionsTest {
         assertEquals("pending", ex.message)
         assertEquals("peer-abc", ex.peerId)
     }
+
+    @Test
+    fun messageSendInProgressException_defaultMessageIncludesMessageId() {
+        val ex = MessageSendInProgressException("msg-1")
+        assertEquals(Exception::class.java, MessageSendInProgressException::class.java.superclass)
+        assertEquals("msg-1", ex.messageId)
+        assertEquals("Message msg-1 is already being sent", ex.message)
+        assertNull(ex.cause)
+    }
 }

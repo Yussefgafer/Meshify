@@ -335,6 +335,7 @@
     <string name="error_decryption_failed">[Decryption Failed: Security Error]</string>
     <string name="error_message_processing_failed">[Message Processing Failed]</string>
     <string name="error_peer_encryption_unsupported">This peer did not advertise an encryption key. The message was not sent.</string>
+    <string name="error_message_send_in_progress">This message is already being sent. Wait for that attempt to finish.</string>
 
     <!-- Security Warning Messages (for ChatViewModel) -->
     <string name="security_warning_decryption_failed">Decryption failed for message from %1$s: %2$s</string>

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 
 /**
@@ -53,6 +54,13 @@ class PendingMessageRepository(
             envelope: ByteArray,
         ) -> ByteArray?
     )? = null,
+    /**
+     * Message or payload ids already being sent by another path in this
+     * process. ChatRepositoryImpl shares this set with its initial TEXT send
+     * and startup recovery so the same pending entry is never sent or marked
+     * failed concurrently. Standalone instances get their own set.
+     */
+    private val inFlightIds: MutableSet<String> = ConcurrentHashMap.newKeySet(),
 ) {
     // Observable pending count — allows UI to show badge/notification
     private val _pendingCount = MutableStateFlow(0)
@@ -99,27 +107,40 @@ class PendingMessageRepository(
             var failureCount = 0
 
             pending.forEach { pm ->
-                // A grouped attachment's pending id is its payload id, not a
-                // message row id, so it has no entry in the batch map above.
-                // Its parent row, file path and wire metadata ride on the
-                // pending row itself.
-                if (pm.groupId != null) {
-                    val groupedResult = sendGroupedAttachmentWithBackoff(pm)
-                    if (groupedResult.isSuccess) successCount++ else failureCount++
+                if (!inFlightIds.add(pm.id)) {
+                    // An initial send, manual retry or another retry owns this
+                    // id right now; that send decides SENT/FAILED and clears
+                    // the pending row.
                     return@forEach
                 }
-                val msg = messages[pm.id]
-                if (msg != null) {
-                    val result = sendMessageWithBackoff(pm, msg)
-                    if (result.isSuccess) {
-                        successCount++
+                try {
+                    // The in-flight sender may have completed and removed the
+                    // pending row between the batch read and acquiring this id.
+                    val current = pendingMessageDao.getById(pm.id) ?: return@forEach
+                    // A grouped attachment's pending id is its payload id, not
+                    // a message row id, so it has no entry in the batch map
+                    // above. Its parent row, file path and wire metadata ride
+                    // on the pending row itself.
+                    if (current.groupId != null) {
+                        val groupedResult = sendGroupedAttachmentWithBackoff(current)
+                        if (groupedResult.isSuccess) successCount++ else failureCount++
+                        return@forEach
+                    }
+                    val msg = messages[current.id]
+                    if (msg != null) {
+                        val result = sendMessageWithBackoff(current, msg)
+                        if (result.isSuccess) {
+                            successCount++
+                        } else {
+                            failureCount++
+                        }
                     } else {
+                        Logger.w("PendingMessageRepository -> Pending message ${current.id} not found in DB, removing")
+                        pendingMessageDao.deleteById(current.id)
                         failureCount++
                     }
-                } else {
-                    Logger.w("PendingMessageRepository -> Pending message ${pm.id} not found in DB, removing")
-                    pendingMessageDao.deleteById(pm.id)
-                    failureCount++
+                } finally {
+                    inFlightIds.remove(pm.id)
                 }
             }
 
@@ -139,24 +160,36 @@ class PendingMessageRepository(
      * Retries a single message by id with ONE send attempt (no backoff loop,
      * no give-up cleanup). Used for user-triggered Retry on a failed message:
      * a failed attempt must keep the FAILED row, the pending queue entry and
-     * any staged media intact so the user can tap Retry again later.
+     * any staged media intact so the user can tap Retry again later. If
+     * another send already owns the id, returns
+     * [MessageSendInProgressException] so the caller keeps Retry available
+     * instead of reporting a send success that did not happen.
      */
     suspend fun retrySingleMessage(messageId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val pm =
-                pendingMessageDao.getById(messageId)
-                    ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
-            val result =
-                if (pm.groupId != null) {
-                    sendGroupedAttachmentWithBackoff(pm, maxAttempts = 1, cleanupOnGiveUp = false)
-                } else {
-                    val msg =
-                        messageDao.getMessageById(messageId)
-                            ?: return@withContext Result.failure(Exception("Message $messageId not found"))
-                    sendMessageWithBackoff(pm, msg, maxAttempts = 1, cleanupOnGiveUp = false)
+            pendingMessageDao.getById(messageId)
+                ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
+            if (!inFlightIds.add(messageId)) {
+                return@withContext Result.failure(MessageSendInProgressException(messageId))
+            }
+            try {
+                val current =
+                    pendingMessageDao.getById(messageId)
+                        ?: return@withContext Result.success(Unit)
+                if (current.groupId != null) {
+                    val result = sendGroupedAttachmentWithBackoff(current, maxAttempts = 1, cleanupOnGiveUp = false)
+                    refreshPendingState()
+                    return@withContext result
                 }
-            refreshPendingState()
-            result
+                val msg =
+                    messageDao.getMessageById(messageId)
+                        ?: return@withContext Result.failure(Exception("Message $messageId not found"))
+                val result = sendMessageWithBackoff(current, msg, maxAttempts = 1, cleanupOnGiveUp = false)
+                refreshPendingState()
+                result
+            } finally {
+                inFlightIds.remove(messageId)
+            }
         }
 
     /**
