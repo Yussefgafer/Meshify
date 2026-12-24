@@ -16,6 +16,7 @@ import com.p2p.meshify.domain.model.DeleteRequest
 import com.p2p.meshify.domain.model.DeleteType
 import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
+import com.p2p.meshify.domain.model.ReactionUpdate
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
@@ -295,6 +296,167 @@ class ChatRepositoryImplIngestionTest {
             coVerify(exactly = 0) { messageDao.markAsDeletedForEveryone(any(), any(), any()) }
         }
 
+    // ==================== REACTION authorization ====================
+
+    /**
+     * The happy path: the target message belongs to the requesting peer's chat,
+     * the claimed sender matches the wire sender, and the value is a supported
+     * protocol reaction — the update is applied.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION from the chat peer is applied`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-1") } returns
+                message(
+                    id = "msg-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                )
+
+            val payload =
+                reactionPayload(
+                    id = "react-1",
+                    wireSenderId = "peer-a",
+                    update = ReactionUpdate("msg-1", "\uD83D\uDC4D", "peer-a"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 1) { messageDao.updateReaction("msg-1", "\uD83D\uDC4D") }
+        }
+
+    /**
+     * A peer must not be able to react to a message in a different chat. The
+     * request names peer-b, but the target message belongs to peer-a's chat.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION for a message of another chat is rejected`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-1") } returns
+                message(
+                    id = "msg-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                )
+
+            val payload =
+                reactionPayload(
+                    id = "react-2",
+                    wireSenderId = "peer-b",
+                    update = ReactionUpdate("msg-1", "\uD83D\uDC4D", "peer-b"),
+                )
+
+            repo.handleIncomingPayload("peer-b", payload)
+
+            coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+        }
+
+    /**
+     * The sender claimed inside the reaction JSON must match the payload's wire
+     * sender; otherwise the reaction is attributed to someone it did not come
+     * from.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION with mismatched claimed sender is rejected`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-1") } returns
+                message(
+                    id = "msg-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                )
+
+            val payload =
+                reactionPayload(
+                    id = "react-3",
+                    wireSenderId = "peer-a",
+                    update = ReactionUpdate("msg-1", "\uD83D\uDC4D", "not-the-sender"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+        }
+
+    /**
+     * Only the protocol's reaction values may be stored; anything else is
+     * rejected even from the right peer about the right message.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION with unsupported value is rejected`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-1") } returns
+                message(
+                    id = "msg-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                )
+
+            val payload =
+                reactionPayload(
+                    id = "react-4",
+                    wireSenderId = "peer-a",
+                    update = ReactionUpdate("msg-1", "not-a-reaction", "peer-a"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+        }
+
+    /**
+     * A reaction naming an unknown message id must not throw and must not
+     * update anything — it is simply not actionable.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION for unknown message is a no-op`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-x") } returns null
+
+            val payload =
+                reactionPayload(
+                    id = "react-5",
+                    wireSenderId = "peer-a",
+                    update = ReactionUpdate("msg-x", "\uD83D\uDC4D", "peer-a"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+        }
+
+    /**
+     * A null reaction means the peer removed theirs; it stays valid even
+     * though it is not one of the supported values.
+     */
+    @Test
+    fun `handleIncomingPayload — REACTION removal with null value is applied`() =
+        runTest {
+            val repo = newRepo()
+            coEvery { messageDao.getMessageById("msg-1") } returns
+                message(
+                    id = "msg-1",
+                    chatId = "peer-a",
+                    senderId = "self-id",
+                )
+
+            val payload =
+                reactionPayload(
+                    id = "react-6",
+                    wireSenderId = "peer-a",
+                    update = ReactionUpdate("msg-1", null, "peer-a"),
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+
+            coVerify(exactly = 1) { messageDao.updateReaction("msg-1", null) }
+        }
+
     // ==================== failed processing must not burn the dedupe id ====================
 
     /**
@@ -509,6 +671,17 @@ class ChatRepositoryImplIngestionTest {
         }
 
     // ==================== helpers ====================
+
+    private fun reactionPayload(
+        id: String,
+        wireSenderId: String,
+        update: ReactionUpdate,
+    ) = Payload(
+        id = id,
+        senderId = wireSenderId,
+        type = Payload.PayloadType.REACTION,
+        data = Json.encodeToString(update).toByteArray(),
+    )
 
     private fun message(
         id: String,

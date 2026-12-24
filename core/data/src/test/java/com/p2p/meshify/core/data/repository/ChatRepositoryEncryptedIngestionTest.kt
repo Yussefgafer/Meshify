@@ -33,6 +33,7 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -472,6 +473,61 @@ class ChatRepositoryEncryptedIngestionTest {
             }
 
             coVerify(exactly = 1) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    /**
+     * Decryption succeeds but the plaintext is not a well-formed envelope: the
+     * payload is dropped with no chat row, no unread bump, no placeholder and
+     * no ACK, and its id is not recorded as processed, so a redelivery reaches
+     * the decode step again instead of being deduped away.
+     */
+    @Test
+    fun malformedEnvelope_isDroppedWithoutPlaceholderAndRedeliveryRetries() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "cipher-bytes".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-malformed") } returns byteArrayOf(0)
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-malformed",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                )
+
+            repo.handleIncomingPayload("peer-a", payload)
+            repo.handleIncomingPayload("peer-a", payload)
+
+            verify(exactly = 2) { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-malformed") }
+            coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { chatDao.insertChat(any()) }
+            coVerify(exactly = 0) { chatDao.incrementUnreadCount(any()) }
+            coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
+        }
+
+    @Test
+    fun cancellationDuringDecrypt_propagatesWithoutPlaceholderOrProcessedId() =
+        runTest {
+            val cipher = mockk<MessageCipher>(relaxed = true)
+            val ciphertext = "cipher-cancelled".toByteArray()
+            every { cipher.decrypt(ciphertext, "wire-sender", "self-id", "enc-cancelled") } throws
+                CancellationException("cancelled")
+            val repo = newRepo(cipher)
+            val payload =
+                Payload(
+                    id = "enc-cancelled",
+                    senderId = "wire-sender",
+                    type = Payload.PayloadType.TEXT,
+                    data = ciphertext,
+                )
+
+            val thrown = runCatching { repo.handleIncomingPayload("peer-a", payload) }.exceptionOrNull()
+
+            assertTrue("cancellation must propagate (thrown=$thrown)", thrown is CancellationException)
+            coVerify(exactly = 0) { messageDao.insertMessage(any()) }
+            coVerify(exactly = 0) { chatDao.insertChat(any()) }
             coVerify(exactly = 0) { transport.sendPayload(any(), any()) }
         }
 }

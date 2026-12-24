@@ -16,6 +16,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +42,8 @@ class ReactionRepositoryTest {
         override val transportName: String,
         override val isAvailable: Boolean = true,
         override val capabilities: Set<TransportCapability> = emptySet(),
-        val sendResult: Result<Unit> = Result.success(Unit)
+        val sendResult: Result<Unit> = Result.success(Unit),
+        val sendException: Throwable? = null
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
         private val _online = MutableStateFlow<Set<String>>(emptySet())
@@ -58,6 +60,7 @@ class ReactionRepositoryTest {
         override suspend fun stopDiscovery() {}
         override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> {
             sentPayloads += targetDeviceId to payload
+            sendException?.let { throw it }
             return sendResult
         }
     }
@@ -165,5 +168,46 @@ class ReactionRepositoryTest {
         val result = repo.addReaction("msg1", "\uD83D\uDC4D")
         assertTrue("addReaction propagates transport failure", result.isFailure)
         assertEquals(1, lan.sentPayloads.size)
+    }
+
+    @Test
+    fun addReaction_transportFailure_doesNotPersistReaction() = runTest {
+        // The local row must stay untouched when the peer send fails, so the UI
+        // never shows a reaction the peer never received.
+        val scheduler = testScheduler
+        val lan = FakeTransport("lan", sendResult = Result.failure(Exception("nope")))
+        val (repo, messageDao, _) = makeRepo(scheduler, textMessage(), lan)
+
+        val result = repo.addReaction("msg1", "\uD83D\uDC4D")
+        assertTrue(result.isFailure)
+        coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+    }
+
+    @Test
+    fun addReaction_transportCancellation_propagatesWithoutPersistingReaction() = runTest {
+        val scheduler = testScheduler
+        val lan = FakeTransport("lan", sendException = CancellationException("send cancelled"))
+        val (repo, messageDao, _) = makeRepo(scheduler, textMessage(), lan)
+
+        val thrown =
+            runCatching {
+                repo.addReaction("msg1", "\uD83D\uDC4D")
+            }.exceptionOrNull()
+
+        assertTrue(
+            "cancellation must reach the caller (thrown=$thrown)",
+            thrown is CancellationException && thrown.message == "send cancelled",
+        )
+        coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
+    }
+
+    @Test
+    fun addReaction_noTransport_doesNotPersistReaction() = runTest {
+        val scheduler = testScheduler
+        val (repo, messageDao, _) = makeRepo(scheduler, textMessage(), transport = null)
+
+        val result = repo.addReaction("msg1", "\uD83D\uDC4D")
+        assertTrue(result.isFailure)
+        coVerify(exactly = 0) { messageDao.updateReaction(any(), any()) }
     }
 }

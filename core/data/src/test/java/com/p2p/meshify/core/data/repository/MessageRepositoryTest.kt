@@ -23,7 +23,10 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,7 +91,8 @@ class MessageRepositoryTest {
         override val transportName: String,
         override val isAvailable: Boolean = true,
         override val capabilities: Set<TransportCapability> = emptySet(),
-        val sendResult: Result<Unit> = Result.success(Unit)
+        val sendResult: Result<Unit> = Result.success(Unit),
+        val sendException: Throwable? = null
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
         private val _online = MutableStateFlow<Set<String>>(emptySet())
@@ -106,6 +110,7 @@ class MessageRepositoryTest {
         override suspend fun stopDiscovery() {}
         override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> {
             sentPayloads += targetDeviceId to payload
+            sendException?.let { throw it }
             return sendResult
         }
     }
@@ -414,5 +419,59 @@ class MessageRepositoryTest {
         } finally {
             temp.delete()
         }
+    }
+
+    /**
+     * A cancellation raised during the send must propagate to the caller
+     * instead of being disguised as a send failure: no FAILED status and no
+     * queued retry for a send nobody cancelled as a failure.
+     */
+    @Test
+    fun sendFileMessage_cancellationDuringSend_propagatesWithoutMarkingFailedOrQueueing() = runTest(UnconfinedTestDispatcher()) {
+        val scheduler = testScheduler
+        val lan = FakeTransport("lan", sendException = CancellationException("send cancelled"))
+        val s = setup(scheduler, lan, onlinePeers = setOf("peerA"))
+
+        val thrown = runCatching {
+            s.repo.sendFileMessage(
+                peerId = "peerA",
+                peerName = "Bob",
+                fileBytes = "hello".toByteArray(),
+                fileName = "x.bin",
+                fileType = MessageType.FILE,
+                replyToId = null
+            )
+        }.exceptionOrNull()
+
+        assertTrue(
+            "cancellation must reach the caller (thrown=$thrown)",
+            thrown is CancellationException && thrown.message == "send cancelled",
+        )
+        coVerify(exactly = 0) { s.messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+        coVerify(exactly = 0) { s.pendingDao.insert(any()) }
+    }
+
+    @Test
+    fun sendFileMessage_sendTimeout_marksFailedAndQueuesForRetry() = runTest(UnconfinedTestDispatcher()) {
+        val scheduler = testScheduler
+        val timeout = runCatching {
+            withTimeout(1L) { awaitCancellation() }
+        }.exceptionOrNull() as kotlinx.coroutines.TimeoutCancellationException
+        val lan = FakeTransport("lan", sendException = timeout)
+        val s = setup(scheduler, lan, onlinePeers = setOf("peerA"))
+
+        val result = s.repo.sendFileMessage(
+            peerId = "peerA",
+            peerName = "Bob",
+            fileBytes = "hello".toByteArray(),
+            fileName = "x.bin",
+            fileType = MessageType.FILE,
+            replyToId = null
+        )
+
+        assertTrue("send timeout must surface as failure", result.isFailure)
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException)
+        coVerify(exactly = 1) { s.messageDao.updateMessageStatus(any(), MessageStatus.FAILED) }
+        coVerify(exactly = 1) { s.pendingDao.insert(any()) }
     }
 }

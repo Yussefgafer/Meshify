@@ -15,10 +15,12 @@ import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -246,6 +248,63 @@ class ChatRepositoryImplDeleteMessageTest {
             } finally {
                 media.delete()
             }
+        }
+
+    /**
+     * A delete-for-everyone whose wire send fails must leave the local message
+     * and its media untouched and report failure: marking the row deleted
+     * would show the message gone here while the peer keeps it.
+     */
+    @Test
+    fun `delete for everyone — failed send keeps the local message and its media`() =
+        runTest {
+            val repo = newRepo()
+            val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(9, 9, 9)) }
+            try {
+                coEvery { messageDao.getMessageById("m-6") } returns mediaMessage("m-6", media.absolutePath)
+                coEvery { transport.sendPayload(any(), any()) } returns Result.failure(RuntimeException("offline"))
+
+                val result = repo.deleteMessage("m-6", DeleteType.DELETE_FOR_EVERYONE)
+
+                assertTrue("failed delete-for-everyone send must surface as failure", result.isFailure)
+                assertTrue("media must survive a failed delete-for-everyone send", media.exists())
+            } finally {
+                media.delete()
+            }
+            coVerify(exactly = 0) { messageDao.markAsDeletedForEveryone(any(), any(), any()) }
+            coVerify(exactly = 0) { messageDao.deleteAttachmentsForMessages(any()) }
+        }
+
+    /**
+     * Cancellation during the wire send must reach the caller instead of being
+     * turned into a failed delete result, and it must not mutate the local row
+     * or its media.
+     */
+    @Test
+    fun `delete for everyone — cancellation during send propagates without local mutation`() =
+        runTest {
+            val repo = newRepo()
+            val media = File.createTempFile("media", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            try {
+                coEvery { messageDao.getMessageById("m-7") } returns mediaMessage("m-7", media.absolutePath)
+                coEvery { transport.sendPayload(any(), any()) } throws
+                    CancellationException("delete cancelled")
+
+                val thrown =
+                    runCatching {
+                        repo.deleteMessage("m-7", DeleteType.DELETE_FOR_EVERYONE)
+                    }.exceptionOrNull()
+
+                assertTrue(
+                    "cancellation must reach the caller (thrown=$thrown)",
+                    thrown is CancellationException && thrown.message == "delete cancelled",
+                )
+                assertTrue("media must survive cancellation during delete", media.exists())
+            } finally {
+                media.delete()
+            }
+            coVerify(exactly = 0) { messageDao.markAsDeletedForEveryone(any(), any(), any()) }
+            coVerify(exactly = 0) { messageDao.deleteAttachmentsForMessages(any()) }
         }
 
     @Test

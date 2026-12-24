@@ -224,4 +224,44 @@ class SettingsRepositoryTest {
         val result = repository.importBackup("{not valid json")
         assertTrue(result.isFailure)
     }
+
+    private fun backupJson(entries: Map<String, String>): String =
+        kotlinx.serialization.json.Json.encodeToString(
+            kotlinx.serialization.json.JsonObject.serializer(),
+            kotlinx.serialization.json.JsonObject(entries.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) })
+        )
+
+    @Test
+    fun importBackup_invalidThemeModeRejectedAndNothingWritten() = runTest {
+        repository.updateDisplayName("Before")
+        val json = backupJson(
+            mapOf(
+                "display_name" to "After",
+                "theme_mode" to "PURPLE"
+            )
+        )
+
+        val result = repository.importBackup(json)
+
+        assertTrue("invalid theme_mode must fail the import", result.isFailure)
+        assertEquals("Before", repository.displayName.first())
+        assertEquals(ThemeMode.SYSTEM, repository.themeMode.first())
+    }
+
+    @Test
+    fun importBackup_invalidTransportModeRejectedAndNothingWritten() = runTest {
+        repository.updateDisplayName("Before")
+        val json = backupJson(
+            mapOf(
+                "display_name" to "After",
+                "transport_mode" to "PIGEON"
+            )
+        )
+
+        val result = repository.importBackup(json)
+
+        assertTrue("invalid transport_mode must fail the import", result.isFailure)
+        assertEquals("Before", repository.displayName.first())
+        assertEquals(TransportMode.MULTI_PATH, repository.transportMode.first())
+    }
 }

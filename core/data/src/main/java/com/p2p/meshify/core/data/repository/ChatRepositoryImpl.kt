@@ -40,6 +40,7 @@ import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.PeerAvatarHash
 import com.p2p.meshify.domain.security.model.MessageEnvelope
 import com.p2p.meshify.domain.security.model.SecurityEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,6 +82,22 @@ private const val DECRYPTION_FAILED_REASON = "decryption failed"
 
 /** Reason attached when this device's identity cannot be loaded. */
 private const val KEYSTORE_UNAVAILABLE_REASON = "device identity unavailable"
+
+
+/**
+ * Reaction values the protocol carries (thumbs up, heart, laugh, surprised,
+ * wave). Written as code points so the stored strings stay byte-identical to
+ * the chat UI's reaction options without embedding glyphs in this file. Null
+ * is not in this set: it means the reaction was removed and is always valid.
+ */
+private val SUPPORTED_REACTIONS: Set<String> =
+    setOf(
+        "\uD83D\uDC4D",
+        "\u2764\uFE0F",
+        "\uD83D\uDE02",
+        "\uD83D\uDE2E",
+        "\uD83D\uDC4B",
+    )
 
 /**
  * ChatRepositoryImpl - Facade pattern for chat operations.
@@ -619,13 +636,25 @@ class ChatRepositoryImpl(
                 val transport =
                     transportManager.selectBestTransport(message.chatId).firstOrNull()
                         ?: return Result.failure(Exception("No available transport"))
-                transport.sendPayload(message.chatId, payload)
-
-                // Mark locally only after the send succeeded
-                messageDao.markAsDeletedForEveryone(messageId, System.currentTimeMillis(), message.senderId)
-                removeMediaIfUnreferenced(message)
-                Result.success(Unit)
+                val sendResult = transport.sendPayload(message.chatId, payload)
+                if (sendResult.isFailure) {
+                    // The peer still has the message: keep the local row and its
+                    // media intact and surface the failure so the user can retry.
+                    Logger.w(
+                        "ChatRepository -> DELETE_FOR_EVERYONE send failed for $messageId; keeping the local message: " +
+                            sendResult.exceptionOrNull()?.message,
+                        tag = "ChatRepository",
+                    )
+                    sendResult
+                } else {
+                    // Mark locally only after the send succeeded
+                    messageDao.markAsDeletedForEveryone(messageId, System.currentTimeMillis(), message.senderId)
+                    removeMediaIfUnreferenced(message)
+                    Result.success(Unit)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("ChatRepository -> Failed to delete message: $messageId", e)
             Result.failure(e)
@@ -791,6 +820,8 @@ class ChatRepositoryImpl(
                         true
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e("ChatRepository -> Failed to handle payload ${payload.id} from $peerId", e, "ChatRepository")
                 false
@@ -867,7 +898,43 @@ class ChatRepositoryImpl(
         peerId: String,
         payload: Payload,
     ): Boolean {
+        // A reaction is applied only when it is provably about this chat: the
+        // claimed sender must match the wire sender, the target message must
+        // exist and belong to the requesting peer's chat, and the value must
+        // be one the protocol carries. Anything else is ignored (handled, so
+        // the payload id is not retried) exactly like an unauthorized delete.
         val update = Json.decodeFromString<ReactionUpdate>(String(payload.data))
+        if (update.reaction != null && update.reaction !in SUPPORTED_REACTIONS) {
+            Logger.w(
+                "ChatRepository -> Rejecting reaction with unsupported value for ${update.messageId} from $peerId",
+                tag = "ChatRepository",
+            )
+            return true
+        }
+        if (update.senderId != payload.senderId) {
+            Logger.w(
+                "ChatRepository -> Rejecting reaction for ${update.messageId} from $peerId: " +
+                    "claimed sender ${update.senderId} does not match wire sender ${payload.senderId}",
+                tag = "ChatRepository",
+            )
+            return true
+        }
+        val message = messageDao.getMessageById(update.messageId)
+        if (message == null) {
+            Logger.w(
+                "ChatRepository -> Reaction for unknown message ${update.messageId} from $peerId; ignoring",
+                tag = "ChatRepository",
+            )
+            return true
+        }
+        if (message.chatId != peerId) {
+            Logger.w(
+                "ChatRepository -> Rejecting reaction for ${update.messageId} from $peerId: " +
+                    "message belongs to chat ${message.chatId}",
+                tag = "ChatRepository",
+            )
+            return true
+        }
         messageDao.updateReaction(update.messageId, update.reaction)
         return true
     }
@@ -947,7 +1014,23 @@ class ChatRepositoryImpl(
                     return saveResult.isSuccess
                 }
 
-            val envelope = deserializeMessageEnvelope(envelopeData)
+            // Decryption succeeded but the plaintext is not a well-formed
+            // envelope: drop the payload without a chat row, an unread bump,
+            // or a placeholder, and leave the payload id unrecorded so a
+            // redelivery is retried instead of being deduped away.
+            val envelope =
+                try {
+                    deserializeMessageEnvelope(envelopeData)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e(
+                        "Malformed TEXT envelope in payload ${payload.id} from $peerId; dropping message without ACK",
+                        e,
+                        tag = "ChatRepository",
+                    )
+                    return false
+                }
             val text = envelope.text
 
             val saveResult =
@@ -969,6 +1052,8 @@ class ChatRepositoryImpl(
                 Logger.e("Failed to save incoming message from $peerId", tag = "ChatRepository")
             }
             return saveResult.isSuccess
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("Failed to process TEXT message from $peerId", e, "ChatRepository")
             val placeholderResult =

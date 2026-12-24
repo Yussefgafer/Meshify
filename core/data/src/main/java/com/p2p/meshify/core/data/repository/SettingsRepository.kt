@@ -302,6 +302,23 @@ class SettingsRepository(
     override suspend fun importBackup(json: String): Result<Unit> {
         return try {
             val backupData: Map<String, String> = Json.decodeFromString(json)
+            // Enum-backed values are validated before anything is written, so a
+            // corrupt backup fails the whole import instead of storing values
+            // the readers would silently discard as their defaults.
+            backupData["theme_mode"]?.let { value ->
+                try {
+                    ThemeMode.valueOf(value)
+                } catch (e: IllegalArgumentException) {
+                    throw IllegalArgumentException("Invalid theme_mode in backup: $value", e)
+                }
+            }
+            backupData["transport_mode"]?.let { value ->
+                try {
+                    TransportMode.valueOf(value)
+                } catch (e: IllegalArgumentException) {
+                    throw IllegalArgumentException("Invalid transport_mode in backup: $value", e)
+                }
+            }
             prefsStore.edit { prefs ->
                 backupData.forEach { (key, value) ->
                     when (key) {

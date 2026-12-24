@@ -4,6 +4,7 @@
 
 - [Security] Cloud backup and device transfer now exclude chat media, staged files, avatars, the settings DataStore, and the BLE peer-id preference; BLE peer-id writes commit synchronously and pinned-key writes drain on a serialized writer with failure logging.
 - [Fix] Notification chat launches consume their extras once, preserve pending navigation and drafts across rotation without stacking duplicate chat destinations, and the foreground service no longer starts or stops Application-owned transports; a timed-out reply chat lookup follows the retry path instead of reporting chat not found.
+- [Fix] Failed delete-for-everyone sends keep the local message and media, inbound reactions are validated against the target message and sender before applying, local reaction updates apply only after a successful send, caller cancellation during a send propagates without marking the message failed while a send timeout is marked failed and queued for retry, malformed TEXT envelopes are dropped without creating a placeholder or consuming the payload, and backup import rejects invalid theme and transport mode values.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.

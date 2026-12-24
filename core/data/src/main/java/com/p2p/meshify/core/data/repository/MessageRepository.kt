@@ -21,6 +21,7 @@ import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -387,6 +388,21 @@ class MessageRepository(
                     Logger.d("MessageRepository -> saveAndSend COMPLETE: messageId=${message.id}")
                     return@withContext Result.success(Unit)
                 }
+            } catch (e: TimeoutCancellationException) {
+                // A send that hit the timeout is a send failure, not a caller
+                // cancellation: surface failure and leave a retry behind.
+                Logger.e("MessageRepository -> Send timed out", e)
+                try {
+                    messageDao.updateMessageStatus(message.id, MessageStatus.FAILED)
+                    queuePayloadForRetry(message, peerId, cleanName, payloadType, data)
+                } catch (dbError: Exception) {
+                    Logger.e("MessageRepository -> Failed to update message status after timeout", dbError)
+                }
+                return@withContext Result.failure(e)
+            } catch (e: CancellationException) {
+                // A cancelled caller must observe the cancellation instead of a
+                // FAILED row and a queued retry masquerading as a send failure.
+                throw e
             } catch (e: Exception) {
                 Logger.e("MessageRepository -> Failed to save and send message", e)
                 // Ensure message is not left in limbo — mark as FAILED and queue for retry

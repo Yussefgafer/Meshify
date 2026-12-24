@@ -6,6 +6,7 @@ import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.model.ReactionUpdate
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.core.network.TransportManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -28,7 +29,9 @@ class ReactionRepository(
 ) {
 
     /**
-     * Add or update a reaction to a message.
+     * Add or update a reaction to a message. The local row is updated only
+     * after the peer send succeeds, so the UI never shows a reaction the peer
+     * never received.
      */
     suspend fun addReaction(messageId: String, reaction: String?): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -37,10 +40,8 @@ class ReactionRepository(
 
             val myId = settingsRepository.getDeviceId()
 
-            // Update reaction in database
-            messageDao.updateReaction(messageId, reaction)
-
-            // Send reaction update to peer
+            // Send the reaction update to the peer first; the local row follows
+            // only on success.
             val update = ReactionUpdate(messageId, reaction, myId)
             val payload = Payload(
                 senderId = myId,
@@ -56,8 +57,12 @@ class ReactionRepository(
                 return@withContext sendResult
             }
 
+            messageDao.updateReaction(messageId, reaction)
+
             Logger.d("ReactionRepository -> Reaction ${reaction ?: "removed"} for message: $messageId")
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("ReactionRepository -> Failed to add reaction to message: $messageId", e)
             Result.failure(e)
