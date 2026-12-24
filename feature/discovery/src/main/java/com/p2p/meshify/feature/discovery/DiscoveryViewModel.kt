@@ -83,17 +83,32 @@ class DiscoveryViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(DiscoveryUiState())
     val uiState: StateFlow<DiscoveryUiState> = _uiState.asStateFlow()
 
-    // MINOR FIX m3: Use Map for O(1) lookup instead of O(n) indexOfFirst
+    /** Latest address and signal reported on one transport for a peer. */
+    private data class PeerTransportDetail(
+        val address: String,
+        val rssi: Int?
+    )
+
+    // Look peers up by id in O(1) instead of scanning the list.
     private val peerMap = mutableMapOf<String, PeerDevice>()
-    // Track which transports have seen each peer — remove only when all transports are lost
-    private val peerTransports = mutableMapOf<String, MutableSet<com.p2p.meshify.domain.model.TransportType>>()
+    // Address and RSSI are tracked per transport (LAN/BLE keys only, BOTH expands
+    // to both) so losing one transport recomputes the merged peer from the rest.
+    private val peerTransports = mutableMapOf<String, MutableMap<TransportType, PeerTransportDetail>>()
 
     init {
         observeTransportEvents()
         // Seed already-known peers so returning to Discovery doesn't blank the list.
         // The merged event flow has replay=0, so a recreated ViewModel would otherwise
         // only refill on the next scan result (or stay empty until the next discovery).
-        peerMap.putAll(transportManager.discoveredPeers.value)
+        val seededPeers = transportManager.discoveredPeers.value
+        peerMap.putAll(seededPeers)
+        // Seed per-transport tracking from each peer's merged transport type so a
+        // single DeviceLost after returning to this screen does not drop a peer
+        // that is still visible on another transport.
+        seededPeers.values.forEach { peer ->
+            val detail = PeerTransportDetail(address = peer.address, rssi = peer.rssi)
+            peerTransports[peer.id] = transportsOf(peer.transportType).associateWith { detail }.toMutableMap()
+        }
         _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
         checkWifiState()
         viewModelScope.launch {
@@ -135,22 +150,17 @@ class DiscoveryViewModel @Inject constructor(
 
     private fun handleDeviceDiscovered(event: TransportEvent.DeviceDiscovered) {
         val existingPeer = peerMap[event.deviceId]
-        val mergedTransportType = mergeTransportType(existingPeer?.transportType, event.transportType)
-        val bestRssi = mergeRssi(existingPeer?.rssi, event.rssi)
-        val bestName = mergeName(existingPeer?.name, event.deviceName)
-        val bestAddress = existingPeer?.address ?: event.address
-
-        // Track this transport for the peer
-        val transports = peerTransports.getOrPut(event.deviceId) { mutableSetOf() }
-        transports.add(event.transportType)
+        val transports = peerTransports.getOrPut(event.deviceId) { mutableMapOf() }
+        val detail = PeerTransportDetail(address = event.address, rssi = event.rssi)
+        transportsOf(event.transportType).forEach { transport -> transports[transport] = detail }
 
         val updatedPeer = PeerDevice(
             id = event.deviceId,
-            name = bestName,
-            address = bestAddress,
-            rssi = bestRssi,
+            name = mergeName(existingPeer?.name, event.deviceName),
+            address = mergedAddress(transports),
+            rssi = mergedRssi(transports),
             isConnected = existingPeer?.isConnected ?: false,
-            transportType = mergedTransportType
+            transportType = mergedTransportType(transports)
         )
         peerMap[event.deviceId] = updatedPeer
 
@@ -163,18 +173,37 @@ class DiscoveryViewModel @Inject constructor(
         }
     }
 
-    /** Merge transport types: LAN + BLE → BOTH */
-    private fun mergeTransportType(existing: TransportType?, incoming: TransportType): TransportType = when {
-        existing == null -> incoming
-        existing == TransportType.BOTH -> TransportType.BOTH
-        existing != incoming -> TransportType.BOTH
-        else -> incoming
+    /** Expands a reported transport type to the concrete transports it covers. */
+    private fun transportsOf(transportType: TransportType): List<TransportType> = when (transportType) {
+        TransportType.BOTH -> listOf(TransportType.LAN, TransportType.BLE)
+        TransportType.LAN, TransportType.BLE -> listOf(transportType)
     }
 
-    /** Keep strongest RSSI (less negative = stronger) */
-    private fun mergeRssi(existing: Int?, incoming: Int?): Int? =
-        if (existing != null && incoming != null) maxOf(existing, incoming)
-        else incoming ?: existing
+    /** Merged transport type for the transports that currently report a peer. */
+    private fun mergedTransportType(transports: Map<TransportType, PeerTransportDetail>): TransportType = when {
+        transports.containsKey(TransportType.LAN) && transports.containsKey(TransportType.BLE) ->
+            TransportType.BOTH
+        transports.containsKey(TransportType.LAN) -> TransportType.LAN
+        else -> TransportType.BLE
+    }
+
+    /** Strongest signal among the transports that currently report the peer. */
+    private fun mergedRssi(transports: Map<TransportType, PeerTransportDetail>): Int? =
+        transports.values.mapNotNull { it.rssi }.maxOrNull()
+
+    /**
+     * Address shown for the merged peer. LAN wins when present because its
+     * address is the stable network address; otherwise the BLE address is used.
+     * A blank preferred address never hides a usable address from the other transport.
+     */
+    private fun mergedAddress(transports: Map<TransportType, PeerTransportDetail>): String =
+        transports[TransportType.LAN]
+            ?.takeIf { it.address.isNotBlank() }
+            ?.address
+            ?: transports[TransportType.BLE]
+                ?.takeIf { it.address.isNotBlank() }
+                ?.address
+                ?: ""
 
     /** Prefer real peer name over generic "Peer_XXXX" */
     private fun mergeName(existing: String?, incoming: String): String = when {
@@ -184,31 +213,32 @@ class DiscoveryViewModel @Inject constructor(
     }
 
     private fun handleDeviceLost(event: TransportEvent.DeviceLost) {
-        // Remove this transport from the peer's tracked transports
         val transports = peerTransports[event.deviceId]
-        if (transports != null) {
-            transports.remove(event.transportType)
-            // Remove the peer only when all transports are lost
-            if (transports.isNotEmpty()) {
-                // Still visible on another transport — update the peer's transport type
-                val existingPeer = peerMap[event.deviceId]
-                if (existingPeer != null) {
-                    val remainingTransport = transports.single()
-                    val updatedPeer = existingPeer.copy(transportType = remainingTransport)
-                    peerMap[event.deviceId] = updatedPeer
-                    _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
-                }
-                return
-            }
-            // All transports lost — remove the peer entirely
+        if (transports == null) {
+            // No tracked transports remain for this peer, so it cannot still be
+            // visible on another transport.
+            peerMap.remove(event.deviceId)
+            _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
+            return
+        }
+
+        transportsOf(event.transportType).forEach { transport -> transports.remove(transport) }
+        if (transports.isEmpty()) {
             peerTransports.remove(event.deviceId)
+            peerMap.remove(event.deviceId)
+        } else {
+            // Still visible on another transport: recompute the merged peer from
+            // the surviving transport entries only.
+            val existingPeer = peerMap[event.deviceId]
+            if (existingPeer != null) {
+                peerMap[event.deviceId] = existingPeer.copy(
+                    address = mergedAddress(transports),
+                    rssi = mergedRssi(transports),
+                    transportType = mergedTransportType(transports)
+                )
+            }
         }
-        peerMap.remove(event.deviceId)
-        _uiState.update {
-            it.copy(
-                discoveredPeers = peerMap.values.toList()
-            )
-        }
+        _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
     }
 
     private fun handleError(event: TransportEvent.Error) {
@@ -229,18 +259,20 @@ class DiscoveryViewModel @Inject constructor(
     }
 
     /**
-     * UX-05: Trigger manual refresh for pull-to-refresh
-     * P0-3: Actually restart discovery instead of just delaying
-     * P0-4: Clear error message on refresh
+     * Trigger a manual refresh: restart discovery so fresh devices are
+     * found, and clear any error left by the previous scan.
      */
     fun refresh() {
         checkWifiState()
+        if (!_uiState.value.canDiscover) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, isSearching = true, errorMessage = null, nonFatalError = null) }
 
+            var stopCompleted = false
             try {
                 // Stop and restart discovery to find fresh devices
                 transportManager.stopDiscoveryOnAll()
+                stopCompleted = true
                 kotlinx.coroutines.delay(DISCOVERY_CLEANUP_DELAY_MS) // Brief pause for cleanup
                 transportManager.startDiscoveryOnAll()
                 // Give discovery some time to find devices
@@ -248,7 +280,23 @@ class DiscoveryViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e // Don't catch cancellation
             } catch (e: Exception) {
+                Logger.e("DiscoveryViewModel -> Refresh failed: ${e.message}", e)
                 _uiState.update { it.copy(errorMessage = "Refresh failed: ${e.message}") }
+                if (!stopCompleted) {
+                    // Stopping failed before the restart above could run. Attempt
+                    // the restart now so discovery is not left stopped; a recovery
+                    // failure is logged and the original error stays visible.
+                    try {
+                        transportManager.startDiscoveryOnAll()
+                    } catch (recoveryException: kotlinx.coroutines.CancellationException) {
+                        throw recoveryException
+                    } catch (recoveryException: Exception) {
+                        Logger.e(
+                            "DiscoveryViewModel -> Failed to restart discovery after stop failure: ${recoveryException.message}",
+                            recoveryException
+                        )
+                    }
+                }
             } finally {
                 _uiState.update { it.copy(isRefreshing = false, isSearching = false) }
             }

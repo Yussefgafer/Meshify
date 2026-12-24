@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="discovery_unavailable_title">Discovery unavailable</string>
+    <string name="discovery_unavailable_message">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
+    <string name="discovery_unavailable_desc">Discovery unavailable icon</string>
+    <string name="discovery_open_settings">Open Settings</string>
+</resources>

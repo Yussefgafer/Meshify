@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.feature.discovery.R as DiscoveryR
 import com.p2p.meshify.core.ui.components.MeshifyAvatar
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
@@ -101,14 +102,17 @@ fun DiscoveryScreen(
                     // UX-04: Refresh button in app bar
                     IconButton(
                         onClick = { viewModel.refresh() },
-                        enabled = !uiState.isRefreshing,
+                        enabled = !uiState.isRefreshing && uiState.canDiscover,
                         shapes = IconButtonDefaults.shapes()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.content_desc_refresh),
-                            tint = if (uiState.isRefreshing) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface
+                            tint = when {
+                                uiState.isRefreshing -> MaterialTheme.colorScheme.primary
+                                !uiState.canDiscover -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
                         )
                     }
                 }
@@ -131,6 +135,13 @@ fun DiscoveryScreen(
                 WifiDisabledState(
                     onOpenSettings = {
                         val intent = Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                        context.startActivity(intent)
+                    }
+                )
+            } else if (!uiState.canDiscover) {
+                DiscoveryUnavailableState(
+                    onOpenSettings = {
+                        val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
                         context.startActivity(intent)
                     }
                 )
@@ -483,6 +494,71 @@ private fun WifiDisabledState(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(stringResource(R.string.discovery_open_wifi_settings))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DiscoveryUnavailableState(
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(MeshifyDesignSystem.Spacing.Xl),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) }
+        Box(
+            modifier = Modifier
+                .size(112.dp)
+                .clip(badgeShape)
+                .background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WifiOff,
+                contentDescription = stringResource(DiscoveryR.string.discovery_unavailable_desc),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(52.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
+
+        Text(
+            text = stringResource(DiscoveryR.string.discovery_unavailable_title),
+            style = MaterialTheme.typography.titleLargeEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
+
+        Text(
+            text = stringResource(DiscoveryR.string.discovery_unavailable_message),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        )
+
+        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
+
+        Button(
+            onClick = onOpenSettings,
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.height(48.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(DiscoveryR.string.discovery_open_settings))
         }
     }
 }

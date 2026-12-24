@@ -8,6 +8,7 @@ import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.model.TransportType
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.testing.MainDispatcherRule
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -140,7 +141,7 @@ class DiscoveryViewModelRefreshTest {
     }
 
     @Test
-    fun refresh_checksWifiState() = runTest {
+    fun refresh_checksWifiStateAndDoesNotRestartWhenDiscoveryUnavailable() = runTest {
         every { wifiStateChecker.isWifiEnabled } returns false
         val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
@@ -150,7 +151,9 @@ class DiscoveryViewModelRefreshTest {
 
         assertFalse(viewModel.uiState.value.isWifiEnabled)
         assertFalse(viewModel.uiState.value.canDiscover)
-        coVerify(exactly = 1) { transportManager.stopDiscoveryOnAll() }
+        assertFalse(viewModel.uiState.value.isRefreshing)
+        coVerify(exactly = 0) { transportManager.stopDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
@@ -213,6 +216,137 @@ class DiscoveryViewModelRefreshTest {
         assertEquals(listOf(seededPeer), viewModel.uiState.value.discoveredPeers)
     }
 
+    @Test
+    fun seededDualTransportPeerSurvivesSingleTransportLost() = runTest {
+        val seededPeer = PeerDevice(
+            id = "seeded",
+            name = "Seed",
+            address = "10.0.0.20",
+            rssi = -58,
+            transportType = TransportType.BOTH
+        )
+        every { transportManager.discoveredPeers } returns MutableStateFlow(mapOf("seeded" to seededPeer))
+
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(seededPeer), viewModel.uiState.value.discoveredPeers)
+
+        eventsFlow.emit(TransportEvent.DeviceLost("seeded", TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        val survivingPeer = viewModel.uiState.value.discoveredPeers.single()
+        assertEquals(TransportType.BLE, survivingPeer.transportType)
+        assertEquals("10.0.0.20", survivingPeer.address)
+        assertEquals(-58, survivingPeer.rssi)
+
+        eventsFlow.emit(TransportEvent.DeviceLost("seeded", TransportType.BLE))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.discoveredPeers.isEmpty())
+    }
+
+    @Test
+    fun deviceLostRecomputesAddressAndRssiFromSurvivingTransport() = runTest {
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        eventsFlow.emit(discoveredAt("shared", "Alice", "192.168.1.50", -40, TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        eventsFlow.emit(discoveredAt("shared", "Alice", "AA:BB:CC:DD:EE:FF", -70, TransportType.BLE))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        var peer = viewModel.uiState.value.discoveredPeers.single()
+        assertEquals(TransportType.BOTH, peer.transportType)
+        assertEquals("192.168.1.50", peer.address)
+        assertEquals(-40, peer.rssi)
+
+        eventsFlow.emit(TransportEvent.DeviceLost("shared", TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        peer = viewModel.uiState.value.discoveredPeers.single()
+        assertEquals(TransportType.BLE, peer.transportType)
+        assertEquals("AA:BB:CC:DD:EE:FF", peer.address)
+        assertEquals(-70, peer.rssi)
+
+        eventsFlow.emit(TransportEvent.DeviceLost("shared", TransportType.BLE))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.discoveredPeers.isEmpty())
+    }
+
+    @Test
+    fun deviceDiscoveredOnSameTransportReplacesAddressAndRssi() = runTest {
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        eventsFlow.emit(discoveredAt("shared", "Alice", "192.168.1.50", -40, TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        eventsFlow.emit(discoveredAt("shared", "Alice", "192.168.1.51", -75, TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        val peer = viewModel.uiState.value.discoveredPeers.single()
+        assertEquals(TransportType.LAN, peer.transportType)
+        assertEquals("192.168.1.51", peer.address)
+        assertEquals(-75, peer.rssi)
+    }
+
+    @Test
+    fun refresh_doesNotRestartDiscoveryWhenBleOnlyIsUnavailable() = runTest {
+        every { settings.transportMode } returns MutableStateFlow(TransportMode.BLE_ONLY)
+        every { settings.bleEnabled } returns MutableStateFlow(false)
+
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.canDiscover)
+        assertFalse(viewModel.uiState.value.showWifiRequired)
+
+        viewModel.refresh()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(2_500L)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.isRefreshing)
+        assertNull(viewModel.uiState.value.errorMessage)
+        coVerify(exactly = 0) { transportManager.stopDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
+    }
+
+    @Test
+    fun refresh_stopFailureAttemptsRestartAndSurfacesError() = runTest {
+        coEvery { transportManager.stopDiscoveryOnAll() } throws RuntimeException("stop failed")
+
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        viewModel.refresh()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        coVerify(exactly = 1) { transportManager.stopDiscoveryOnAll() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        assertEquals("Refresh failed: stop failed", viewModel.uiState.value.errorMessage)
+        assertFalse(viewModel.uiState.value.isRefreshing)
+        assertFalse(viewModel.uiState.value.isSearching)
+    }
+
+    @Test
+    fun refresh_stopFailureWithRecoveryFailureStillSurfacesStopError() = runTest {
+        coEvery { transportManager.stopDiscoveryOnAll() } throws RuntimeException("stop failed")
+        coEvery { transportManager.startDiscoveryOnAll() } throws RuntimeException("start failed")
+
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        viewModel.refresh()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        coVerify(exactly = 1) { transportManager.stopDiscoveryOnAll() }
+        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        assertEquals("Refresh failed: stop failed", viewModel.uiState.value.errorMessage)
+        assertFalse(viewModel.uiState.value.isRefreshing)
+        assertFalse(viewModel.uiState.value.isSearching)
+    }
+
     private fun discovered(
         deviceId: String,
         deviceName: String,
@@ -222,6 +356,20 @@ class DiscoveryViewModelRefreshTest {
         deviceId = deviceId,
         deviceName = deviceName,
         address = "10.0.0.$deviceId",
+        rssi = rssi,
+        transportType = transportType
+    )
+
+    private fun discoveredAt(
+        deviceId: String,
+        deviceName: String,
+        address: String,
+        rssi: Int,
+        transportType: TransportType
+    ) = TransportEvent.DeviceDiscovered(
+        deviceId = deviceId,
+        deviceName = deviceName,
+        address = address,
         rssi = rssi,
         transportType = transportType
     )

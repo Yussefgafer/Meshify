@@ -42,7 +42,9 @@ class DiscoveryScreenTest {
         peers: List<PeerDevice> = emptyList(),
         isSearching: Boolean = false,
         error: String? = null,
-        isRefreshing: Boolean = false
+        isRefreshing: Boolean = false,
+        canDiscover: Boolean = true,
+        showWifiRequired: Boolean = !isWifiEnabled
     ): DiscoveryViewModel {
         val tm = mockk<TransportManager>(relaxed = true)
         every { tm.getAllEventsFlow() } returns MutableSharedFlow()
@@ -58,7 +60,8 @@ class DiscoveryScreenTest {
             isSearching = isSearching,
             errorMessage = error,
             isWifiEnabled = isWifiEnabled,
-            showWifiRequired = !isWifiEnabled,
+            showWifiRequired = showWifiRequired,
+            canDiscover = canDiscover,
             isRefreshing = isRefreshing
         ))
         return vm
@@ -69,6 +72,15 @@ class DiscoveryScreenTest {
         compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
         compose.onNodeWithText("Wi-Fi is disabled").assertIsDisplayed()
         compose.onNodeWithText("Open Wi-Fi Settings").assertIsDisplayed()
+    }
+
+    @Test fun unavailableWhenCannotDiscoverShowsGuidanceInsteadOfEmptyState() {
+        val vm = createVm(isWifiEnabled = false, canDiscover = false, showWifiRequired = false)
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onNodeWithText("Discovery unavailable").assertIsDisplayed()
+        compose.onNodeWithText("Turn on Wi-Fi or Bluetooth to find nearby devices").assertIsDisplayed()
+        compose.onNodeWithText("Open Settings").assertIsDisplayed()
+        compose.onNodeWithText("No devices nearby").assertDoesNotExist()
     }
 
     @Test fun errorStateShowsRetry() {

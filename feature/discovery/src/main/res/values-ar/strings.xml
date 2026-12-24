@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="discovery_unavailable_title">الاكتشاف غير متاح</string>
+    <string name="discovery_unavailable_message">فعّل الواي فاي أو البلوتوث للعثور على الأجهزة القريبة</string>
+    <string name="discovery_unavailable_desc">أيقونة الاكتشاف غير متاح</string>
+    <string name="discovery_open_settings">فتح الإعدادات</string>
+</resources>
