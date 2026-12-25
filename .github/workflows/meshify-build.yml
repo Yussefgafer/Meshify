@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up JDK 27
         uses: actions/setup-java@v6
@@ -30,9 +33,6 @@ jobs:
           java-version: "27"
           distribution: "zulu"
           check-latest: false
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -45,8 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_NAME=$(awk -F'"' '/versionName =/ {print $2; exit}' app/build.gradle.kts)
-          if [ -z "$VERSION_NAME" ]; then
-            echo "::error::Could not extract versionName from app/build.gradle.kts"
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid versionName '$VERSION_NAME' in app/build.gradle.kts."
             exit 1
           fi
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
@@ -61,6 +61,24 @@ jobs:
           if [ "$TAG_VERSION" != "$VERSION_NAME" ]; then
             echo "::error::Tag version v$TAG_VERSION does not match app versionName $VERSION_NAME."
             exit 1
+          fi
+
+      - name: Verify versionCode increased
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          CURRENT_CODE=$(awk -F'=' '/versionCode =/ {gsub(/[^0-9]/, "", $2); print $2; exit}' app/build.gradle.kts)
+          if [[ ! "$CURRENT_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not extract versionCode from app/build.gradle.kts."
+            exit 1
+          fi
+          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$GITHUB_REF_NAME" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            PREV_CODE=$(git show "$PREV_TAG:app/build.gradle.kts" 2>/dev/null | awk -F'=' '/versionCode =/ {gsub(/[^0-9]/, "", $2); print $2; exit}' || true)
+            if [[ "$PREV_CODE" =~ ^[0-9]+$ ]] && [ "$CURRENT_CODE" -le "$PREV_CODE" ]; then
+              echo "::error::versionCode $CURRENT_CODE must be greater than $PREV_CODE from $PREV_TAG."
+              exit 1
+            fi
           fi
 
       - name: Run Lint
@@ -96,10 +114,12 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --build-cache
+        run: ./gradlew :app:assembleRelease
 
       - name: Verify release APK is signed
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
@@ -112,6 +132,24 @@ jobs:
             echo "::error::Unsigned release APK was produced instead of a signed APK."
             exit 1
           fi
+          EXPECTED=$(keytool -list -v -keystore meshify.jks -storepass "$KEYSTORE_PASSWORD" -alias meshify |
+            awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::Could not read SHA-256 certificate fingerprint from meshify.jks."
+            exit 1
+          fi
+          APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" -path '*/build-tools/*/apksigner' -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under Android SDK build-tools."
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK" > apksigner.out
+          ACTUAL=$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' apksigner.out | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Release APK signer certificate does not match meshify.jks."
+            exit 1
+          fi
+          echo "Verified release APK signature against meshify.jks."
 
       - name: Prepare Artifacts
         env:
@@ -128,15 +166,20 @@ jobs:
           cp "$DEBUG_APK" "build-artifacts/Meshify-Debug-${VERSION_NAME}.apk"
           if [ "$IS_RELEASE_TAG" = "true" ]; then
             cp "app/build/outputs/apk/release/app-release.apk" "build-artifacts/Meshify-Release-${VERSION_NAME}.apk"
+            (cd build-artifacts && sha256sum "Meshify-Release-${VERSION_NAME}.apk" > "Meshify-Release-${VERSION_NAME}.apk.sha256")
           fi
 
-      - name: Upload APKs
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: Meshify-Builds
-          path: build-artifacts/*.apk
+          path: build-artifacts/*
           if-no-files-found: error
           retention-days: 7
+
+      - name: Remove release keystore
+        if: always() && startsWith(github.ref, 'refs/tags/v')
+        run: rm -f meshify.jks
 
   release:
     name: GitHub Release
@@ -148,6 +191,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download Artifacts
         uses: actions/download-artifact@v8
@@ -175,6 +220,12 @@ jobs:
             echo "::error::Release APK is empty."
             exit 1
           fi
+          checksums=(artifacts/Meshify-Release-*.apk.sha256)
+          if [ "${#checksums[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK checksum, found ${#checksums[@]}."
+            exit 1
+          fi
+          (cd artifacts && sha256sum -c "$(basename "${checksums[0]}")")
 
       - name: Extract Changelog
         run: |
@@ -202,10 +253,12 @@ jobs:
           echo "Extracted release notes for V${VERSION}."
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           draft: false
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
           body_path: release_body.md
-          files: artifacts/Meshify-Release-*.apk
+          files: |
+            artifacts/Meshify-Release-*.apk
+            artifacts/Meshify-Release-*.apk.sha256
           fail_on_unmatched_files: true

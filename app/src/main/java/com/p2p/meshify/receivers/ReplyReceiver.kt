@@ -687,6 +687,9 @@ private fun NotificationManagerCompat.postNotificationWrapper(id: Int, notificat
     return try {
         notify(id, notification)
         true
+    } catch (e: SecurityException) {
+        Logger.e("ReplyReceiver -> Notification permission denied", e)
+        false
     } catch (e: Exception) {
         Logger.e("ReplyReceiver -> Failed to post notification", e)
         false

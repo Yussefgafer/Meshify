@@ -2,8 +2,6 @@
 <resources>
     <!-- Base application theme. -->
     <style name="Theme.Meshify" parent="android:Theme.Material.Light.NoActionBar">
-        <!-- Dark splash screen: Android 12+ uses windowSplashScreenBackground, older versions use windowBackground -->
-        <item name="android:windowSplashScreenBackground">#1C1B1F</item>
         <item name="android:windowBackground">#1C1B1F</item>
     </style>
 </resources>

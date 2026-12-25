@@ -5,12 +5,17 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.LocaleList
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.SavedStateViewModelFactory
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -223,12 +228,15 @@ class MainActivity : ComponentActivity() {
                                     onChatRoute = { peerId, peerName ->
                                         // Use Hilt to create the ViewModel with SavedStateHandle.
                                         // peerId and peerName are read from SavedStateHandle by the ViewModel.
-                                        val savedStateHandle = androidx.lifecycle.SavedStateHandle()
-                                        savedStateHandle.set("peerId", peerId)
-                                        savedStateHandle.set("peerName", peerName ?: "Peer")
-                                        pendingChatDrafts.take(peerId)?.let { draft ->
-                                            savedStateHandle.set("draftText", draft)
+                                        val initialState = Bundle().apply {
+                                            putString("peerId", peerId)
+                                            putString("peerName", peerName ?: "Peer")
+                                            pendingChatDrafts.take(peerId)?.let { putString("draftText", it) }
                                         }
+                                        val savedStateHandle = ViewModelProvider(
+                                            this@MainActivity,
+                                            SavedStateViewModelFactory(application, this@MainActivity, initialState)
+                                        )[peerId, ChatLaunchArgsViewModel::class.java].savedStateHandle
                                         val chatViewModel: ChatViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                                             key = peerId,
                                             factory = object : androidx.lifecycle.ViewModelProvider.Factory {
@@ -366,14 +374,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @VisibleForTesting
     internal suspend fun handlePendingChatLaunch(
         request: ChatLaunchRequest,
         navController: NavHostController,
         loadChatName: suspend (String) -> String?,
     ) {
         try {
-            val action = chatLaunchAction(request, navController.currentBackStack.value)
+            val action = chatLaunchAction(request, navController.visibleEntries.value)
             stageLaunchDraft(action, pendingChatDrafts)
             when (action) {
                 is ChatLaunchAction.OpenAlreadyVisible -> {
@@ -683,10 +690,13 @@ private fun OnboardingRoute(
 
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-    ) {
+    ) { innerPadding ->
         WelcomeScreen(
             viewModel = onboardingViewModel,
-            onFinish = { finish() }
+            onFinish = { finish() },
+            modifier = Modifier.padding(innerPadding)
         )
     }
 }
+
+private class ChatLaunchArgsViewModel(val savedStateHandle: SavedStateHandle) : ViewModel()

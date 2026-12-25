@@ -67,6 +67,8 @@
 - [Fix] Inline reply notifications finalize the original message notification in place, replacing the reply spinner with the sent state or a retryable error instead of posting a second stale notice.
 - [Fix] Replies now transmit the quoted message id to the recipient in the wire metadata, so the quote renders on both devices from each side's own message row, including after retries; deleted quoted messages show the deleted placeholder instead of their text.
 - [Fix] Incoming messages no longer post a heads-up notification for the conversation currently open on screen; other chats and backgrounded delivery still notify.
+- [Fix] Removed stale app-level Arabic string overrides so the cleaned translations in `:core:common` apply, dropping warning emoji and replacing ASCII ellipses with the Arabic ellipsis character.
+- [Fix] Resolved all Android Lint findings: splash background moved to a v31 resource, notification posting handles `SecurityException`, the activity uses the public Navigation `visibleEntries` API and framework-created `SavedStateHandle`, onboarding Scaffold applies inner padding, and redundant manifest label plus API 26 guards were removed.
 - [Perf] Device identity public keys are exported once and cached instead of serialized on every handshake.
 - [Refactor] The peer key store uses 64 striped locks so lock memory stays bounded.
 - [Refactor] Send-path exceptions now live in `:core:data`, leaving `:core:crypto` with cryptographic errors only.
@@ -79,8 +81,10 @@
 - [Build] Debug APKs include the x86_64 ABI for emulator testing.
 - [Build] Gradle daemon heap is capped at 1 GB, Kotlin compiles inside the daemon, and at most two test tasks per build run at once so builds leave memory for the desktop; the daemon stops after two idle minutes.
 - [Build] Release builds include the x86_64 ABI alongside arm64-v8a and keep Tink enum constant names and generated protobuf class names through `:core:crypto` consumer rules, so emulator installs and the JSON public-key exchange survive R8 minification.
+- [Build] Updated Media3 to 1.11.2 and AndroidX SQLite to 2.7.1, and disabled language splitting in the app bundle for in-app language switching.
 - [CI] Build workflow hardened: `contents: write` limited to the release job, release signing only on `v*` tags, explicit failure on missing signing secrets or a missing signed APK, tag-to-`versionName` verification, and robust non-empty release-note extraction.
 - [CI] GitHub releases attach only the signed release APK; the debug APK is published as a workflow artifact.
+- [CI] Lint now fails on errors with no baseline, release tags verify versionCode increases and validate the APK signature against the signing keystore, releases publish a SHA-256 checksum, the release action is pinned to a commit SHA, and Dependabot applies cooldowns with lower open-PR limits.
 - [Docs] Domain, crypto, and handshake comments now describe message encryption accurately.
 - [Docs] Removed the internal UI design contract from the public repository; it stays local for development.
 

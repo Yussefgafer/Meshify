@@ -7,7 +7,7 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     commit-message:
       prefix: "ci"
       include: "scope"
@@ -26,7 +26,10 @@ updates:
       day: "monday"
       time: "06:00"
       timezone: "UTC"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     commit-message:
       prefix: "build"
       include: "scope"
@@ -39,7 +42,6 @@ updates:
         patterns:
           - "com.android.*"
           - "org.jetbrains.kotlin.*"
-          - "org.jetbrains.kotlin:*"
           - "com.google.devtools.ksp*"
       # Minor and patch updates for everything else, excluding the toolchain.
       gradle-minor-patch:
@@ -48,7 +50,6 @@ updates:
         exclude-patterns:
           - "com.android.*"
           - "org.jetbrains.kotlin.*"
-          - "org.jetbrains.kotlin:*"
           - "com.google.devtools.ksp*"
         update-types:
           - "minor"
