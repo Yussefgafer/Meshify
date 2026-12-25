@@ -9,6 +9,7 @@
 - [Fix] Blocked LAN writes fail after a real write deadline that closes the stalled socket and releases its pooled connection, send cleanup removes only the exact pooled socket used by that send, peers remain discovered while reachable on another transport, BLE runtime-status collectors stop on transport replacement or removal, and failure tracking uses a fixed set of striped locks.
 - [Fix] Discovery keeps a peer visible while another transport still reports it, shows the surviving transport's address and signal after a single-transport loss, disables refresh and shows an unavailable state when no selected transport can discover, and restarts discovery when stopping fails during a refresh.
 - [Fix] Settings writes report DataStore failures as localized errors and skip success callbacks, all avatar update failures show feedback, developer clear-all reports DAO failure and states that settings are kept, and opening GitHub handles a missing browser.
+- [Fix] Peer avatar hashes are validated as 64-character hex names and resolved only inside the avatars directory, non-media staged attachments render a file tile, staged entries are removed by stable id so duplicate URIs stay independent, and stored filenames strip only one internal prefix.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.

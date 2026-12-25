@@ -562,7 +562,7 @@ class ChatViewModelSendPathTest {
         }
 
     @Test
-    fun `removeStagedAttachment — removes exactly one copy of a duplicated URI`() =
+    fun `removeStagedAttachment — removes the exact duplicated entry staged second`() =
         runTest {
             val vm = newVm()
             advanceUntilIdle()
@@ -575,13 +575,15 @@ class ChatViewModelSendPathTest {
             awaitStagingSettled(vm, testScheduler)
             assertEquals(3, vm.uiState.value.stagedAttachments.size)
 
-            vm.removeStagedAttachment(duplicateUri)
+            val secondDuplicate = vm.uiState.value.stagedAttachments[2]
+            vm.removeStagedAttachment(secondDuplicate.id)
             advanceUntilIdle()
 
-            // Only the first copy is removed; the later duplicate keeps its place.
+            // The later duplicate entry is removed by id; the first copy keeps
+            // its place instead of being matched first by URI.
             assertEquals(2, vm.uiState.value.stagedAttachments.size)
             assertEquals(
-                listOf(otherUri, duplicateUri),
+                listOf(duplicateUri, otherUri),
                 vm.uiState.value.stagedAttachments.map { it.uri },
             )
         }

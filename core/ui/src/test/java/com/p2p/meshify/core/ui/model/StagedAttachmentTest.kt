@@ -27,7 +27,18 @@ class StagedAttachmentTest {
 
         assertEquals(uri, copy.uri)
         assertEquals(MessageType.IMAGE, copy.type)
+        assertEquals(original.id, copy.id)
         assertArrayEquals(byteArrayOf(4, 5, 6), copy.bytes)
+    }
+
+    @Test
+    fun `separately staged entries have distinct ids`() {
+        val uri = Uri.parse("content://media/1")
+        val bytes = byteArrayOf(1)
+        val a = StagedAttachment(uri, bytes, MessageType.IMAGE)
+        val b = StagedAttachment(uri, bytes, MessageType.IMAGE)
+
+        assertNotEquals(a.id, b.id)
     }
 
     @Test

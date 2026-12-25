@@ -38,7 +38,6 @@ import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
 import com.p2p.meshify.core.ui.theme.StatusOnline
-import com.p2p.meshify.core.util.FileUtils
 import com.p2p.meshify.core.util.Logger
 import java.io.File
 import com.p2p.meshify.core.common.R as CommonR
@@ -62,6 +61,9 @@ private val AvatarSilhouettes =
 /** Stable silhouette index for a peer; exposed for determinism tests. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun presenceSilhouetteIndex(peerName: String): Int = (peerName.hashCode() and Int.MAX_VALUE) % AvatarSilhouettes.size
+
+/** Avatar hashes are SHA-256 hex digests; anything else can never be a stored avatar name. */
+private val AVATAR_HASH_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
 /**
  * Read once per screen, not once per row. A failed settings query fails safe:
@@ -98,11 +100,23 @@ fun rememberReducedMotion(): Boolean {
  * Content-addressed avatar lookup. Deliberately not remembered: the hash can be
  * learned before its file is written, so the same hash must resolve again after
  * the download lands.
+ *
+ * The hash is peer-controlled, so it is accepted only as a 64-character hex
+ * digest and the canonical candidate path must stay inside `filesDir/avatars`
+ * before any file access. That rejects separators, parent segments, and
+ * symlinked entries that point outside the avatars directory.
  */
 internal fun resolvePeerAvatarFile(
     context: Context,
     hash: String?,
-): File? = hash?.let { FileUtils.getFilePath(context, it, "avatars")?.let(::File) }
+): File? {
+    if (hash == null || !AVATAR_HASH_REGEX.matches(hash)) return null
+    val avatarsDir = File(context.filesDir, "avatars")
+    val candidate = File(avatarsDir, hash)
+    val avatarsPath = avatarsDir.canonicalPath + File.separator
+    if (!candidate.canonicalPath.startsWith(avatarsPath)) return null
+    return candidate.takeIf { it.exists() }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

@@ -39,7 +39,7 @@ fun ChatInputBar(
     onTextChange: (TextFieldValue) -> Unit,
     onSendClick: () -> Unit,
     stagedAttachments: List<StagedAttachment>,
-    onRemoveAttachment: (Uri) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onStageAttachment: (Uri, MessageType) -> Unit,
     onStageAttachments: (List<Uri>, MessageType) -> Unit,
     onAttachmentLimitReached: () -> Unit,

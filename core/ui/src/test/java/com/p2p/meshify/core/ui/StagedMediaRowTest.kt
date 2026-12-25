@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -73,19 +74,90 @@ class StagedMediaRowTest {
     }
 
     @Test fun `remove tap invokes callback when removal is enabled`() {
-        val uri = Uri.parse("content://media/removable")
-        val removed = mutableListOf<Uri>()
+        val attachment = StagedAttachment(uri=Uri.parse("content://media/removable"), bytes=byteArrayOf(1), type=MessageType.IMAGE)
+        val removed = mutableListOf<String>()
         rule.setContent {
             DxTestTheme(dynamicColor=false) {
                 StagedMediaRow(
-                    attachments=listOf(StagedAttachment(uri=uri, bytes=byteArrayOf(1), type=MessageType.IMAGE)),
+                    attachments=listOf(attachment),
                     onRemoveClick={ removed.add(it) },
                     removeEnabled=true
                 )
             }
         }
         rule.onNodeWithContentDescription("Remove attachment").performClick()
-        assertEquals(listOf(uri), removed)
+        assertEquals(listOf(attachment.id), removed)
+    }
+
+    @Test fun `remove tap on the second duplicate passes that entry id`() {
+        val uri = Uri.parse("content://media/duplicate")
+        val first = StagedAttachment(uri=uri, bytes=byteArrayOf(1), type=MessageType.IMAGE)
+        val second = StagedAttachment(uri=uri, bytes=byteArrayOf(2), type=MessageType.IMAGE)
+        val removed = mutableListOf<String>()
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                StagedMediaRow(
+                    attachments=listOf(first, second),
+                    onRemoveClick={ removed.add(it) },
+                    removeEnabled=true
+                )
+            }
+        }
+        rule.onAllNodesWithContentDescription("Remove attachment")[1].performClick()
+        assertEquals(listOf(second.id), removed)
+    }
+
+    @Test fun `file attachment renders a file tile preferring fileName over the uri segment`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                StagedMediaRow(
+                    attachments=listOf(
+                        StagedAttachment(
+                            uri=Uri.parse("content://media/report.pdf"),
+                            bytes=byteArrayOf(1, 2, 3),
+                            type=MessageType.FILE,
+                            fileName="Chosen Report.pdf"
+                        )
+                    ),
+                    onRemoveClick={}
+                )
+            }
+        }
+        rule.onNodeWithText("Chosen Report.pdf").assertIsDisplayed()
+        rule.onNodeWithText("report.pdf").assertDoesNotExist()
+    }
+
+    @Test fun `file attachment falls back from blank fileName to uri segment and generic label`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                StagedMediaRow(
+                    attachments=listOf(
+                        StagedAttachment(
+                            uri=Uri.parse("content://media/notes.txt"),
+                            bytes=byteArrayOf(1),
+                            type=MessageType.FILE,
+                            fileName=null
+                        ),
+                        StagedAttachment(
+                            uri=Uri.parse("content://media/doc"),
+                            bytes=byteArrayOf(2),
+                            type=MessageType.FILE,
+                            fileName="  "
+                        ),
+                        StagedAttachment(
+                            uri=Uri.EMPTY,
+                            bytes=byteArrayOf(3),
+                            type=MessageType.FILE,
+                            fileName=""
+                        )
+                    ),
+                    onRemoveClick={}
+                )
+            }
+        }
+        rule.onNodeWithText("notes.txt").assertIsDisplayed()
+        rule.onNodeWithText("doc").assertIsDisplayed()
+        rule.onNodeWithText("Attachment").assertIsDisplayed()
     }
 
     @Test fun `remove is disabled and inert while sending or staging`() {

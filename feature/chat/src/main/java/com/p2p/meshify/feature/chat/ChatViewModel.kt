@@ -1020,11 +1020,12 @@ class ChatViewModel
             }
         }
 
-        fun removeStagedAttachment(uri: Uri) {
+        /** Removes the exact staged entry with [id]; duplicate URIs staged separately keep their own entries. */
+        fun removeStagedAttachment(id: String) {
             viewModelScope.launch {
                 stageMutex.withLock {
                     val current = _uiState.value.stagedAttachments
-                    val index = current.indexOfFirst { it.uri == uri }
+                    val index = current.indexOfFirst { it.id == id }
                     if (index >= 0) {
                         val updated = current.toMutableList().also { it.removeAt(index) }
                         _uiState.update { it.copy(stagedAttachments = updated) }

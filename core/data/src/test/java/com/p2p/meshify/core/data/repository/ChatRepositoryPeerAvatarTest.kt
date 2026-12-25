@@ -45,6 +45,10 @@ class ChatRepositoryPeerAvatarTest {
     private lateinit var transportManager: TransportManager
     private lateinit var events: MutableSharedFlow<TransportEvent>
     private var repoUnderTest: ChatRepositoryImpl? = null
+    private val hashA = "a".repeat(64)
+    private val hashB = "b".repeat(64)
+    private val hashC = "c".repeat(64)
+    private val hashD = "d".repeat(64)
 
     @Before
     fun setUp() {
@@ -115,17 +119,17 @@ class ChatRepositoryPeerAvatarTest {
     @Test
     fun `handshake with avatarHash stores it for the peer`() =
         runTest {
-            repoUnderTest!!.handleIncomingPayload("peer-a", handshakePayload("hash-1"))
+            repoUnderTest!!.handleIncomingPayload("peer-a", handshakePayload(hashA))
 
-            assertEquals("hash-1", repoUnderTest!!.peerAvatarHashes.value["peer-a"]?.hash)
+            assertEquals(hashA, repoUnderTest!!.peerAvatarHashes.value["peer-a"]?.hash)
         }
 
     @Test
     fun `avatar-less handshake clears the peer entry`() =
         runTest {
             val repo = repoUnderTest!!
-            repo.handleIncomingPayload("peer-a", handshakePayload("hash-1"))
-            assertEquals("hash-1", repo.peerAvatarHashes.value["peer-a"]?.hash)
+            repo.handleIncomingPayload("peer-a", handshakePayload(hashA))
+            assertEquals(hashA, repo.peerAvatarHashes.value["peer-a"]?.hash)
 
             repo.handleIncomingPayload("peer-a", handshakePayload(null))
 
@@ -151,12 +155,12 @@ class ChatRepositoryPeerAvatarTest {
         runTest {
             val repo = repoUnderTest!!
 
-            events.emit(TransportEvent.DeviceDiscovered("peer-b", "Bob", "addr", avatarHash = "hash-b"))
-            waitForHash("peer-b", "hash-b")
+            events.emit(TransportEvent.DeviceDiscovered("peer-b", "Bob", "addr", avatarHash = hashB))
+            waitForHash("peer-b", hashB)
 
-            repo.handleIncomingPayload("peer-b", handshakePayload("hash-authoritative"))
-            events.emit(TransportEvent.DeviceDiscovered("peer-b", "Bob", "addr", avatarHash = "hash-stale"))
-            assertEquals("hash-authoritative", repo.peerAvatarHashes.value["peer-b"]?.hash)
+            repo.handleIncomingPayload("peer-b", handshakePayload(hashC))
+            events.emit(TransportEvent.DeviceDiscovered("peer-b", "Bob", "addr", avatarHash = hashD))
+            assertEquals(hashC, repo.peerAvatarHashes.value["peer-b"]?.hash)
         }
 
     @Test
@@ -214,10 +218,28 @@ class ChatRepositoryPeerAvatarTest {
         }
 
     @Test
+    fun `unsafe avatar hashes are not stored from handshakes or discovery`() =
+        runTest {
+            val repo = repoUnderTest!!
+
+            repo.handleIncomingPayload("peer-a", handshakePayload(hashA))
+            assertEquals(hashA, repo.peerAvatarHashes.value["peer-a"]?.hash)
+            repo.handleIncomingPayload("peer-a", handshakePayload("../../outside"))
+            assertFalse(repo.peerAvatarHashes.value.containsKey("peer-a"))
+
+            // The collector processes events in order, so once the valid peer
+            // appears the unsafe discovery event before it was handled.
+            events.emit(TransportEvent.DeviceDiscovered("peer-b", "Bob", "addr", avatarHash = "../../outside"))
+            events.emit(TransportEvent.DeviceDiscovered("peer-c", "Carol", "addr", avatarHash = hashC))
+            waitForHash("peer-c", hashC)
+            assertFalse(repo.peerAvatarHashes.value.containsKey("peer-b"))
+        }
+
+    @Test
     fun `text payload leaves avatar state untouched`() =
         runTest {
             val repo = repoUnderTest!!
-            repo.handleIncomingPayload("peer-a", handshakePayload("hash-1"))
+            repo.handleIncomingPayload("peer-a", handshakePayload(hashA))
 
             repo.handleIncomingPayload(
                 "peer-a",
@@ -228,6 +250,6 @@ class ChatRepositoryPeerAvatarTest {
                 ),
             )
 
-            assertEquals("hash-1", repo.peerAvatarHashes.value["peer-a"]?.hash)
+            assertEquals(hashA, repo.peerAvatarHashes.value["peer-a"]?.hash)
         }
 }

@@ -23,6 +23,32 @@ class AttachmentUiModelTest {
     }
 
     @Test
+    fun `stored album name strips exactly one internal prefix`() {
+        assertEquals(
+            "received_photo_final.jpg",
+            displayNameFromStoredPath("/data/media/received_album_g_0_received_photo_final.jpg"),
+        )
+        assertEquals(
+            "sent_report_final.pdf",
+            displayNameFromStoredPath("sent_album_abc_12_sent_report_final.pdf"),
+        )
+    }
+
+    @Test
+    fun `stored single name strips exactly one internal prefix`() {
+        assertEquals(
+            "received_album_q_0_doc.txt",
+            displayNameFromStoredPath("received_xyz_received_album_q_0_doc.txt"),
+        )
+    }
+
+    @Test
+    fun `name without a known prefix is returned unchanged`() {
+        assertEquals("photo.jpg", displayNameFromStoredPath("/data/media/photo.jpg"))
+        assertEquals("my_received_photo.jpg", displayNameFromStoredPath("my_received_photo.jpg"))
+    }
+
+    @Test
     fun `different ids are not equal`() {
         val a = AttachmentUiModel("a", MessageType.TEXT, "/a.txt")
         val b = AttachmentUiModel("b", MessageType.TEXT, "/a.txt")

@@ -7,6 +7,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 
+/** Avatar names are SHA-256 hex digests; peers can supply them in handshakes. */
+private val AVATAR_HASH_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
 object FileUtils {
     /**
      * Reads bytes from a URI.
@@ -58,10 +61,22 @@ object FileUtils {
     }
 
     /**
-     * Checks if a file exists in the specified category folder.
+     * Checks if a file exists inside the specified category folder. Avatar
+     * names must be 64-character hex digests, and every candidate's canonical
+     * path must stay inside the category directory so peer-supplied hashes
+     * cannot probe files elsewhere in app-private storage.
      */
     fun getFilePath(context: Context, fileName: String, category: String = "media"): String? {
-        val file = File(File(context.filesDir, category), fileName)
-        return if (file.exists()) file.absolutePath else null
+        return try {
+            val categoryDir = File(context.filesDir, category)
+            val categoryPath = categoryDir.canonicalPath + File.separator
+            val candidate = File(categoryDir, fileName)
+            if (!candidate.canonicalPath.startsWith(categoryPath)) return null
+            if (category == "avatars" && !AVATAR_HASH_REGEX.matches(fileName)) return null
+            if (candidate.exists()) candidate.absolutePath else null
+        } catch (e: Exception) {
+            Logger.e("Failed to resolve file path in $category", e, tag = "FileUtils")
+            null
+        }
     }
 }

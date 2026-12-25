@@ -2,6 +2,7 @@ package com.p2p.meshify.core.ui.model
 
 import android.net.Uri
 import com.p2p.meshify.domain.model.MessageType
+import java.util.UUID
 
 /**
  * Represents a media attachment staged for sending.
@@ -15,4 +16,9 @@ data class StagedAttachment(
     val bytes: ByteArray,
     val type: MessageType,
     val fileName: String? = null,
+    /**
+     * Stable identity of this staged entry. The same URI can be staged more
+     * than once, so removal targets this id rather than the first URI match.
+     */
+    val id: String = UUID.randomUUID().toString(),
 )

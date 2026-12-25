@@ -23,16 +23,22 @@ data class AttachmentUiModel(
  * Display name for rows stored before original names were kept. Internal
  * storage names embed the original after a known prefix
  * (`received_<id>_`, `received_album_<id>_<index>_`, `sent_album_<id>_<index>_`):
- * strip that prefix only, so underscores inside the original name survive.
- * Names with no known prefix are returned unchanged.
+ * strip exactly one matching prefix, so an original name that itself starts
+ * with a known prefix keeps the rest of its name untouched. Names with no
+ * known prefix are returned unchanged.
  */
 fun displayNameFromStoredPath(path: String): String {
     val stored = path.substringAfterLast('/').substringAfterLast('\\')
     val stripped =
-        stored
-            .replace(Regex("^received_album_[^_]+_\\d+_"), "")
-            .replace(Regex("^sent_album_[^_]+_\\d+_"), "")
-            .replace(Regex("^received_[^_]+_"), "")
+        when {
+            stored.startsWith("received_album_") ->
+                stored.replaceFirst(Regex("^received_album_[^_]+_\\d+_"), "")
+            stored.startsWith("sent_album_") ->
+                stored.replaceFirst(Regex("^sent_album_[^_]+_\\d+_"), "")
+            stored.startsWith("received_") ->
+                stored.replaceFirst(Regex("^received_[^_]+_"), "")
+            else -> stored
+        }
     val candidate = stripped.takeIf { it.isNotBlank() && '.' in it && !it.startsWith('.') }
     return candidate ?: stored
 }

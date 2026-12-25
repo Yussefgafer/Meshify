@@ -83,6 +83,10 @@ private const val DECRYPTION_FAILED_REASON = "decryption failed"
 /** Reason attached when this device's identity cannot be loaded. */
 private const val KEYSTORE_UNAVAILABLE_REASON = "device identity unavailable"
 
+/** Peer avatar hashes are SHA-256 hex digests; anything else is rejected at ingestion. */
+private val AVATAR_HASH_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+private fun isValidAvatarHash(hash: String?): Boolean = hash != null && AVATAR_HASH_REGEX.matches(hash)
 
 /**
  * Reaction values the protocol carries (thumbs up, heart, laugh, surprised,
@@ -272,7 +276,7 @@ class ChatRepositoryImpl(
                     }
                 }
                 val discovered = event as? TransportEvent.DeviceDiscovered
-                val hash = discovered?.avatarHash
+                val hash = discovered?.avatarHash?.takeIf { isValidAvatarHash(it) }
                 if (hash != null) {
                     _peerAvatarHashes.update { current ->
                         if (discovered.deviceId in current) {
@@ -315,12 +319,18 @@ class ChatRepositoryImpl(
         peerId: String,
         hash: String?,
     ) {
+        // A malformed peer-supplied hash is never stored or resolved as a file
+        // name; it follows the null path and clears any earlier entry.
+        val safeHash = hash?.takeIf { isValidAvatarHash(it) }
+        if (hash != null && safeHash == null) {
+            Logger.w("ChatRepository -> Rejected malformed peer avatar hash from $peerId")
+        }
         _peerAvatarHashes.update { current ->
-            if (hash == null) {
+            if (safeHash == null) {
                 current - peerId
             } else {
                 val revision = (current[peerId]?.revision ?: 0L) + 1L
-                current + (peerId to PeerAvatarHash(hash, revision))
+                current + (peerId to PeerAvatarHash(safeHash, revision))
             }
         }
     }
