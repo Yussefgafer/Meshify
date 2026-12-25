@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -185,7 +184,7 @@ fun SettingsScreen(
                             haptics.perform(HapticPattern.Tick)
                             viewModel.removeAvatar()
                         },
-                        shape = CircleShape,
+                        shape = DxShape.Full,
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier
@@ -215,9 +214,9 @@ fun SettingsScreen(
             // Device ID pill — tap to copy; feedback uses the one Snackbar host.
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = CircleShape,
+                shape = DxShape.Full,
                 modifier = Modifier
-                    .clip(CircleShape)
+                    .clip(DxShape.Full)
                     .semantics { contentDescription = deviceIdLabel }
                     .clickable(enabled = state.deviceIdLoaded) {
                         haptics.perform(HapticPattern.Success)

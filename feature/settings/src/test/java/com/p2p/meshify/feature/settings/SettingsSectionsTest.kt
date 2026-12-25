@@ -39,6 +39,32 @@ class SettingsSectionsTest {
         compose.setContent { DxThemeSettings { IdentitySection(state=SettingsUiState(displayName="Alex")) } }
         compose.onNodeWithText("Alex").assertIsDisplayed()
         compose.onNodeWithText("Display Name").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Display Name"), useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun `IdentitySection commits blank draft and shows validation error`() {
+        var committed: String? = null
+        val current = androidx.compose.runtime.mutableStateOf(SettingsUiState(displayName="Alex"))
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            DxThemeSettings {
+                IdentitySection(
+                    state = current.value,
+                    onNameChanged = {
+                        committed = it
+                        current.value = current.value.copy(
+                            displayName = it,
+                            displayNameError = com.p2p.meshify.core.common.R.string.settings_error_display_name_empty
+                        )
+                    }
+                )
+            }
+        }
+        compose.onNodeWithText("Alex").performTextClearance()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("", committed)
+        compose.onNodeWithText("Name must be at least 1 character").assertIsDisplayed()
+        compose.mainClock.autoAdvance = true
     }
 
     @Test fun `AppearanceSection shows theme and dynamic toggle on`() {
@@ -66,12 +92,20 @@ class SettingsSectionsTest {
         compose.onNodeWithText("Visible to Others").assertIsDisplayed()
     }
 
-    @Test fun `NetworkSection shows ble status`() {
+    @Test fun `NetworkSection shows transport mode and ble runtime status`() {
         val state = SettingsUiState(bleEnabled=true, bleRuntimeActive=false, transportMode=TransportMode.MULTI_PATH)
         val vm = vmWithState(state)
         compose.setContent { DxThemeSettings { NetworkSection(state=state, viewModel=vm, haptics=FakePremiumHaptics()) } }
         compose.onNodeWithText("Bluetooth").assertIsDisplayed()
-        compose.onNodeWithText("BLE Status").assertIsDisplayed()
+        compose.onNodeWithText("Transport Mode").assertIsDisplayed()
+        compose.onNodeWithText("Inactive").assertIsDisplayed()
+    }
+
+    @Test fun `NetworkSection shows active ble runtime status when scanning`() {
+        val state = SettingsUiState(bleEnabled=true, bleRuntimeActive=true, transportMode=TransportMode.MULTI_PATH)
+        val vm = vmWithState(state)
+        compose.setContent { DxThemeSettings { NetworkSection(state=state, viewModel=vm, haptics=FakePremiumHaptics()) } }
+        compose.onNodeWithText("Active, scanning").assertIsDisplayed()
     }
 
     @Test fun `AppSettingsSection shows language and font`() {

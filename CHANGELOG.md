@@ -14,6 +14,7 @@
 - [Fix] Shared utilities now use thread-safe time formatting, bounded URI reads with Logger, Locale.ROOT extension lowercasing, all eight EXIF orientations, honored compressQuick quality, identity-safe rate-limiter eviction, and RFC 1918 WiFi address selection.
 - [Fix] Failed chat deletions show a localized snackbar instead of looking successful, and mark-as-read repository failures no longer crash the home screen.
 - [Fix] Discovery error states are inset once and shown through one channel, peer rows use grouped MD3E press morph, signal strength has a screen-reader label, and missing Wi-Fi or Settings activities show feedback instead of crashing.
+- [Fix] Settings rows follow the grouped-row and press-morph contract, plain circle containers are replaced, blank display names surface validation feedback, and the transport selector has an accurate title with live BLE status.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.

@@ -1,6 +1,13 @@
 package com.p2p.meshify.feature.settings
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,10 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import com.p2p.meshify.core.common.R
@@ -62,7 +73,7 @@ import com.p2p.meshify.core.ui.designsystem.components.DxInlineSlider
 import com.p2p.meshify.core.ui.designsystem.components.DxPermissionsSection
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
 import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsRowPosition
-import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
+import com.p2p.meshify.core.ui.designsystem.components.rememberPressedRowShape
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
 import com.p2p.meshify.core.ui.designsystem.components.DxSwitchSettingItem
 import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
@@ -86,11 +97,35 @@ private fun InlineSettingRow(
     control: @Composable ColumnScope.() -> Unit
 ) {
     val position = rememberDxSettingsRowPosition()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) AppConfig.SettingsUi.ROW_PRESSED_SCALE else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "inline_setting_row_scale"
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(connectedRowShape(position))
+            .scale(scale)
+            .clip(rememberPressedRowShape(position, isPressed))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            // Observe unconsumed downs on the row without adding clickable
+            // semantics: the hosted control owns the interaction, and this
+            // observer maps press release or cancellation to the interaction
+            // source that morphs the row shape.
+            .pointerInput(interactionSource) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val press = PressInteraction.Press(down.position)
+                    interactionSource.tryEmit(press)
+                    val up = waitForUpOrCancellation()
+                    interactionSource.tryEmit(
+                        if (up != null) PressInteraction.Release(press)
+                        else PressInteraction.Cancel(press)
+                    )
+                }
+            }
             .padding(
                 horizontal = AppConfig.SettingsUi.ROW_PADDING_H_DP.dp,
                 vertical = AppConfig.SettingsUi.ROW_PADDING_V_DP.dp
@@ -136,14 +171,17 @@ private fun InlineSettingRow(
 @Composable
 private fun InlineNameField(
     value: String,
+    label: String,
     error: String?,
     onCommit: (String) -> Unit
 ) {
     var draft by rememberSaveable(value) { mutableStateOf(value) }
     LaunchedEffect(draft) {
-        if (draft == value || draft.isBlank()) return@LaunchedEffect
+        if (draft == value) return@LaunchedEffect
         delay(AppConfig.SettingsUi.INLINE_EDIT_DEBOUNCE_MS)
-        if (draft.isNotBlank()) onCommit(draft)
+        // Blank drafts commit too, so the repository validation error
+        // surfaces below instead of the input being silently dropped.
+        onCommit(draft)
     }
     BasicTextField(
         value = draft,
@@ -155,7 +193,9 @@ private fun InlineNameField(
             fontSize = MaterialTheme.typography.bodyMedium.fontSize
         ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = label }
     )
     if (error != null) {
         Text(text = error, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
@@ -167,13 +207,15 @@ fun IdentitySection(
     state: SettingsUiState,
     onNameChanged: (String) -> Unit = {}
 ) {
+    val displayNameLabel = stringResource(R.string.setting_display_name)
     DxSettingsSection(title = stringResource(R.string.settings_section_identity)) {
         InlineSettingRow(
             icon = Icons.Filled.Person,
-            title = stringResource(R.string.setting_display_name),
+            title = displayNameLabel,
         ) {
             InlineNameField(
                 value = state.displayName,
+                label = displayNameLabel,
                 error = state.displayNameError?.let { stringResource(it) },
                 onCommit = onNameChanged
             )
@@ -230,28 +272,41 @@ fun AppearanceSection(
     // Flattened into the group: a Surface inside the section Surface was a
     // card-in-card that doubled padding and broke the connected shape.
     if (pickerVisible) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(connectedRowShape(DxSettingsRowPosition.Last))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(DxSpacing.Lg),
-            verticalArrangement = Arrangement.spacedBy(DxSpacing.Sm)
-        ) {
-            Text(
-                text = stringResource(R.string.settings_label_accent_color),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            SeedColorPickerGrid(
-                selectedColor = seedColor,
-                onColorSelected = { color ->
-                    haptics.perform(HapticPattern.Pop)
-                    viewModel.setSeedColor(color)
-                }
-            )
-        }
+        AccentColorPickerRow(
+            seedColor = seedColor,
+            onColorSelected = { color ->
+                haptics.perform(HapticPattern.Pop)
+                viewModel.setSeedColor(color)
+            }
+        )
     }
+    }
+}
+
+/** Accent picker registered in the group like every other row, so its corners follow the visible rows. */
+@Composable
+private fun AccentColorPickerRow(
+    seedColor: Color,
+    onColorSelected: (Color) -> Unit
+) {
+    val position = rememberDxSettingsRowPosition()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(connectedRowShape(position))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(DxSpacing.Lg),
+        verticalArrangement = Arrangement.spacedBy(DxSpacing.Sm)
+    ) {
+        Text(
+            text = stringResource(R.string.settings_label_accent_color),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SeedColorPickerGrid(
+            selectedColor = seedColor,
+            onColorSelected = onColorSelected
+        )
     }
 }
 
@@ -282,6 +337,8 @@ fun NetworkSection(
     val lanOnlyLabel = stringResource(R.string.ble_transport_mode_lan)
     val bleOnlyLabel = stringResource(R.string.ble_transport_mode_ble)
     val autoLabel = stringResource(R.string.ble_transport_mode_auto)
+    val bleActiveLabel = stringResource(R.string.setting_bluetooth_status_active)
+    val bleInactiveLabel = stringResource(R.string.setting_bluetooth_status_inactive)
     DxSettingsSection(title = stringResource(R.string.settings_section_network)) {
         DxSwitchSettingItem(
             icon = Icons.Filled.Bluetooth,
@@ -295,8 +352,13 @@ fun NetworkSection(
         if (state.bleEnabled) {
             InlineSettingRow(
                 icon = Icons.AutoMirrored.Filled.BluetoothSearching,
-                title = stringResource(R.string.setting_bluetooth_status_title),
+                title = stringResource(R.string.ble_transport_mode_title),
             ) {
+                Text(
+                    text = if (state.bleRuntimeActive) bleActiveLabel else bleInactiveLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 DxInlineOptionGroup(
                     options = TransportMode.entries.toList(),
                     selected = state.transportMode,
