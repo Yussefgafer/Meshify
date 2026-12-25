@@ -188,7 +188,7 @@ class LanTransportImplTest {
 
         override suspend fun importBackup(json: String): Result<Unit> = Result.success(Unit)
 
-        override fun getAppVersion(): String = "1.1.4"
+        override fun getAppVersion(): String = "1.1.5"
     }
 
     @Before

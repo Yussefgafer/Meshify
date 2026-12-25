@@ -39,7 +39,7 @@ class OnboardingComponentsTest {
     @Test fun `SkipConfirmationDialog shows stay and leave`() {
         rule.setContent { DxTestThemeOb { SkipConfirmationDialog(onStayClick = {}, onLeaveClick = {}) } }
         rule.onNode(hasText("Stay", substring = true)).assertIsDisplayed()
-        rule.onNode(hasText("Leave", substring = true)).assertIsDisplayed()
+        rule.onNode(hasText("Enter Anyway", substring = true)).assertIsDisplayed()
     }
 
     @Test fun `SkipConfirmationDialog leave invokes callback`() {
