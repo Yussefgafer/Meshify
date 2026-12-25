@@ -104,6 +104,36 @@ class MainActivityTest {
         assertEquals(Screen.Onboarding, startDestinationFor(fake.hasCompletedOnboarding.first()))
     }
 
+    @Test
+    fun `persistOnboardingCompletion reports failure and leaves onboarding incomplete for retry`() = runTest {
+        val fake = FakeSettings()
+        fake.setOnboardingCompletedResult = Result.failure(RuntimeException("disk full"))
+
+        // The caller shows localized feedback and keeps the finish action
+        // retryable: completion must not be recorded on a failed write.
+        assertFalse(persistOnboardingCompletion(fake))
+        assertFalse(fake.hasCompletedOnboarding.first())
+
+        fake.setOnboardingCompletedResult = Result.success(Unit)
+        assertTrue(persistOnboardingCompletion(fake))
+        assertTrue(fake.hasCompletedOnboarding.first())
+    }
+
+    @Test
+    fun `persistOnboardingReset reports failure and keeps onboarding completed`() = runTest {
+        val fake = FakeSettings()
+        fake.setOnboardingCompleted()
+        fake.resetOnboardingCompletedResult = Result.failure(RuntimeException("disk full"))
+
+        // The caller shows localized feedback and does not navigate away.
+        assertFalse(persistOnboardingReset(fake))
+        assertTrue(fake.hasCompletedOnboarding.first())
+
+        fake.resetOnboardingCompletedResult = Result.success(Unit)
+        assertTrue(persistOnboardingReset(fake))
+        assertFalse(fake.hasCompletedOnboarding.first())
+    }
+
     // -------------------------------------------------------------------------
     // Deep link / pending chat intent handling — onCreate + onNewIntent path
     // -------------------------------------------------------------------------
@@ -464,6 +494,9 @@ private class FakeSettings : ISettingsRepository {
     private val _notificationSound = MutableStateFlow(true)
     private val _notificationVibrate = MutableStateFlow(true)
 
+    var setOnboardingCompletedResult: Result<Unit> = Result.success(Unit)
+    var resetOnboardingCompletedResult: Result<Unit> = Result.success(Unit)
+
     override val displayName get() = _displayName.asStateFlow()
     override val themeMode get() = _themeMode.asStateFlow()
     override val dynamicColorEnabled get() = _dynamicColorEnabled.asStateFlow()
@@ -489,8 +522,16 @@ private class FakeSettings : ISettingsRepository {
     override suspend fun setSeedColor(color: Int): Result<Unit> { _seedColor.value = color; return Result.success(Unit) }
     override suspend fun setBleEnabled(enabled: Boolean): Result<Unit> { _bleEnabled.value = enabled; return Result.success(Unit) }
     override suspend fun setTransportMode(mode: TransportMode): Result<Unit> { _transportMode.value = mode; return Result.success(Unit) }
-    override suspend fun setOnboardingCompleted(): Result<Unit> { _hasCompletedOnboarding.value = true; return Result.success(Unit) }
-    override suspend fun resetOnboardingCompleted(): Result<Unit> { _hasCompletedOnboarding.value = false; return Result.success(Unit) }
+    override suspend fun setOnboardingCompleted(): Result<Unit> {
+        val result = setOnboardingCompletedResult
+        if (result.isSuccess) _hasCompletedOnboarding.value = true
+        return result
+    }
+    override suspend fun resetOnboardingCompleted(): Result<Unit> {
+        val result = resetOnboardingCompletedResult
+        if (result.isSuccess) _hasCompletedOnboarding.value = false
+        return result
+    }
     override suspend fun setAppLanguage(language: String): Result<Unit> { _appLanguage.value = language; return Result.success(Unit) }
     override suspend fun setFontSizeScale(scale: Float): Result<Unit> { _fontSizeScale.value = scale; return Result.success(Unit) }
     override suspend fun setNotificationsEnabled(enabled: Boolean): Result<Unit> { _notificationsEnabled.value = enabled; return Result.success(Unit) }

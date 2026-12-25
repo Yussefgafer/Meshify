@@ -279,4 +279,85 @@ class SettingsRepositoryTest {
         assertEquals("Before", repository.displayName.first())
         assertEquals(TransportMode.MULTI_PATH, repository.transportMode.first())
     }
+
+    @Test
+    fun clearCache_deletesStaleAvatarsAndCoilCacheButKeepsCurrentAvatar() = runTest {
+        val filesRoot = Files.createTempDirectory("clearcache-files")
+        val cacheRoot = Files.createTempDirectory("clearcache-cache")
+        try {
+            val avatarsDir = filesRoot.resolve("avatars")
+            Files.createDirectories(avatarsDir)
+            val current = avatarsDir.resolve("current-hash")
+            val stale = avatarsDir.resolve("stale-hash")
+            Files.write(current, byteArrayOf(1))
+            Files.write(stale, byteArrayOf(2))
+            val coilDir = cacheRoot.resolve("image_manager_disk_cache")
+            Files.createDirectories(coilDir)
+            Files.write(coilDir.resolve("entry"), byteArrayOf(3))
+            every { context.filesDir } returns filesRoot.toFile()
+            every { context.cacheDir } returns cacheRoot.toFile()
+            repository.updateAvatarHash("current-hash")
+
+            val result = repository.clearCache()
+
+            assertTrue(result.isSuccess)
+            assertTrue("current avatar must survive clearCache", Files.exists(current))
+            assertTrue("stale avatar must be deleted", Files.notExists(stale))
+            assertTrue("coil cache must be deleted", Files.notExists(coilDir))
+        } finally {
+            filesRoot.toFile().deleteRecursively()
+            cacheRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearCache_avatarDeletionFailureReturnsFailure() = runTest {
+        val filesRoot = Files.createTempDirectory("clearcache-files")
+        val avatarsDir = filesRoot.resolve("avatars")
+        try {
+            Files.createDirectories(avatarsDir)
+            val stale = avatarsDir.resolve("stale-hash")
+            Files.write(stale, byteArrayOf(1))
+            every { context.filesDir } returns filesRoot.toFile()
+            every { context.cacheDir } returns filesRoot.toFile()
+            // A read-only directory cannot lose entries, so delete() must fail.
+            avatarsDir.toFile().setWritable(false)
+
+            val result = repository.clearCache()
+
+            avatarsDir.toFile().setWritable(true)
+            assertTrue("failed avatar deletion must fail clearCache", result.isFailure)
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertTrue("undeletable file must remain on disk", Files.exists(stale))
+        } finally {
+            avatarsDir.toFile().setWritable(true)
+            filesRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearCache_coilDeletionFailureReturnsFailure() = runTest {
+        val cacheRoot = Files.createTempDirectory("clearcache-cache")
+        val coilDir = cacheRoot.resolve("image_manager_disk_cache")
+        try {
+            Files.createDirectories(coilDir)
+            val entry = coilDir.resolve("entry")
+            Files.write(entry, byteArrayOf(1))
+            every { context.filesDir } returns cacheRoot.toFile()
+            every { context.cacheDir } returns cacheRoot.toFile()
+            // A read-only cache directory keeps its entry, so the recursive
+            // delete cannot complete.
+            coilDir.toFile().setWritable(false)
+
+            val result = repository.clearCache()
+
+            coilDir.toFile().setWritable(true)
+            assertTrue("failed coil deletion must fail clearCache", result.isFailure)
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertTrue("undeletable entry must remain on disk", Files.exists(entry))
+        } finally {
+            coilDir.toFile().setWritable(true)
+            cacheRoot.toFile().deleteRecursively()
+        }
+    }
 }

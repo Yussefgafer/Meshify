@@ -17,17 +17,23 @@ import com.p2p.meshify.core.ui.designsystem.components.DxSettingsItem
 import com.p2p.meshify.core.ui.components.MeshifyDialogCard
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
 import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DeveloperScreen(
     viewModel: DeveloperViewModel,
     onBackClick: () -> Unit,
-    onResetOnboardingClick: () -> Unit = {}
+    onResetOnboardingClick: suspend () -> Boolean = { true }
 ) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showClearDataConfirmation by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var isResettingOnboarding by remember { mutableStateOf(false) }
+    val resetFailedMessage = stringResource(
+        com.p2p.meshify.feature.settings.R.string.settings_error_save_failed
+    )
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -144,7 +150,20 @@ fun DeveloperScreen(
                     icon = Icons.Default.Info,
                     title = stringResource(R.string.developer_reset_onboarding_title),
                     subtitle = stringResource(R.string.developer_reset_onboarding_subtitle),
-                    onClick = onResetOnboardingClick,
+                    onClick = {
+                        if (!isResettingOnboarding) {
+                            isResettingOnboarding = true
+                            scope.launch {
+                                try {
+                                    if (!onResetOnboardingClick()) {
+                                        statusMessage = resetFailedMessage
+                                    }
+                                } finally {
+                                    isResettingOnboarding = false
+                                }
+                            }
+                        }
+                    },
                 )
             }
 

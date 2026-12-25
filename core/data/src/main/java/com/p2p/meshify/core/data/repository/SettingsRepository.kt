@@ -201,19 +201,33 @@ class SettingsRepository(
 
     override suspend fun clearCache(): Result<Unit> {
         return try {
-            // Only clear avatar files that are not the current avatar
+            // Only clear avatar files that are not the current avatar. Every
+            // deletion is attempted (best effort), but a surviving file means
+            // the clear did not finish, so the failure is reported instead of
+            // claiming success.
+            var firstFailure: Exception? = null
             val currentAvatarHash = prefsStore.data.map { it[KEY_AVATAR_HASH] }.firstOrNull()
             val avatarsDir = java.io.File(context.filesDir, "avatars")
             if (avatarsDir.exists() && avatarsDir.isDirectory) {
-                avatarsDir.listFiles()?.forEach { file ->
-                    if (file.name != currentAvatarHash) {
-                        file.delete()
+                val avatarFiles = avatarsDir.listFiles()
+                if (avatarFiles == null) {
+                    firstFailure = java.io.IOException("Failed to list cached avatars")
+                } else {
+                    avatarFiles.forEach { file ->
+                        if (file.name != currentAvatarHash && !file.delete() && firstFailure == null) {
+                            firstFailure = java.io.IOException("Failed to delete cached avatar: ${file.name}")
+                        }
                     }
                 }
             }
             val coilCacheDir = java.io.File(context.cacheDir, "image_manager_disk_cache")
-            if (coilCacheDir.exists()) {
-                coilCacheDir.deleteRecursively()
+            if (coilCacheDir.exists() && !coilCacheDir.deleteRecursively() && firstFailure == null) {
+                firstFailure = java.io.IOException("Failed to delete image cache directory")
+            }
+            val failure = firstFailure
+            if (failure != null) {
+                Logger.e("SettingsRepository -> Failed to clear cache", failure)
+                return Result.failure(failure)
             }
             Logger.d("SettingsRepository -> Cache cleared successfully")
             Result.success(Unit)

@@ -19,7 +19,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -150,6 +153,22 @@ class SettingsViewModelTest {
 
     private fun newVm(): SettingsViewModel =
         SettingsViewModel(repository, transportManager).also { currentVm = it }
+
+    /**
+     * `updateAvatar` hops to `Dispatchers.IO` for file work, which the test
+     * scheduler does not control. Drain both dispatchers until [condition]
+     * holds (bounded, so a broken hop fails the following assertion instead
+     * of hanging the suite).
+     */
+    private fun awaitCondition(scope: TestScope, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            scope.advanceUntilIdle()
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        scope.advanceUntilIdle()
+    }
 
     // ===== init fan-in =====
 
@@ -348,7 +367,7 @@ class SettingsViewModelTest {
             runCurrent()
 
             vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
-            runCurrent()
+            awaitCondition(this) { vm.errorMessage.value == avatarFailedRes }
 
             assertEquals(avatarFailedRes, vm.errorMessage.value)
         } finally {
@@ -367,7 +386,7 @@ class SettingsViewModelTest {
             runCurrent()
 
             vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
-            runCurrent()
+            awaitCondition(this) { vm.errorMessage.value == avatarFailedRes }
 
             assertEquals(avatarFailedRes, vm.errorMessage.value)
         } finally {
@@ -389,7 +408,7 @@ class SettingsViewModelTest {
             runCurrent()
 
             vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
-            runCurrent()
+            awaitCondition(this) { vm.errorMessage.value == avatarFailedRes }
 
             assertEquals(avatarFailedRes, vm.errorMessage.value)
         } finally {
@@ -406,9 +425,51 @@ class SettingsViewModelTest {
             runCurrent()
 
             vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
-            runCurrent()
+            awaitCondition(this) { vm.errorMessage.value == avatarFailedRes }
 
             assertEquals(avatarFailedRes, vm.errorMessage.value)
+        } finally {
+            unmockkObject(FileUtils)
+        }
+    }
+
+    @Test
+    fun `updateAvatar — reads, hashes, and writes off the main dispatcher`() = runTest {
+        mockkObject(FileUtils)
+        try {
+            val callerThreads = CopyOnWriteArrayList<Thread>()
+            val mainThread = Thread.currentThread()
+            every { FileUtils.getBytesFromUri(any(), any()) } answers {
+                callerThreads += Thread.currentThread()
+                byteArrayOf(1, 2, 3)
+            }
+            every { FileUtils.calculateHash(any()) } answers {
+                callerThreads += Thread.currentThread()
+                "avatar-hash"
+            }
+            every { FileUtils.saveBytesToInternalStorage(any(), any(), any(), any()) } answers {
+                callerThreads += Thread.currentThread()
+                "/data/avatars/avatar-hash"
+            }
+            val updated = java.util.concurrent.atomic.AtomicBoolean(false)
+            coEvery { repository.updateAvatarHash("avatar-hash") } answers {
+                updated.set(true)
+                Result.success(Unit)
+            }
+            val vm = newVm()
+            runCurrent()
+
+            vm.updateAvatar(mockk<Context>(relaxed = true), mockk<Uri>(relaxed = true))
+            awaitCondition(this) { updated.get() }
+            advanceUntilIdle()
+
+            assertEquals(3, callerThreads.size)
+            assertTrue(
+                "avatar file work must not run on the main (test) thread",
+                callerThreads.none { it == mainThread }
+            )
+            coVerify(exactly = 1) { repository.updateAvatarHash("avatar-hash") }
+            assertNull(vm.errorMessage.value)
         } finally {
             unmockkObject(FileUtils)
         }

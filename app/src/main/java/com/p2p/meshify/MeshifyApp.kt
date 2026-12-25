@@ -178,7 +178,23 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
                         val missing = missingBluetoothPermissions()
                         if (missing.isNotEmpty()) {
                             Logger.e("MeshifyApp -> BLE enable blocked: missing permissions ${missing.joinToString()}; reverting setting")
-                            settingsRepository.setBleEnabled(false)
+                            // A failed revert leaves the persisted setting enabled
+                            // with no BLE transport registered, so report it instead
+                            // of dropping the Result silently.
+                            val revertResult = try {
+                                settingsRepository.setBleEnabled(false)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Logger.e("MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions", e)
+                                return@collect
+                            }
+                            if (revertResult.isFailure) {
+                                Logger.e(
+                                    "MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions",
+                                    revertResult.exceptionOrNull()
+                                )
+                            }
                             return@collect
                         }
                         val newBleTransport = bleTransportProvider.get()

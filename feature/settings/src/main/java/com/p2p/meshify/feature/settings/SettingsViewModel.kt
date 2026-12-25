@@ -14,6 +14,8 @@ import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onEach
@@ -192,14 +194,18 @@ class SettingsViewModel @Inject constructor(
     fun updateAvatar(context: Context, uri: Uri) {
         viewModelScope.launch {
             try {
-                val bytes = FileUtils.getBytesFromUri(context, uri)
-                if (bytes == null) {
-                    _errorMessage.value = AVATAR_FAILED_RES
-                    return@launch
+                // Reading the URI, hashing the bytes, and writing the file are
+                // blocking IO and must stay off the main dispatcher that
+                // viewModelScope runs on. Both IO failures (unreadable URI,
+                // unwritable file) collapse to null here and report the same
+                // localized error below.
+                val hash = withContext(Dispatchers.IO) {
+                    val bytes = FileUtils.getBytesFromUri(context, uri) ?: return@withContext null
+                    val computedHash = FileUtils.calculateHash(bytes)
+                    val savedPath = FileUtils.saveBytesToInternalStorage(context, computedHash, bytes, "avatars")
+                    if (savedPath == null) null else computedHash
                 }
-                val hash = FileUtils.calculateHash(bytes)
-                val savedPath = FileUtils.saveBytesToInternalStorage(context, hash, bytes, "avatars")
-                if (savedPath == null) {
+                if (hash == null) {
                     _errorMessage.value = AVATAR_FAILED_RES
                     return@launch
                 }

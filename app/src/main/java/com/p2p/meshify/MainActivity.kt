@@ -12,17 +12,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.lifecycleScope
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.core.util.NotificationHelper
+import com.p2p.meshify.domain.repository.ISettingsRepository
 
 import com.p2p.meshify.service.MeshForegroundService
 import com.p2p.meshify.core.ui.navigation.MeshifyNavHost
@@ -327,19 +332,13 @@ class MainActivity : ComponentActivity() {
                                                 viewModel = developerViewModel,
                                                 onBackClick = { navController.popBackStack() },
                                                 onResetOnboardingClick = {
-                                                    lifecycleScope.launch {
-                                                        val result = app.settingsRepository.resetOnboardingCompleted()
-                                                        if (result.isSuccess) {
-                                                            navController.navigate(Screen.Onboarding) {
-                                                                popUpTo(Screen.Home) { inclusive = true }
-                                                            }
-                                                        } else {
-                                                            Logger.e(
-                                                                "MainActivity -> Failed to reset onboarding",
-                                                                result.exceptionOrNull()
-                                                            )
+                                                    val saved = persistOnboardingReset(app.settingsRepository)
+                                                    if (saved) {
+                                                        navController.navigate(Screen.Onboarding) {
+                                                            popUpTo(Screen.Home) { inclusive = true }
                                                         }
                                                     }
+                                                    saved
                                                 }
                                             )
                                         }
@@ -481,6 +480,46 @@ internal fun stageLaunchDraft(action: ChatLaunchAction, drafts: PendingChatDraft
 internal fun startDestinationFor(hasCompletedOnboarding: Boolean): Screen =
     if (hasCompletedOnboarding) Screen.Home else Screen.Onboarding
 
+/**
+ * Persists onboarding completion, logging any failure. Returns true only when
+ * the write landed, so callers show feedback and keep the finish action
+ * retryable instead of navigating as if onboarding had been saved.
+ */
+internal suspend fun persistOnboardingCompletion(settingsRepository: ISettingsRepository): Boolean {
+    val result = try {
+        settingsRepository.setOnboardingCompleted()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Logger.e("MainActivity -> Failed to save onboarding completion", e)
+        return false
+    }
+    if (result.isFailure) {
+        Logger.e("MainActivity -> Failed to save onboarding completion", result.exceptionOrNull())
+    }
+    return result.isSuccess
+}
+
+/**
+ * Clears the onboarding-completed flag, logging any failure. Returns true
+ * only when the write landed, so a failed reset shows feedback and stays on
+ * the current screen instead of navigating as if the reset had happened.
+ */
+internal suspend fun persistOnboardingReset(settingsRepository: ISettingsRepository): Boolean {
+    val result = try {
+        settingsRepository.resetOnboardingCompleted()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Logger.e("MainActivity -> Failed to reset onboarding", e)
+        return false
+    }
+    if (result.isFailure) {
+        Logger.e("MainActivity -> Failed to reset onboarding", result.exceptionOrNull())
+    }
+    return result.isSuccess
+}
+
 /** Peer id of the chat on top of [navController]'s back stack, or null for other destinations. */
 internal fun visibleChatPeerId(navController: NavHostController): String? {
     val entry = navController.currentBackStackEntry ?: return null
@@ -554,6 +593,21 @@ private fun OnboardingRoute(
     val onboardingViewModel: WelcomeViewModel = hiltViewModel()
     val scope = rememberCoroutineScope()
     var finished by remember { mutableStateOf(false) }
+    // A saved counter (not a boolean flag) so every failure re-triggers the
+    // effect below and a failure pending across rotation is not dropped.
+    var saveFailureCount by rememberSaveable { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val saveFailedMessage = stringResource(
+        com.p2p.meshify.feature.settings.R.string.settings_error_save_failed
+    )
+
+    LaunchedEffect(saveFailureCount) {
+        val shownCount = saveFailureCount
+        if (shownCount > 0) {
+            snackbarHostState.showSnackbar(saveFailedMessage)
+            if (saveFailureCount == shownCount) saveFailureCount = 0
+        }
+    }
 
     fun finish() {
         if (finished) return
@@ -561,19 +615,24 @@ private fun OnboardingRoute(
         scope.launch {
             // Navigate only after the completion write succeeds and the service
             // starts; navigating first pops this route and cancels its scope.
-            val result = settingsRepository.setOnboardingCompleted()
-            if (result.isFailure) {
-                Logger.e("MainActivity -> Failed to save onboarding completion", result.exceptionOrNull())
+            if (persistOnboardingCompletion(settingsRepository)) {
+                onStartService()
+                onNavigateToHome()
+            } else {
+                // Keep the finish action retryable and tell the user the save
+                // failed instead of silently doing nothing on Next/Skip.
                 finished = false
-                return@launch
+                saveFailureCount++
             }
-            onStartService()
-            onNavigateToHome()
         }
     }
 
-    WelcomeScreen(
-        viewModel = onboardingViewModel,
-        onFinish = { finish() }
-    )
+    Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+    ) {
+        WelcomeScreen(
+            viewModel = onboardingViewModel,
+            onFinish = { finish() }
+        )
+    }
 }

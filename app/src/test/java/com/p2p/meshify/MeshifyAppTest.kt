@@ -100,6 +100,7 @@ class MeshifyAppTest {
         private val _avatarHash = MutableStateFlow<String?>(null)
         private val _seedColor = MutableStateFlow(0)
         val bleEnabledMutable = MutableStateFlow(false)
+        var setBleEnabledFailure: Throwable? = null
         val transportModeMutable = MutableStateFlow(TransportMode.MULTI_PATH)
         private val _hasCompletedOnboarding = MutableStateFlow(false)
         private val _appLanguage = MutableStateFlow("en")
@@ -131,7 +132,10 @@ class MeshifyAppTest {
         override suspend fun setNetworkVisibility(visible: Boolean): Result<Unit> { _isNetworkVisible.value = visible; return Result.success(Unit) }
         override suspend fun updateAvatarHash(hash: String?): Result<Unit> { _avatarHash.value = hash; return Result.success(Unit) }
         override suspend fun setSeedColor(color: Int): Result<Unit> { _seedColor.value = color; return Result.success(Unit) }
-        override suspend fun setBleEnabled(enabled: Boolean): Result<Unit> { bleEnabledMutable.value = enabled; return Result.success(Unit) }
+        override suspend fun setBleEnabled(enabled: Boolean): Result<Unit> {
+            setBleEnabledFailure?.let { return Result.failure(it) }
+            bleEnabledMutable.value = enabled; return Result.success(Unit)
+        }
         override suspend fun setTransportMode(mode: TransportMode): Result<Unit> { transportModeMutable.value = mode; return Result.success(Unit) }
         override suspend fun setOnboardingCompleted(): Result<Unit> { _hasCompletedOnboarding.value = true; return Result.success(Unit) }
         override suspend fun resetOnboardingCompleted(): Result<Unit> { _hasCompletedOnboarding.value = false; return Result.success(Unit) }
@@ -612,6 +616,47 @@ class MeshifyAppTest {
         assertNull(app.bleTransport)
         verify(exactly = 0) { transportManager.registerTransport("ble", any()) }
         coVerify(exactly = 0) { bleTransport.start() }
+
+        unmockkAll()
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.e(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.e(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.w(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.w(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.d(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.d(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.i(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.i(any<String>(), any<String>(), any()) } returns 0
+        every { android.util.Log.v(any<String>(), any<String>()) } returns 0
+    }
+
+    @Test
+    fun `BLE permission revert logs when persisting the revert fails`() = runTest {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), Manifest.permission.BLUETOOTH_SCAN) } returns PackageManager.PERMISSION_DENIED
+        every { ContextCompat.checkSelfPermission(any(), Manifest.permission.BLUETOOTH_CONNECT) } returns PackageManager.PERMISSION_DENIED
+        every { ContextCompat.checkSelfPermission(any(), Manifest.permission.BLUETOOTH_ADVERTISE) } returns PackageManager.PERMISSION_DENIED
+
+        val failure = java.io.IOException("disk full")
+        settings.setBleEnabledFailure = failure
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        settings.bleEnabledMutable.value = true
+        testScheduler.advanceUntilIdle()
+
+        // The failed revert write must be reported, not silently dropped: the
+        // persisted setting stays enabled while no BLE transport is registered.
+        verify(atLeast = 1) {
+            android.util.Log.e(
+                any(),
+                match<String> { it.contains("Failed to revert BLE-enabled setting") },
+                failure
+            )
+        }
+        assertNull(app.bleTransport)
+        verify(exactly = 0) { transportManager.registerTransport("ble", any()) }
 
         unmockkAll()
         mockkStatic(android.util.Log::class)
