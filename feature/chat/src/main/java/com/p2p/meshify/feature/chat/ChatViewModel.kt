@@ -28,6 +28,7 @@ import com.p2p.meshify.domain.security.model.SecurityEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -65,6 +66,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
+import javax.inject.Named
 import kotlin.time.Duration.Companion.milliseconds
 
 /** Debounce interval for search input to avoid excessive DB queries */
@@ -165,6 +167,7 @@ class ChatViewModel
         @ApplicationContext private val context: Context,
         private val savedStateHandle: SavedStateHandle,
         private val repository: IChatRepository,
+        @Named("io") private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ) : ViewModel() {
         // Peer ID and name from navigation arguments via SavedStateHandle
         val peerId: String = savedStateHandle.get<String>("peerId") ?: ""
@@ -288,7 +291,7 @@ class ChatViewModel
                         .collectLatest { groupIds ->
                             if (groupIds.isEmpty()) return@collectLatest
                             val fetched =
-                                withContext(Dispatchers.IO) {
+                                withContext(ioDispatcher) {
                                     chatRepo.getAttachmentsForGroups(groupIds)
                                 }.groupBy { it.messageId.orEmpty() }
                             _uiState.update { state ->
@@ -317,7 +320,7 @@ class ChatViewModel
                                 if (missingIds.isEmpty()) {
                                     emptyMap()
                                 } else {
-                                    withContext(Dispatchers.IO) {
+                                    withContext(ioDispatcher) {
                                         chatRepo.getMessagesByIds(missingIds)
                                     }.associateBy { it.id }
                                 }
@@ -455,7 +458,9 @@ class ChatViewModel
                                 olderPages,
                                 chatRepo.observeLatestMessages(peerId, MESSAGE_PAGE_SIZE),
                             ) { older, latest ->
-                                (older + latest).distinctBy { it.id }.sortedBy { it.timestamp }
+                                (older + latest)
+                                    .distinctBy { it.id }
+                                    .sortedWith(compareBy<MessageEntity> { it.timestamp }.thenBy { it.id })
                             }.collect { messages ->
                                 backoffStep = 0
                                 Logger.d("ChatViewModel -> Window updated: ${messages.size} messages for peer $peerId")
@@ -886,13 +891,13 @@ class ChatViewModel
                         val read = mutableListOf<StagedAttachment>()
                         var failedCount = 0
                         for (uri in uris) {
-                            val bytes = withContext(Dispatchers.IO) { readAttachmentBytes(uri) }
+                            val bytes = withContext(ioDispatcher) { readAttachmentBytes(uri) }
                             if (bytes == null) {
                                 failedCount++
                                 Logger.e("ChatViewModel -> Failed to read attachment: $uri")
                             } else {
                                 val displayName =
-                                    withContext(Dispatchers.IO) { readAttachmentDisplayName(uri) }
+                                    withContext(ioDispatcher) { readAttachmentDisplayName(uri) }
                                 read.add(StagedAttachment(uri, bytes, type, fileName = displayName))
                             }
                         }
@@ -1252,51 +1257,26 @@ class ChatViewModel
          */
         fun loadOlderMessages() {
             if (isLoadingOlder || hasNoMoreHistory) return
-            val oldestTimestamp =
-                _uiState.value.messages
-                    .firstOrNull()
-                    ?.timestamp ?: return
-            if (oldestTimestamp == Long.MAX_VALUE) {
-                hasNoMoreHistory = true
-                _uiState.update { it.copy(hasNoMoreHistory = true) }
-                return
-            }
+            val oldest = _uiState.value.messages.firstOrNull() ?: return
             isLoadingOlder = true
             viewModelScope.launch {
                 try {
-                    // The DAO cursor is exclusive (timestamp < cursor), so pass
-                    // oldest + 1 to include messages sharing the boundary
-                    // timestamp; ties already loaded are filtered out below.
                     val loadedIds =
                         (olderPages.value + _uiState.value.messages)
                             .mapTo(mutableSetOf()) { it.id }
-                    fun unseenMessages(page: List<MessageEntity>): List<MessageEntity> =
-                        page.filter { it.id !in loadedIds }.distinctBy { it.id }
-
+                    // The (timestamp, id) cursor includes the oldest loaded row,
+                    // so ask for one extra to yield a full page of unseen ties.
                     val page =
-                        withContext(Dispatchers.IO) {
-                            chatRepo.getMessagesBefore(peerId, oldestTimestamp + 1, MESSAGE_PAGE_SIZE)
+                        withContext(ioDispatcher) {
+                            chatRepo.getMessagesBefore(peerId, oldest.timestamp, MESSAGE_PAGE_SIZE + 1, oldest.id)
                         }.reversed() // DAO returns DESC — display order is ascending
-                    var newMessages = unseenMessages(page)
-                    if (newMessages.isEmpty() && page.size == MESSAGE_PAGE_SIZE) {
-                        // A full page can consist only of already-loaded rows
-                        // sharing the boundary timestamp. Probe strictly older
-                        // than that timestamp so older history stays reachable
-                        // instead of the cursor saturating on the same ties.
-                        val olderProbe =
-                            withContext(Dispatchers.IO) {
-                                chatRepo.getMessagesBefore(peerId, oldestTimestamp, MESSAGE_PAGE_SIZE)
-                            }.reversed()
-                        newMessages = unseenMessages(olderProbe)
-                    }
+                    // Release the guard before emitting the prepend so a scroll
+                    // to the top right after the UI updates is never dropped.
+                    isLoadingOlder = false
+                    val newMessages = page.filter { it.id !in loadedIds }.distinctBy { it.id }
                     if (newMessages.isEmpty()) {
                         hasNoMoreHistory = true
                         _uiState.update { it.copy(hasNoMoreHistory = true) }
-                        if (page.isNotEmpty()) {
-                            Logger.w(
-                                "ChatViewModel -> Older page for peer $peerId contained only loaded boundary messages",
-                            )
-                        }
                     } else {
                         olderPages.value = (newMessages + olderPages.value).distinctBy { it.id }
                         _historyPrepends.emit(HistoryPrepended(newMessages.size))
@@ -1601,13 +1581,21 @@ class ChatViewModel
                     // page so it need not be spliced in from a stale search row.
                     val page =
                         chatRepo
-                            .getMessagesBefore(peerId, message.timestamp + 1, MESSAGE_PAGE_SIZE)
+                            .getMessagesBefore(peerId, message.timestamp, MESSAGE_PAGE_SIZE, message.id)
                             .reversed()
-                    olderPages.value = (page + olderPages.value).distinctBy { it.id }.sortedBy { it.timestamp }
+                    olderPages.value =
+                        (page + olderPages.value)
+                            .distinctBy { it.id }
+                            .sortedWith(compareBy<MessageEntity> { it.timestamp }.thenBy { it.id })
                     if (page.size < MESSAGE_PAGE_SIZE) hasNoMoreHistory = true
                     _uiState.update { state ->
                         val added = olderPages.value.filter { it.id !in state.messages.map { row -> row.id } }
-                        state.copy(messages = (state.messages + added).distinctBy { it.id }.sortedBy { it.timestamp })
+                        state.copy(
+                            messages =
+                                (state.messages + added)
+                                    .distinctBy { it.id }
+                                    .sortedWith(compareBy<MessageEntity> { it.timestamp }.thenBy { it.id }),
+                        )
                     }
                 }
                 _uiState.update {

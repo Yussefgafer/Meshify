@@ -5,10 +5,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
+import com.p2p.meshify.core.network.base.IMeshTransport
+import com.p2p.meshify.core.network.base.TransportCapability
 import com.p2p.meshify.core.network.base.TransportEvent
 import com.p2p.meshify.core.network.ble.BleTransportImpl
 import com.p2p.meshify.domain.model.Payload
@@ -24,11 +27,14 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
 import javax.inject.Provider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,7 +74,7 @@ import org.robolectric.annotation.Config
  * Covered surfaces:
  * - instance singleton assignment
  * - newImageLoader (Coil 3 ImageLoader factory) shape
- * - startAllTransports / startDiscoveryOnAll are forwarded once
+ * - startAllTransports is forwarded once and owns per-transport discovery
  * - PayloadReceived is routed to ChatRepositoryImpl.handleIncomingPayload under
  *   the Semaphore(4) — including burst fan-in and non-payload event filtering
  * - BLE enable: registerTransport precedes start()/startDiscovery() and the
@@ -250,7 +256,7 @@ class MeshifyAppTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `startDependencies forwards to startAllTransports and startDiscoveryOnAll once`() = runTest {
+    fun `startDependencies forwards to startAllTransports once`() = runTest {
         // Keep BLE and transportMode from side-effecting this assertion.
         settings.transportModeMutable.value = TransportMode.MULTI_PATH
 
@@ -258,7 +264,7 @@ class MeshifyAppTest {
         testScheduler.advanceUntilIdle()
 
         coVerify(exactly = 1) { transportManager.startAllTransports() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
@@ -280,43 +286,45 @@ class MeshifyAppTest {
 
         assertTrue(app.isTransportsStarted)
         coVerify(exactly = 1) { transportManager.startAllTransports() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
-    fun `startTransportsOnce leaves flag false when a transport fails and retries later`() = runTest {
+    fun `startTransportsOnce retries a failed start with backoff and recovers`() = runTest {
         coEvery { transportManager.startAllTransports() } returns false
 
-        app.startTransportsOnce()
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
 
         assertFalse(app.isTransportsStarted)
-        coVerify(exactly = 1) { transportManager.startAllTransports() }
+        coVerify(exactly = AppConfig.TRANSPORT_START_MAX_ATTEMPTS) { transportManager.startAllTransports() }
         coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
 
         coEvery { transportManager.startAllTransports() } returns true
         app.startTransportsOnce()
 
         assertTrue(app.isTransportsStarted)
-        coVerify(exactly = 2) { transportManager.startAllTransports() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = AppConfig.TRANSPORT_START_MAX_ATTEMPTS + 1) { transportManager.startAllTransports() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
-    fun `startTransportsOnce leaves flag false when discovery fails and retries later`() = runTest {
-        coEvery { transportManager.startDiscoveryOnAll() } returns false
+    fun `startTransportsOnce survives a thrown startup exception and retries later`() = runTest {
+        coEvery { transportManager.startAllTransports() } throws java.io.IOException("socket boom")
 
-        app.startTransportsOnce()
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
 
         assertFalse(app.isTransportsStarted)
-        coVerify(exactly = 1) { transportManager.startAllTransports() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = AppConfig.TRANSPORT_START_MAX_ATTEMPTS) { transportManager.startAllTransports() }
+        verify(atLeast = 1) {
+            android.util.Log.e(any(), match<String> { it.contains("Failed to start transports") }, any<Throwable>())
+        }
 
-        coEvery { transportManager.startDiscoveryOnAll() } returns true
+        coEvery { transportManager.startAllTransports() } returns true
         app.startTransportsOnce()
 
         assertTrue(app.isTransportsStarted)
-        coVerify(exactly = 2) { transportManager.startAllTransports() }
-        coVerify(exactly = 2) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
@@ -329,7 +337,7 @@ class MeshifyAppTest {
 
         assertTrue(app.isTransportsStarted)
         coVerify(exactly = 1) { transportManager.startAllTransports() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
     }
 
     @Test
@@ -350,7 +358,7 @@ class MeshifyAppTest {
         app.startTransportsOnce()
         assertTrue(app.isTransportsStarted)
         coVerify(exactly = 2) { transportManager.startAllTransports() }
-        coVerify(exactly = 2) { transportManager.startDiscoveryOnAll() }
+        coVerify(exactly = 0) { transportManager.startDiscoveryOnAll() }
         coVerify(exactly = 1) { transportManager.stopAllTransports() }
     }
 
@@ -738,5 +746,233 @@ class MeshifyAppTest {
             settings.setTransportMode(mode)
             assertEquals(mode, settings.transportModeMutable.value)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Startup retry, partial start failure, and serialized BLE lifecycle
+    // -------------------------------------------------------------------------
+
+    private class RecordingTransport(
+        override val transportName: String,
+        private val failStartTimes: Int = 0,
+        private val failDiscoveryTimes: Int = 0
+    ) : IMeshTransport {
+        override val isAvailable = true
+        override val capabilities: Set<TransportCapability> = emptySet()
+        override val events = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 16)
+        override val onlinePeers = MutableStateFlow<Set<String>>(emptySet())
+        override val typingPeers = MutableStateFlow<Set<String>>(emptySet())
+        val calls = mutableListOf<String>()
+        var startAttempts = 0
+            private set
+
+        override suspend fun start() {
+            startAttempts++
+            calls += "start"
+            if (startAttempts <= failStartTimes) throw java.io.IOException("transient start failure")
+        }
+
+        override suspend fun startDiscovery() {
+            calls += "discovery"
+            if (calls.count { it == "discovery" } <= failDiscoveryTimes) {
+                throw java.io.IOException("transient discovery failure")
+            }
+        }
+
+        override suspend fun stop() { calls += "stop" }
+        override suspend fun stopDiscovery() { calls += "stopDiscovery" }
+        override suspend fun sendPayload(targetDeviceId: String, payload: Payload): Result<Unit> = Result.success(Unit)
+    }
+
+    private fun realTransportManager(): TransportManager =
+        TransportManager(
+            mockk<android.content.Context>(relaxed = true),
+            settings,
+            injectedManagerScope = testScope
+        )
+
+    @Test
+    fun `partial transport start failure discovers started transports and bounded retry recovers`() = runTest {
+        val manager = realTransportManager()
+        app.transportManager = manager
+        val lan = RecordingTransport("lan")
+        val flaky = RecordingTransport("flaky", failStartTimes = 2)
+        manager.registerTransport("lan", lan)
+        manager.registerTransport("flaky", flaky)
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("start", "discovery"), lan.calls)
+        assertTrue(app.isTransportsStarted)
+        assertEquals(AppConfig.TRANSPORT_START_MAX_ATTEMPTS, flaky.startAttempts)
+        assertTrue(flaky.calls.contains("discovery"))
+    }
+
+    @Test
+    fun `transient discovery failure is retried and recovers`() = runTest {
+        val manager = realTransportManager()
+        app.transportManager = manager
+        val lan = RecordingTransport("lan", failDiscoveryTimes = 1)
+        manager.registerTransport("lan", lan)
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("start", "discovery", "start", "discovery"), lan.calls)
+        assertTrue(app.isTransportsStarted)
+    }
+
+    @Test
+    fun `permanent discovery failure exhausts retries and reports failure`() = runTest {
+        val manager = realTransportManager()
+        app.transportManager = manager
+        val lan = RecordingTransport("lan", failDiscoveryTimes = Int.MAX_VALUE)
+        manager.registerTransport("lan", lan)
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        assertFalse(app.isTransportsStarted)
+        assertEquals(AppConfig.TRANSPORT_START_MAX_ATTEMPTS, lan.calls.count { it == "start" })
+        assertEquals(AppConfig.TRANSPORT_START_MAX_ATTEMPTS, lan.calls.count { it == "discovery" })
+        verify(atLeast = 1) {
+            android.util.Log.e(any(), match<String> { it.contains("Failed to start transports") }, any())
+        }
+    }
+
+    @Test
+    fun `bounded retry gives up after max attempts and reports failure`() = runTest {
+        coEvery { transportManager.startAllTransports() } returns false
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+
+        assertFalse(app.isTransportsStarted)
+        coVerify(exactly = AppConfig.TRANSPORT_START_MAX_ATTEMPTS) { transportManager.startAllTransports() }
+        verify(atLeast = 1) {
+            android.util.Log.e(any(), match<String> { it.contains("Failed to start transports") }, any())
+        }
+    }
+
+    @Test
+    fun `BLE enable is serialized with transport startup`() = runTest {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns PackageManager.PERMISSION_GRANTED
+
+        val startGate = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        coEvery { transportManager.startAllTransports() } coAnswers {
+            order += "startAll-enter"
+            startGate.await()
+            order += "startAll-exit"
+            true
+        }
+        coEvery { bleTransport.start() } coAnswers { order += "ble-start" }
+        coEvery { bleTransport.startDiscovery() } coAnswers { order += "ble-discovery" }
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("startAll-enter"), order)
+
+        settings.bleEnabledMutable.value = true
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("startAll-enter"), order)
+
+        startGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("startAll-enter", "startAll-exit", "ble-start", "ble-discovery"), order)
+    }
+
+    @Test
+    fun `BLE disable is serialized with transport startup`() = runTest {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns PackageManager.PERMISSION_GRANTED
+
+        app.startDependencies()
+        testScheduler.advanceUntilIdle()
+        app.stopTransportsOnce()
+        settings.bleEnabledMutable.value = true
+        testScheduler.advanceUntilIdle()
+        val installed = app.bleTransport!!
+
+        val stopGate = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        coEvery { installed.stop() } coAnswers {
+            order += "ble-stop-enter"
+            stopGate.await()
+            order += "ble-stop-exit"
+        }
+        coEvery { transportManager.startAllTransports() } coAnswers {
+            order += "startAll"
+            true
+        }
+
+        settings.bleEnabledMutable.value = false
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("ble-stop-enter"), order)
+
+        val retry = testScope.async { app.startTransportsOnce() }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("ble-stop-enter"), order)
+
+        stopGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        retry.await()
+        assertEquals(listOf("ble-stop-enter", "ble-stop-exit", "startAll"), order)
+    }
+
+    @Test
+    fun `cancellation during startup retry backoff propagates and leaves flag false`() = runTest {
+        coEvery { transportManager.startAllTransports() } returns false
+
+        val job = testScope.launch { app.startTransportsOnce() }
+        testScheduler.runCurrent()
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+
+        job.cancel()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(job.isCancelled)
+        assertFalse(app.isTransportsStarted)
+        coVerify(exactly = 1) { transportManager.startAllTransports() }
+    }
+
+    @Test
+    fun `BLE start failure unregisters transport and releases lifecycle lock`() = runTest {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns PackageManager.PERMISSION_GRANTED
+        coEvery { bleTransport.start() } throws java.io.IOException("gatt failed")
+
+        app.startDependencies()
+        settings.bleEnabledMutable.value = true
+        testScheduler.advanceUntilIdle()
+
+        assertNull(app.bleTransport)
+        verify(exactly = 1) { transportManager.unregisterTransport("ble") }
+        verify(atLeast = 1) {
+            android.util.Log.e(any(), match<String> { it.contains("Failed to start BLE transport") }, any<Throwable>())
+        }
+
+        // Startup can still acquire the lifecycle lock afterwards.
+        app.stopTransportsOnce()
+        app.startTransportsOnce()
+        assertTrue(app.isTransportsStarted)
+    }
+
+    @Test
+    fun `BLE startDiscovery failure stops and unregisters the started transport`() = runTest {
+        mockkStatic(ContextCompat::class)
+        every { ContextCompat.checkSelfPermission(any(), any()) } returns PackageManager.PERMISSION_GRANTED
+        coEvery { bleTransport.startDiscovery() } throws java.io.IOException("ble scan failed")
+
+        app.startDependencies()
+        settings.bleEnabledMutable.value = true
+        testScheduler.advanceUntilIdle()
+
+        assertNull(app.bleTransport)
+        coVerify(exactly = 1) { bleTransport.stopDiscovery() }
+        coVerify(exactly = 1) { bleTransport.stop() }
+        verify(exactly = 1) { transportManager.unregisterTransport("ble") }
     }
 }

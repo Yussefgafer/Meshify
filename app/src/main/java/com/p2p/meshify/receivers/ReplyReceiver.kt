@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.p2p.meshify.MeshifyApp
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.common.util.RateLimiter
 import com.p2p.meshify.core.crypto.KeystoreUnavailableException
 import com.p2p.meshify.core.data.repository.PeerPublicKeyUnavailableException
@@ -506,7 +507,7 @@ class ReplyReceiver : BroadcastReceiver() {
                 // "chat not found", while a timeout follows the retryable
                 // failure path below instead of dropping the reply.
                 val chat = try {
-                    withTimeout(2000L) {
+                    withTimeout(AppConfig.REPLY_CHAT_LOOKUP_TIMEOUT_MS) {
                         chatDao.getChatById(chatId)
                     }
                 } catch (e: TimeoutCancellationException) {

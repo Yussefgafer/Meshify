@@ -13,6 +13,7 @@ import com.p2p.meshify.domain.model.MessageType
 import com.p2p.meshify.domain.model.Payload
 import com.p2p.meshify.domain.repository.IFileManager
 import com.p2p.meshify.domain.security.model.MessageEnvelope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -173,9 +174,14 @@ class PendingMessageRepository(
                 return@withContext Result.failure(MessageSendInProgressException(messageId))
             }
             try {
+                // The row can vanish between the pre-claim read above and
+                // claiming the id (another send delivered it and cleared the
+                // queue entry). This attempt sent nothing, so it must fail
+                // instead of reporting a success the caller would mistake
+                // for a delivery.
                 val current =
                     pendingMessageDao.getById(messageId)
-                        ?: return@withContext Result.success(Unit)
+                        ?: return@withContext Result.failure(Exception("No queued entry for message $messageId"))
                 if (current.groupId != null) {
                     val result = sendGroupedAttachmentWithBackoff(current, maxAttempts = 1, cleanupOnGiveUp = false)
                     refreshPendingState()
@@ -269,6 +275,8 @@ class PendingMessageRepository(
                     return Result.success(Unit)
                 }
                 lastException = result.exceptionOrNull() as? Exception ?: Exception("Send failed")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e("PendingMessageRepository -> Album attempt $attempt failed for ${pm.id}", e)
                 lastException = e
@@ -415,6 +423,8 @@ class PendingMessageRepository(
                 } else {
                     lastException = result.exceptionOrNull() as? Exception ?: Exception("Send failed")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e("PendingMessageRepository -> Send attempt $attempt failed for message ${msg.id}", e)
                 lastException = e

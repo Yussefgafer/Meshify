@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
@@ -70,9 +71,9 @@ class MainActivity : ComponentActivity() {
 
     @VisibleForTesting
     internal var pendingChatLaunch by mutableStateOf<ChatLaunchRequest?>(null)
-        private set
 
-    private val pendingChatDrafts = PendingChatDrafts()
+    @VisibleForTesting
+    internal val pendingChatDrafts = PendingChatDrafts()
 
     override fun attachBaseContext(newBase: Context) {
         // Must resolve synchronously here: getApplication() is still null during attach,
@@ -100,14 +101,7 @@ class MainActivity : ComponentActivity() {
 
         val app = application as MeshifyApp
 
-        val launchRequest = ChatLaunchIntents.consume(intent)
-        pendingChatLaunch = resolveInitialChatLaunch(savedInstanceState, launchRequest)
-        if (savedInstanceState != null) {
-            restorePendingChatDrafts(savedInstanceState, pendingChatDrafts)
-        }
-        // consume() already stripped the extras from this intent; publish it
-        // back as the activity intent so recreation cannot replay them.
-        intent?.let { setIntent(it) }
+        initializeChatLaunchState(savedInstanceState, intent)
 
         setContent {
             val settingsRepo = app.settingsRepository
@@ -172,50 +166,9 @@ class MainActivity : ComponentActivity() {
 
                                 LaunchedEffect(chatLaunchEnabled) {
                                     if (chatLaunchEnabled) {
-                                        // MutableState.collect doesn't exist in compose-runtime 1.11.3;
-                                        // snapshotFlow is the equivalent bridge (emits current value, then changes).
-                                        snapshotFlow { pendingChatLaunch }.collect { request ->
-                                            if (request != null) {
-                                                try {
-                                                    val action = chatLaunchAction(request, visibleChatPeerId(navController))
-                                                    stageLaunchDraft(action, pendingChatDrafts)
-                                                    when (action) {
-                                                        is ChatLaunchAction.OpenAlreadyVisible -> {
-                                                            // The chat is already open: keep the visible
-                                                            // screen and its composing text, drop the draft.
-                                                        }
-                                                        is ChatLaunchAction.OpenChat -> {
-                                                            val chatName = try {
-                                                                withContext(Dispatchers.IO) {
-                                                                    database.chatDao().getChatById(action.peerId)?.peerName
-                                                                }
-                                                            } catch (e: CancellationException) {
-                                                                throw e
-                                                            } catch (e: Exception) {
-                                                                // A missing name is cosmetic: still open the chat
-                                                                // rather than dropping the navigation and draft.
-                                                                Logger.w(
-                                                                    "MainActivity -> Could not load chat name for ${action.peerId}; opening chat without it: ${e.message}"
-                                                                )
-                                                                null
-                                                            }
-                                                            navController.navigate(Screen.Chat(action.peerId, chatName)) {
-                                                                launchSingleTop = true
-                                                            }
-                                                        }
-                                                    }
-                                                    // Clear only after navigation succeeded. A lookup
-                                                    // cancellation leaves the saved pending request for
-                                                    // the recreated activity to retry.
-                                                    pendingChatLaunch = null
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (e: Exception) {
-                                                    Logger.e(
-                                                        "MainActivity -> Failed to open chat from notification for ${request.peerId}",
-                                                        e,
-                                                    )
-                                                }
+                                        collectChatLaunches(navController) { peerId ->
+                                            withContext(Dispatchers.IO) {
+                                                database.chatDao().getChatById(peerId)?.peerName
                                             }
                                         }
                                     }
@@ -368,6 +321,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        saveChatLaunchStateInto(outState)
+    }
+
+    @VisibleForTesting
+    internal fun saveChatLaunchStateInto(outState: Bundle) {
         saveChatLaunchState(outState, pendingChatLaunch, pendingChatDrafts)
     }
 
@@ -379,6 +337,99 @@ class MainActivity : ComponentActivity() {
         val launchRequest = ChatLaunchIntents.consume(intent)
         if (launchRequest != null) {
             pendingChatLaunch = launchRequest
+        }
+    }
+
+    @VisibleForTesting
+    internal fun initializeChatLaunchState(savedInstanceState: Bundle?, intent: Intent?) {
+        val launchRequest = ChatLaunchIntents.consume(intent)
+        pendingChatLaunch = resolveInitialChatLaunch(savedInstanceState, launchRequest)
+        if (savedInstanceState != null) {
+            restorePendingChatDrafts(savedInstanceState, pendingChatDrafts)
+        }
+        // consume() already stripped the extras from this intent; publish it
+        // back as the activity intent so recreation cannot replay them.
+        intent?.let { setIntent(it) }
+    }
+
+    @VisibleForTesting
+    internal suspend fun collectChatLaunches(
+        navController: NavHostController,
+        loadChatName: suspend (String) -> String?,
+    ) {
+        // MutableState.collect doesn't exist in compose-runtime 1.11.3;
+        // snapshotFlow is the equivalent bridge (emits current value, then changes).
+        snapshotFlow { pendingChatLaunch }.collect { request ->
+            if (request != null) {
+                handlePendingChatLaunch(request, navController, loadChatName)
+            }
+        }
+    }
+
+    @VisibleForTesting
+    internal suspend fun handlePendingChatLaunch(
+        request: ChatLaunchRequest,
+        navController: NavHostController,
+        loadChatName: suspend (String) -> String?,
+    ) {
+        try {
+            val action = chatLaunchAction(request, navController.currentBackStack.value)
+            stageLaunchDraft(action, pendingChatDrafts)
+            when (action) {
+                is ChatLaunchAction.OpenAlreadyVisible -> {
+                    // The chat is already open: keep the visible
+                    // screen and its composing text, drop the draft.
+                }
+                is ChatLaunchAction.ReturnToExistingChat -> {
+                    // Pop by entry id until the exact targeted Chat entry is on
+                    // top; a destination-id pop would stop at a different Chat.
+                    while (navController.currentBackStackEntry != null &&
+                        navController.currentBackStackEntry?.id != action.entryId
+                    ) {
+                        if (!navController.popBackStack()) break
+                    }
+                    if (navController.currentBackStackEntry?.id != action.entryId) {
+                        navigateToChat(navController, action.peerId, loadChatName)
+                    }
+                }
+                is ChatLaunchAction.OpenChat -> {
+                    navigateToChat(navController, action.peerId, loadChatName)
+                }
+            }
+            // A newer request may have arrived while this one navigated;
+            // clearing only this request keeps the newer one queued for the
+            // next snapshotFlow emission.
+            if (pendingChatLaunch == request) pendingChatLaunch = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e("MainActivity -> Failed to open chat from notification for ${request.peerId}", e)
+            // snapshotFlow does not re-emit an unchanged request, so leaving
+            // it set would strand the launch until recreation. The draft was
+            // already staged and stays queued for when the chat is opened.
+            if (pendingChatLaunch == request) pendingChatLaunch = null
+        }
+    }
+
+    private suspend fun navigateToChat(
+        navController: NavHostController,
+        peerId: String,
+        loadChatName: suspend (String) -> String?,
+    ) {
+        val chatName = try {
+            loadChatName(peerId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A missing name is cosmetic: still open the chat
+            // rather than dropping the navigation and draft.
+            Logger.w(
+                "MainActivity -> Could not load chat name for $peerId; opening chat without it: ${e.message}"
+            )
+            null
+        }
+        navController.navigate(Screen.Chat(peerId, chatName)) {
+            launchSingleTop = true
         }
     }
 
@@ -455,23 +506,37 @@ internal class PendingChatDrafts {
 internal sealed interface ChatLaunchAction {
     data class OpenChat(val peerId: String, val draftText: String?) : ChatLaunchAction
     data class OpenAlreadyVisible(val peerId: String) : ChatLaunchAction
+    data class ReturnToExistingChat(val entryId: String, val peerId: String) : ChatLaunchAction
 }
 
-internal fun chatLaunchAction(request: ChatLaunchRequest, visibleChatPeerId: String?): ChatLaunchAction =
-    if (visibleChatPeerId == request.peerId) {
-        ChatLaunchAction.OpenAlreadyVisible(request.peerId)
-    } else {
-        ChatLaunchAction.OpenChat(request.peerId, request.draftText)
+/**
+ * Chooses the launch action from the whole back stack, so a notification for
+ * a chat below another destination returns to that entry instead of pushing
+ * a duplicate Chat route.
+ */
+internal fun chatLaunchAction(
+    request: ChatLaunchRequest,
+    backStack: List<NavBackStackEntry>,
+): ChatLaunchAction {
+    val existing = backStack.lastOrNull { entry ->
+        runCatching { entry.toRoute<Screen.Chat>().peerId == request.peerId }.getOrDefault(false)
     }
+    return when (existing) {
+        null -> ChatLaunchAction.OpenChat(request.peerId, request.draftText)
+        backStack.lastOrNull() -> ChatLaunchAction.OpenAlreadyVisible(request.peerId)
+        else -> ChatLaunchAction.ReturnToExistingChat(existing.id, request.peerId)
+    }
+}
 
 /**
  * Deliver or drop the launch draft for [action]. A chat that is already on
- * top keeps its composing text, so any queued draft is discarded; every
- * other chat receives the notification draft when its route composes.
+ * the stack keeps its composing text, so any queued draft is discarded;
+ * every other chat receives the notification draft when its route composes.
  */
 internal fun stageLaunchDraft(action: ChatLaunchAction, drafts: PendingChatDrafts) {
     when (action) {
         is ChatLaunchAction.OpenAlreadyVisible -> drafts.take(action.peerId)
+        is ChatLaunchAction.ReturnToExistingChat -> drafts.take(action.peerId)
         is ChatLaunchAction.OpenChat -> drafts.put(action.peerId, action.draftText)
     }
 }
@@ -518,17 +583,6 @@ internal suspend fun persistOnboardingReset(settingsRepository: ISettingsReposit
         Logger.e("MainActivity -> Failed to reset onboarding", result.exceptionOrNull())
     }
     return result.isSuccess
-}
-
-/** Peer id of the chat on top of [navController]'s back stack, or null for other destinations. */
-internal fun visibleChatPeerId(navController: NavHostController): String? {
-    val entry = navController.currentBackStackEntry ?: return null
-    return try {
-        entry.toRoute<Screen.Chat>().peerId
-    } catch (e: Exception) {
-        // toRoute throws when the top destination is not a Chat route.
-        null
-    }
 }
 
 private const val KEY_PENDING_CHAT_PEER = "meshify.pending_chat_peer"

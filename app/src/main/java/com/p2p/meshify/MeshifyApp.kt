@@ -13,6 +13,7 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.crypto.TinkRegistration
 import com.p2p.meshify.core.data.local.MeshifyDatabase
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -97,23 +99,31 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
     internal suspend fun startTransportsOnce() {
         transportLifecycleMutex.withLock {
             if (transportsStarted) return
-            try {
-                if (!transportManager.startAllTransports()) {
-                    // Leave the flag false: a failed transport must not be
-                    // recorded as started, so a later call can retry it.
-                    Logger.e("MeshifyApp -> One or more transports failed to start")
+            repeat(AppConfig.TRANSPORT_START_MAX_ATTEMPTS) { attempt ->
+                val allStarted = try {
+                    // Transports that start also get discovery inside
+                    // startAllTransports, so a partial failure never leaves a
+                    // started transport undiscovered.
+                    transportManager.startAllTransports()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Logger.e("MeshifyApp -> Failed to start transports (attempt ${attempt + 1})", e)
+                    false
+                }
+                if (allStarted) {
+                    transportsStarted = true
                     return
                 }
-                if (!transportManager.startDiscoveryOnAll()) {
-                    Logger.e("MeshifyApp -> One or more transports failed to start discovery")
-                    return
+                Logger.e(
+                    "MeshifyApp -> One or more transports failed to start " +
+                        "(attempt ${attempt + 1} of ${AppConfig.TRANSPORT_START_MAX_ATTEMPTS})"
+                )
+                if (attempt + 1 < AppConfig.TRANSPORT_START_MAX_ATTEMPTS) {
+                    delay(AppConfig.TRANSPORT_START_RETRY_BASE_DELAY_MS shl attempt)
                 }
-                transportsStarted = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Logger.e("MeshifyApp -> Failed to start transports", e)
             }
+            Logger.e("MeshifyApp -> Failed to start transports after ${AppConfig.TRANSPORT_START_MAX_ATTEMPTS} attempts")
         }
     }
 
@@ -130,6 +140,96 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
             } finally {
                 transportsStarted = false
             }
+        }
+    }
+
+    private suspend fun enableBleTransport() {
+        transportLifecycleMutex.withLock {
+            if (bleTransport != null) return
+            val missing = missingBluetoothPermissions()
+            if (missing.isNotEmpty()) {
+                Logger.e("MeshifyApp -> BLE enable blocked: missing permissions ${missing.joinToString()}; reverting setting")
+                // A failed revert leaves the persisted setting enabled
+                // with no BLE transport registered, so report it instead
+                // of dropping the Result silently.
+                val revertResult = try {
+                    settingsRepository.setBleEnabled(false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e("MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions", e)
+                    return
+                }
+                if (revertResult.isFailure) {
+                    Logger.e(
+                        "MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions",
+                        revertResult.exceptionOrNull()
+                    )
+                }
+                return
+            }
+            val newBleTransport = bleTransportProvider.get()
+            bleTransport = newBleTransport
+            try {
+                transportManager.registerTransport("ble", newBleTransport)
+                newBleTransport.start()
+                newBleTransport.startDiscovery()
+                Logger.i("MeshifyApp -> BLE transport enabled and started")
+            } catch (e: CancellationException) {
+                cleanupFailedBleTransport(newBleTransport)
+                throw e
+            } catch (e: Throwable) {
+                cleanupFailedBleTransport(newBleTransport)
+                Logger.e("MeshifyApp -> Failed to start BLE transport", e)
+            }
+        }
+    }
+
+    private suspend fun cleanupFailedBleTransport(transport: BleTransportImpl) {
+        bleTransport = null
+        try {
+            try {
+                transport.stopDiscovery()
+            } catch (e: Throwable) {
+                Logger.e("MeshifyApp -> Failed to stop BLE discovery after start failure", e)
+            }
+            try {
+                transport.stop()
+            } catch (e: Throwable) {
+                Logger.e("MeshifyApp -> Failed to stop BLE transport after start failure", e)
+            }
+        } finally {
+            try {
+                transportManager.unregisterTransport("ble")
+            } catch (e: Throwable) {
+                Logger.e("MeshifyApp -> Failed to unregister BLE transport after start failure", e)
+            }
+        }
+    }
+
+    private suspend fun disableBleTransport() {
+        transportLifecycleMutex.withLock {
+            val transport = bleTransport ?: return
+            bleTransport = null
+            try {
+                try {
+                    transport.stopDiscovery()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Logger.e("MeshifyApp -> Failed to stop BLE discovery", e)
+                }
+                try {
+                    transport.stop()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Logger.e("MeshifyApp -> Failed to stop BLE transport", e)
+                }
+            } finally {
+                transportManager.unregisterTransport("ble")
+            }
+            Logger.i("MeshifyApp -> BLE transport disabled, stopped, and unregistered")
         }
     }
 
@@ -173,46 +273,7 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
         }
         applicationScope.launch {
             settingsRepository.bleEnabled.collect { enabled ->
-                if (enabled) {
-                    if (bleTransport == null) {
-                        val missing = missingBluetoothPermissions()
-                        if (missing.isNotEmpty()) {
-                            Logger.e("MeshifyApp -> BLE enable blocked: missing permissions ${missing.joinToString()}; reverting setting")
-                            // A failed revert leaves the persisted setting enabled
-                            // with no BLE transport registered, so report it instead
-                            // of dropping the Result silently.
-                            val revertResult = try {
-                                settingsRepository.setBleEnabled(false)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Logger.e("MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions", e)
-                                return@collect
-                            }
-                            if (revertResult.isFailure) {
-                                Logger.e(
-                                    "MeshifyApp -> Failed to revert BLE-enabled setting after missing permissions",
-                                    revertResult.exceptionOrNull()
-                                )
-                            }
-                            return@collect
-                        }
-                        val newBleTransport = bleTransportProvider.get()
-                        bleTransport = newBleTransport
-                        transportManager.registerTransport("ble", newBleTransport)
-                        newBleTransport.start()
-                        newBleTransport.startDiscovery()
-                        Logger.i("MeshifyApp -> BLE transport enabled and started")
-                    }
-                } else {
-                    bleTransport?.let { transport ->
-                        transport.stopDiscovery()
-                        transport.stop()
-                        transportManager.unregisterTransport("ble")
-                        Logger.i("MeshifyApp -> BLE transport disabled, stopped, and unregistered")
-                    }
-                    bleTransport = null
-                }
+                if (enabled) enableBleTransport() else disableBleTransport()
             }
         }
         applicationScope.launch {
@@ -260,11 +321,8 @@ open class MeshifyApp : Application(), SingletonImageLoader.Factory {
         // Use launch + join to ensure cleanup completes before process death
         val cleanupJob = applicationScope.launch {
             kotlin.runCatching {
-                // Stop BLE transport first
-                bleTransport?.let { transport ->
-                    kotlin.runCatching { transport.stop() }
-                        .onFailure { Logger.e("MeshifyApp -> Failed to stop BLE transport", it) }
-                }
+                // Stop BLE transport first through the serialized lifecycle owner
+                disableBleTransport()
 
                 // Stop all transports
                 stopTransportsOnce()

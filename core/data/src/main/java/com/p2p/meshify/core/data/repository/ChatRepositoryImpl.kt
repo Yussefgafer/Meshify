@@ -43,10 +43,14 @@ import com.p2p.meshify.domain.security.model.SecurityEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -377,7 +381,8 @@ class ChatRepositoryImpl(
         chatId: String,
         beforeTimestamp: Long,
         limit: Int,
-    ): List<MessageEntity> = messageRepository.getMessagesBefore(chatId, beforeTimestamp, limit)
+        beforeId: String = "",
+    ): List<MessageEntity> = messageRepository.getMessagesBefore(chatId, beforeTimestamp, limit, beforeId)
 
     suspend fun getAttachmentsForGroups(groupIds: List<String>): List<com.p2p.meshify.core.data.local.entity.MessageAttachmentEntity> =
         messageRepository.getAttachmentsForGroups(groupIds)
@@ -1790,17 +1795,32 @@ class ChatRepositoryImpl(
                 messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
                 Result.failure(Exception("No available transport"))
             } else {
-                val results =
-                    transports.map { transport ->
-                        runCatching {
+                var sent = false
+                for (transport in transports) {
+                    // A cancelled caller sends nothing more: stop before
+                    // trying the next transport instead of letting the loop
+                    // run to completion and marking the row FAILED below.
+                    if (!currentCoroutineContext().isActive) {
+                        throw CancellationException("Send cancelled")
+                    }
+                    try {
+                        val result =
                             withTimeout(30000L) {
                                 transport.sendPayload(peerId, payload)
                             }
-                        }
+                        if (result.isSuccess) sent = true
+                    } catch (e: TimeoutCancellationException) {
+                        // The per-transport timeout expired while the caller
+                        // is still active: this transport failed, try the next.
+                        Logger.w("ChatRepository -> Transport ${transport.transportName} timed out sending TEXT message to $peerId")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.w("ChatRepository -> Transport ${transport.transportName} failed sending TEXT message to $peerId: ${e.message}")
                     }
+                }
 
-                val firstSuccess = results.find { it.getOrNull()?.isSuccess ?: false }
-                if (firstSuccess != null) {
+                if (sent) {
                     transactionRunner.run {
                         messageDao.updateMessageStatus(messageId, MessageStatus.SENT)
                         pendingMessageDao.deleteById(messageId)
@@ -1811,6 +1831,29 @@ class ChatRepositoryImpl(
                     Result.failure(Exception("All transports failed"))
                 }
             }
+        } catch (e: CancellationException) {
+            // The SENDING-plus-pending transaction rolls back on cancellation
+            // and leaves the row QUEUED with no pending entry, a state no
+            // recovery path scans: startup recovery reads only SENDING and
+            // retrySingleMessage needs a pending row. The row is still QUEUED
+            // only when that transaction never committed, so mark it FAILED
+            // under NonCancellable to keep manual Retry available (it
+            // recreates the pending entry). A row already past the
+            // transaction stays SENDING with its pending entry, which Retry
+            // and startup recovery already handle.
+            try {
+                withContext(NonCancellable) {
+                    messageDao.updateMessageStatusIfCurrent(
+                        messageId = messageId,
+                        expectedStatus = MessageStatus.QUEUED,
+                        newStatus = MessageStatus.FAILED,
+                    )
+                }
+            } catch (repairError: Exception) {
+                // A repair failure must not mask the cancellation the caller observes.
+                Logger.w("ChatRepository -> Failed to mark cancelled send FAILED for $messageId: ${repairError.message}")
+            }
+            throw e
         } catch (e: Exception) {
             messageDao.updateMessageStatus(messageId, MessageStatus.FAILED)
             Logger.e("ChatRepository -> Exception sending TEXT message", e)

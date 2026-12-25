@@ -112,9 +112,8 @@ class ChatViewModelTest {
 
     @After
     fun tearDownDispatchers() {
-        // Cancel the VM's viewModelScope so any in-flight IO hops (e.g. from
-        // loadOlderMessages' `withContext(Dispatchers.IO)`) do not leak across
-        // tests as uncaught exceptions.
+        // Cancel the VM's viewModelScope so any in-flight IO hops do not leak
+        // across tests as uncaught exceptions.
         currentVm?.viewModelScope?.cancel()
         currentVm = null
         Dispatchers.resetMain()
@@ -152,7 +151,7 @@ class ChatViewModelTest {
         every { repository.peerAvatarHashes } returns avatarHashesFlow
         every { repository.securityEvents } returns securityEventsFlow
         // Suspend query methods (getMessagesBefore / getMessagesByIds / getAttachmentsForGroups / markChatAsRead).
-        coEvery { repository.getMessagesBefore(any(), any(), any()) } returns emptyList()
+        coEvery { repository.getMessagesBefore(any(), any(), any(), any()) } returns emptyList()
         coEvery { repository.getMessagesByIds(any()) } returns emptyList()
         coEvery { repository.getAttachmentsForGroups(any()) } returns emptyList()
         coEvery { repository.markChatAsRead(any()) } returns Unit
@@ -175,7 +174,7 @@ class ChatViewModelTest {
         peerName: String = "Alice",
     ): ChatViewModel {
         val handle = SavedStateHandle(mapOf("peerId" to peerId, "peerName" to peerName))
-        return ChatViewModel(context, handle, repository).also { currentVm = it }
+        return ChatViewModel(context, handle, repository, mainRule.dispatcher).also { currentVm = it }
     }
 
     private fun messageEntity(
@@ -201,20 +200,6 @@ class ChatViewModelTest {
     )
 
     private val peerId get() = "peer-1"
-
-    private fun kotlinx.coroutines.test.TestScope.awaitUiState(
-        description: String,
-        condition: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < deadline) {
-            advanceUntilIdle()
-            if (condition()) return
-            Thread.sleep(20)
-        }
-        advanceUntilIdle()
-        assertTrue(description, condition())
-    }
 
     // ===== init / construction =====
 
@@ -1004,12 +989,12 @@ class ChatViewModelTest {
     // ===== loadOlderMessages =====
 
     @Test
-    fun `loadOlderMessages — queries past the oldest window timestamp`() =
+    fun `loadOlderMessages — queries at the oldest window (timestamp, id) cursor`() =
         runTest {
             val oldest = messageEntity(id = "old-1", timestamp = 100L)
             val newer = messageEntity(id = "new-1", timestamp = 200L)
             latestMessagesFlow.value = listOf(newer, oldest)
-            coEvery { repository.getMessagesBefore("peer-1", 101L, 100) } returns
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") } returns
                 listOf(
                     messageEntity(id = "old-2", timestamp = 50L),
                     messageEntity(id = "old-3", timestamp = 25L),
@@ -1019,11 +1004,9 @@ class ChatViewModelTest {
             advanceUntilIdle()
 
             vm.loadOlderMessages()
-            // The launch hops through Dispatchers.IO; advanceUntilIdle drains both
-            // sides once the IO completion has been observed.
             advanceUntilIdle()
 
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 101L, 100) }
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") }
             assertFalse(vm.uiState.value.hasNoMoreHistory)
         }
 
@@ -1033,12 +1016,12 @@ class ChatViewModelTest {
             val boundaryLoaded = messageEntity(id = "old-1", timestamp = 100L)
             val newer = messageEntity(id = "new-1", timestamp = 200L)
             latestMessagesFlow.value = listOf(newer, boundaryLoaded)
-            // The DAO returns newest first for cursor 101: the already-loaded
-            // boundary row, another row sharing its timestamp, then older rows.
-            coEvery { repository.getMessagesBefore("peer-1", 101L, 100) } returns
+            // The inclusive cursor returns the boundary row, a tie with a
+            // smaller id, then older rows, all newest first.
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") } returns
                 listOf(
-                    messageEntity(id = "tie-2", timestamp = 100L),
                     boundaryLoaded,
+                    messageEntity(id = "a-tie", timestamp = 100L),
                     messageEntity(id = "old-2", timestamp = 50L),
                 )
 
@@ -1046,106 +1029,101 @@ class ChatViewModelTest {
             advanceUntilIdle()
 
             vm.loadOlderMessages()
-            // The page is fetched on the real IO dispatcher; poll (bounded)
-            // until the prepend lands on the test scheduler instead of
-            // racing that hop with a single advance.
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline) {
-                advanceUntilIdle()
-                if (vm.uiState.value.messages.any { it.id == "tie-2" }) break
-                Thread.sleep(20)
-            }
             advanceUntilIdle()
 
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 101L, 100) }
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") }
             val ids = vm.uiState.value.messages.map { it.id }
-            assertEquals(listOf("old-2", "tie-2", "old-1", "new-1"), ids)
+            assertEquals(listOf("old-2", "a-tie", "old-1", "new-1"), ids)
             assertEquals(ids.size, ids.distinct().size)
             assertFalse(vm.uiState.value.hasNoMoreHistory)
         }
 
     @Test
-    fun `loadOlderMessages — empty page triggers a DAO query for history`() =
+    fun `loadOlderMessages — empty page marks history exhausted once`() =
         runTest {
             val oldest = messageEntity(id = "old-1", timestamp = 100L)
             latestMessagesFlow.value = listOf(oldest)
-            coEvery { repository.getMessagesBefore("peer-1", 101L, 100) } returns emptyList()
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") } returns emptyList()
 
             val vm = newVm()
             advanceUntilIdle()
 
             vm.loadOlderMessages()
-            awaitUiState("empty older page must mark history exhausted") {
-                vm.uiState.value.hasNoMoreHistory
-            }
+            advanceUntilIdle()
 
-            // The DAO is hit with the window's oldest timestamp plus one.
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 101L, 100) }
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 101, "old-1") }
 
             // Once history is exhausted another scroll to the top must not refetch.
             vm.loadOlderMessages()
             advanceUntilIdle()
-            coVerify(exactly = 1) { repository.getMessagesBefore(any(), any(), any()) }
+            coVerify(exactly = 1) { repository.getMessagesBefore(any(), any(), any(), any()) }
         }
 
     @Test
-    fun `loadOlderMessages — full page of loaded boundary ties probes older history`() =
+    fun `loadOlderMessages — exhausted boundary ties stop without a timestamp probe`() =
         runTest {
-            val loadedTies = (1..100).map { messageEntity(id = "tie-$it", timestamp = 100L) }
-            latestMessagesFlow.value = loadedTies
-            coEvery { repository.getMessagesBefore("peer-1", 101L, 100) } returns loadedTies.reversed()
-            coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns
-                listOf(messageEntity(id = "older-1", timestamp = 50L))
+            val loadedTies = (1..100).map { messageEntity(id = "tie-%03d".format(it), timestamp = 100L) }
+            latestMessagesFlow.value = loadedTies.reversed()
+            coEvery { repository.getMessagesBefore("peer-1", 100L, 101, "tie-001") } returns
+                listOf(loadedTies.first())
 
             val vm = newVm()
             advanceUntilIdle()
 
             vm.loadOlderMessages()
-            awaitUiState("older history past a full tie page must load") {
-                vm.uiState.value.messages.any { it.id == "older-1" }
-            }
+            advanceUntilIdle()
 
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 101L, 100) }
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
-            assertEquals(101, vm.uiState.value.messages.size)
-            assertEquals("older-1", vm.uiState.value.messages.first().id)
-            assertFalse(vm.uiState.value.hasNoMoreHistory)
+            coVerify(exactly = 1) { repository.getMessagesBefore(any(), any(), any(), any()) }
+            assertEquals(loadedTies.map { it.id }, vm.uiState.value.messages.map { it.id })
         }
 
     @Test
-    fun `loadOlderMessages — duplicate-only full page with no older rows stops history`() =
+    fun `loadOlderMessages — reaches more than 100 unseen rows sharing one millisecond`() =
         runTest {
-            val loadedTies = (1..100).map { messageEntity(id = "tie-$it", timestamp = 100L) }
-            latestMessagesFlow.value = loadedTies
-            coEvery { repository.getMessagesBefore("peer-1", 101L, 100) } returns loadedTies.reversed()
-            coEvery { repository.getMessagesBefore("peer-1", 100L, 100) } returns emptyList()
-
+            val ties = (1..250).map { messageEntity(id = "tie-%03d".format(it), timestamp = 100L) }
+            val older = messageEntity(id = "older-1", timestamp = 50L)
+            val allRows =
+                (ties + older).sortedWith(compareByDescending<MessageEntity> { it.timestamp }.thenByDescending { it.id })
+            coEvery { repository.getMessagesBefore("peer-1", any(), any(), any()) } coAnswers {
+                val beforeTimestamp = secondArg<Long>()
+                val limit = thirdArg<Int>()
+                val beforeId = arg<String>(3)
+                allRows
+                    .filter {
+                        it.timestamp < beforeTimestamp ||
+                            (it.timestamp == beforeTimestamp && it.id <= beforeId)
+                    }.take(limit)
+            }
+            latestMessagesFlow.value = ties.takeLast(100).reversed()
             val vm = newVm()
             advanceUntilIdle()
 
-            vm.loadOlderMessages()
-            awaitUiState("duplicate-only page must mark history exhausted") {
-                vm.uiState.value.hasNoMoreHistory
+            repeat(8) { iteration ->
+                val before = vm.uiState.value.messages.size
+                vm.loadOlderMessages()
+                advanceUntilIdle()
+                assertTrue(
+                    "paging stalled at iteration $iteration, size=$before",
+                    vm.uiState.value.hasNoMoreHistory || vm.uiState.value.messages.size > before,
+                )
+                if (vm.uiState.value.hasNoMoreHistory) return@repeat
             }
 
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 101L, 100) }
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 100L, 100) }
+            assertTrue("history must be exhausted", vm.uiState.value.hasNoMoreHistory)
             assertEquals(
-                loadedTies.map { it.id }.toSet(),
-                vm.uiState.value.messages.map { it.id }.toSet(),
+                listOf("older-1") + ties.map { it.id },
+                vm.uiState.value.messages.map { it.id },
             )
-
-            // A further scroll at the top must stop without querying again.
-            vm.loadOlderMessages()
-            advanceUntilIdle()
-            coVerify(exactly = 2) { repository.getMessagesBefore(any(), any(), any()) }
         }
 
     @Test
-    fun `loadOlderMessages — Long MAX timestamp stops without querying`() =
+    fun `loadOlderMessages — Long MAX timestamp still reaches same-timestamp ties`() =
         runTest {
-            latestMessagesFlow.value =
-                listOf(messageEntity(id = "max-1", timestamp = Long.MAX_VALUE))
+            val boundary = messageEntity(id = "max-z", timestamp = Long.MAX_VALUE)
+            val tie = messageEntity(id = "max-a", timestamp = Long.MAX_VALUE)
+            latestMessagesFlow.value = listOf(boundary)
+            coEvery { repository.getMessagesBefore("peer-1", Long.MAX_VALUE, 101, "max-z") } returns
+                listOf(boundary, tie)
 
             val vm = newVm()
             advanceUntilIdle()
@@ -1153,8 +1131,9 @@ class ChatViewModelTest {
             vm.loadOlderMessages()
             advanceUntilIdle()
 
-            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
-            assertTrue(vm.uiState.value.hasNoMoreHistory)
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", Long.MAX_VALUE, 101, "max-z") }
+            assertEquals(listOf("max-a", "max-z"), vm.uiState.value.messages.map { it.id })
+            assertFalse(vm.uiState.value.hasNoMoreHistory)
         }
 
     @Test
@@ -1168,7 +1147,7 @@ class ChatViewModelTest {
             advanceUntilIdle()
 
             // No query, no prepend.
-            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
+            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any(), any()) }
             assertEquals(emptyList<MessageEntity>(), vm.uiState.value.messages)
             assertFalse(vm.uiState.value.hasNoMoreHistory)
         }
@@ -1227,7 +1206,7 @@ class ChatViewModelTest {
             vm.jumpToMessage(target)
             runCurrent()
 
-            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any()) }
+            coVerify(exactly = 0) { repository.getMessagesBefore(any(), any(), any(), any()) }
             assertEquals("jump-1", vm.uiState.value.jumpTargetId)
             assertEquals(1L, vm.uiState.value.jumpToken)
             assertFalse(vm.isSearching.value)
@@ -1245,28 +1224,14 @@ class ChatViewModelTest {
             }
             latestMessagesFlow.value = listOf(reply)
             val vm = newVm()
-            // The fetch hops to the real IO dispatcher, which the test
-            // scheduler does not control: poll in real time (bounded) until
-            // the cached copy lands, mirroring ChatViewModelSendPathTest.
-            fun awaitCachedQuoted(deleted: Boolean) {
-                val deadline = System.currentTimeMillis() + 5_000L
-                while (vm.uiState.value.replyById["q-1"]?.isDeletedForMe != deleted &&
-                    System.currentTimeMillis() < deadline
-                ) {
-                    testScheduler.advanceUntilIdle()
-                    Thread.sleep(20)
-                }
-                testScheduler.advanceUntilIdle()
-            }
-
-            awaitCachedQuoted(deleted = false)
+            advanceUntilIdle()
             assertEquals(false, vm.uiState.value.replyById["q-1"]?.isDeletedForMe)
 
             // The quoted row is soft-deleted elsewhere; the next window change
             // must refetch and replace the cached copy, not keep serving it.
             quotedRow = quoted.copy(isDeletedForMe = true)
             latestMessagesFlow.value = listOf(reply, messageEntity(id = "m-2", timestamp = 300L))
-            awaitCachedQuoted(deleted = true)
+            advanceUntilIdle()
 
             assertEquals(true, vm.uiState.value.replyById["q-1"]?.isDeletedForMe)
         }
@@ -1276,7 +1241,8 @@ class ChatViewModelTest {
         runTest {
             val older = messageEntity(id = "older", timestamp = 100L)
             val target = messageEntity(id = "jump-old", timestamp = 500L)
-            coEvery { repository.getMessagesBefore("peer-1", 501L, any()) } returns listOf(older, target)
+            coEvery { repository.getMessagesBefore("peer-1", 500L, 100, "jump-old") } returns
+                listOf(older, target)
             latestMessagesFlow.value = listOf(messageEntity(id = "newest", timestamp = 900L))
             val vm = newVm()
             advanceUntilIdle()
@@ -1284,7 +1250,7 @@ class ChatViewModelTest {
             vm.jumpToMessage(target)
             runCurrent()
 
-            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 501L, any()) }
+            coVerify(exactly = 1) { repository.getMessagesBefore("peer-1", 500L, 100, "jump-old") }
             assertEquals(
                 listOf("older", "jump-old", "newest"),
                 vm.uiState.value.messages
@@ -1323,8 +1289,8 @@ class ChatViewModelTest {
             val middle = messageEntity(id = "middle", timestamp = 300L)
             val oldest = messageEntity(id = "oldest", timestamp = 50L)
             latestMessagesFlow.value = listOf(newest)
-            coEvery { repository.getMessagesBefore("peer-1", 301L, any()) } returns listOf(middle)
-            coEvery { repository.getMessagesBefore("peer-1", 51L, any()) } returns listOf(oldest)
+            coEvery { repository.getMessagesBefore("peer-1", 300L, 100, "middle") } returns listOf(middle)
+            coEvery { repository.getMessagesBefore("peer-1", 50L, 100, "oldest") } returns listOf(oldest)
             val vm = newVm()
             advanceUntilIdle()
 

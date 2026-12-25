@@ -324,6 +324,42 @@ class DaosTest {
         assertTrue(before.isEmpty())
     }
 
+    @Test
+    fun messageDao_observeLatestMessages_breaksTimestampTiesByIdDesc() = runTest {
+        messageDao.insertMessages(
+            listOf(msg("a", "c1", ts = 100L), msg("c", "c1", ts = 100L), msg("b", "c1", ts = 100L))
+        )
+        messageDao.observeLatestMessages("c1", limit = 2).test {
+            assertEquals(listOf("c", "b"), awaitItem().map { it.id })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun messageDao_getMessagesBefore_walksMoreThan100SameTimestampRows() = runTest {
+        val ties = (1..250).map { msg("tie-%03d".format(it), "c1", ts = 100L) }
+        messageDao.insertMessages(ties + msg("older-1", "c1", ts = 50L))
+
+        val walked = mutableListOf<MessageEntity>()
+        messageDao.observeLatestMessages("c1", limit = 100).test {
+            walked.addAll(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        var cursor = walked.last()
+        while (true) {
+            val page = messageDao.getMessagesBefore("c1", cursor.timestamp, limit = 101, beforeId = cursor.id)
+            val seen = walked.mapTo(mutableSetOf()) { it.id }
+            val unseen = page.filterNot { it.id in seen }
+            walked.addAll(unseen)
+            if (unseen.isEmpty()) break
+            cursor = page.last()
+        }
+
+        assertEquals(251, walked.size)
+        assertEquals(251, walked.map { it.id }.toSet().size)
+        assertEquals(listOf("older-1") + ties.map { it.id }, walked.reversed().map { it.id })
+    }
+
     // ==================== MessageDao — attachments ====================
 
     @Test

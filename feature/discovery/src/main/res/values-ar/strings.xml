@@ -5,4 +5,5 @@
     <string name="discovery_unavailable_desc">أيقونة الاكتشاف غير متاح</string>
     <string name="discovery_open_settings">فتح الإعدادات</string>
     <string name="discovery_settings_open_failed">تعذّر فتح الإعدادات</string>
+    <string name="discovery_refresh_failed">فشل التحديث: لم يبدأ الاكتشاف على جميع وسائل النقل</string>
 </resources>

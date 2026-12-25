@@ -4,15 +4,24 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.LocaleList
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.ComposeNavigator
+import androidx.navigation.compose.composable
+import androidx.navigation.toRoute
 import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.ui.navigation.Screen
 import com.p2p.meshify.core.util.NotificationHelper
 import com.p2p.meshify.domain.model.TransportMode
 import com.p2p.meshify.domain.repository.ISettingsRepository
 import com.p2p.meshify.domain.repository.ThemeMode
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,10 +40,14 @@ import org.robolectric.annotation.Config
  * decision, and recreation-state logic therefore lives in production helpers
  * ([ChatLaunchIntents], [PendingChatDrafts], [chatLaunchAction],
  * [stageLaunchDraft], [saveChatLaunchState], [resolveInitialChatLaunch],
- * [startDestinationFor]) that these tests drive directly, plus the real
- * `onNewIntent` and `pendingChatLaunch` on an unattached activity instance.
+ * [collectChatLaunches], [startDestinationFor]) that these tests drive directly,
+ * plus the real `onNewIntent` and `pendingChatLaunch` on an unattached activity.
  * This keeps the suite on the cheap JVM runner and avoids booting a real
  * Hilt graph per test.
+ *
+ * [Not verified] The `onCreate`, `onSaveInstanceState`, and `LaunchedEffect`
+ * hook call sites themselves are not executed in these JVM tests; verifying
+ * Hilt DI wiring and activity lifecycle belongs in `src/androidTest`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
@@ -199,40 +212,61 @@ class MainActivityTest {
     }
 
     @Test
-    fun `chatLaunchAction opens already visible chat without re-prefilling its draft`() {
+    fun `chatLaunchAction uses the whole back stack`() {
         val request = ChatLaunchRequest("peer-a", "draft")
+        val controller = testNavController()
+        assertEquals(
+            ChatLaunchAction.OpenChat("peer-a", "draft"),
+            chatLaunchAction(request, controller.currentBackStack.value)
+        )
+        controller.navigate(Screen.Home)
+        assertEquals(
+            ChatLaunchAction.OpenChat("peer-a", "draft"),
+            chatLaunchAction(request, controller.currentBackStack.value)
+        )
+        controller.navigate(Screen.Chat("peer-b", "Bob"))
+        assertEquals(
+            ChatLaunchAction.OpenChat("peer-a", "draft"),
+            chatLaunchAction(request, controller.currentBackStack.value)
+        )
+        controller.navigate(Screen.Chat("peer-a", "Alice"))
         assertEquals(
             ChatLaunchAction.OpenAlreadyVisible("peer-a"),
-            chatLaunchAction(request, visibleChatPeerId = "peer-a")
+            chatLaunchAction(request, controller.currentBackStack.value)
         )
+        controller.navigate(Screen.Settings)
         assertEquals(
-            ChatLaunchAction.OpenChat("peer-a", "draft"),
-            chatLaunchAction(request, visibleChatPeerId = "peer-b")
-        )
-        assertEquals(
-            ChatLaunchAction.OpenChat("peer-a", "draft"),
-            chatLaunchAction(request, visibleChatPeerId = null)
-        )
-        // OpenChat action must differ from the same peer already visible.
-        assertNotEquals(
-            chatLaunchAction(ChatLaunchRequest("peer-b", "draft"), visibleChatPeerId = "peer-a"),
-            ChatLaunchAction.OpenAlreadyVisible("peer-a")
+            ChatLaunchAction.ReturnToExistingChat(
+                controller.currentBackStack.value[controller.currentBackStack.value.size - 2].id,
+                "peer-a",
+            ),
+            chatLaunchAction(request, controller.currentBackStack.value)
         )
     }
 
     @Test
-    fun `stageLaunchDraft discards a queued draft when the chat is already visible`() {
-        val drafts = PendingChatDrafts()
-        drafts.put("peer-a", "queued draft")
-        val action = chatLaunchAction(ChatLaunchRequest("peer-a", "new draft"), visibleChatPeerId = "peer-a")
-        stageLaunchDraft(action, drafts)
-        assertNull("already-open chat must not receive a draft", drafts.take("peer-a"))
+    fun `stageLaunchDraft discards a queued draft when the chat is already on the stack`() {
+        val controller = testNavController()
+        controller.navigate(Screen.Chat("peer-a", "Alice"))
+        controller.navigate(Screen.Settings)
+        for (action in listOf(
+            chatLaunchAction(ChatLaunchRequest("peer-a", "new draft"), controller.currentBackStack.value),
+            ChatLaunchAction.ReturnToExistingChat("entry-1", "peer-a"),
+        )) {
+            val drafts = PendingChatDrafts()
+            drafts.put("peer-a", "queued draft")
+            stageLaunchDraft(action, drafts)
+            assertNull("already-open chat must not receive a draft", drafts.take("peer-a"))
+        }
     }
 
     @Test
     fun `stageLaunchDraft queues the notification draft for a new chat`() {
         val drafts = PendingChatDrafts()
-        val action = chatLaunchAction(ChatLaunchRequest("peer-a", "new draft"), visibleChatPeerId = null)
+        val action = chatLaunchAction(
+            ChatLaunchRequest("peer-a", "new draft"),
+            testNavController().currentBackStack.value
+        )
         stageLaunchDraft(action, drafts)
         assertEquals("new draft", drafts.take("peer-a"))
         assertNull("a draft is prefilled at most once", drafts.take("peer-a"))
@@ -296,6 +330,197 @@ class MainActivityTest {
         draftState.putString("meshify.pending_chat_peer", "peer-a")
         draftState.putString("meshify.pending_chat_draft", "   ")
         assertEquals(ChatLaunchRequest("peer-a", null), restorePendingChatLaunch(draftState))
+    }
+
+    @Test
+    fun `create wiring consumes intent extras and save hook preserves pending launch and drafts`() {
+        val activity = MainActivity()
+        val intent = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-abc")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "hello draft")
+        }
+        // These are the exact hooks MainActivity.onCreate and
+        // onSaveInstanceState call for launch state and drafts.
+        activity.initializeChatLaunchState(null, intent)
+        assertSame(intent, activity.intent)
+        assertNull(activity.intent.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
+        assertEquals(ChatLaunchRequest("peer-abc", "hello draft"), activity.pendingChatLaunch)
+
+        val outState = Bundle()
+        activity.saveChatLaunchStateInto(outState)
+        assertEquals(
+            ChatLaunchRequest("peer-abc", "hello draft"),
+            resolveInitialChatLaunch(outState, null)
+        )
+
+        val recreated = MainActivity()
+        val staleIntent = Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "stale-peer")
+        }
+        recreated.initializeChatLaunchState(outState, staleIntent)
+        assertEquals(ChatLaunchRequest("peer-abc", "hello draft"), recreated.pendingChatLaunch)
+        assertNull(recreated.intent.getStringExtra(NotificationHelper.EXTRA_CHAT_PEER_ID))
+    }
+
+    @Test
+    fun `collectChatLaunches consumes a pending request through snapshotFlow`() = runTest {
+        val controller = testNavController()
+        val activity = MainActivity()
+        activity.initializeChatLaunchState(null, Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-a")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "first draft")
+        })
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+            activity.collectChatLaunches(controller, loadChatName = { "Alice" })
+        }
+        runCurrent()
+        assertEquals("peer-a", controller.currentBackStackEntry?.toRoute<Screen.Chat>()?.peerId)
+        assertNull(activity.pendingChatLaunch)
+        assertEquals("first draft", activity.pendingChatDrafts.take("peer-a"))
+        collector.cancel()
+    }
+
+    @Test
+    fun `failed notification launch clears pending request and keeps staged draft`() = runTest {
+        val activity = MainActivity()
+        activity.initializeChatLaunchState(null, Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-a")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "hello draft")
+        })
+        // A NavHostController with no graph makes navigate() fail with a
+        // non-cancellation exception, as a missing destination would.
+        val navController = NavHostController(ApplicationProvider.getApplicationContext())
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+            activity.collectChatLaunches(navController, loadChatName = { null })
+        }
+        runCurrent()
+
+        assertNull(
+            "a failed launch must clear the pending request so snapshotFlow cannot stick",
+            activity.pendingChatLaunch
+        )
+        assertEquals(
+            "the staged draft must survive a failed launch",
+            "hello draft",
+            activity.pendingChatDrafts.take("peer-a")
+        )
+        collector.cancel()
+    }
+
+    @Test
+    fun `notification for chat below another destination returns to existing chat`() = runTest {
+        val navController = testNavController()
+        navController.navigate(Screen.Home)
+        navController.navigate(Screen.Chat("peer-a", "Alice"))
+        val existingChatEntryId = navController.currentBackStackEntry!!.id
+        navController.navigate(Screen.Settings)
+        navController.navigate(Screen.Chat("peer-b", "Bob"))
+        fun peerAChatEntries() = navController.currentBackStack.value.count { entry ->
+            runCatching { entry.toRoute<Screen.Chat>().peerId == "peer-a" }.getOrDefault(false)
+        }
+        val chatEntriesBefore = peerAChatEntries()
+
+        val activity = MainActivity()
+        // Recreation path: initializeChatLaunchState restores the queued
+        // draft and the pending request from the saved instance state.
+        val queuedDrafts = PendingChatDrafts()
+        queuedDrafts.put("peer-a", "queued draft")
+        val savedState = Bundle()
+        saveChatLaunchState(savedState, ChatLaunchRequest("peer-a", "retry draft"), queuedDrafts)
+        activity.initializeChatLaunchState(savedState, null)
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+            activity.collectChatLaunches(navController, loadChatName = { "Alice" })
+        }
+        runCurrent()
+
+        assertEquals(
+            "returning to an existing chat must not push another Chat destination",
+            chatEntriesBefore,
+            peerAChatEntries()
+        )
+        assertEquals(existingChatEntryId, navController.currentBackStackEntry!!.id)
+        assertNull("the existing chat keeps its composing text", activity.pendingChatDrafts.take("peer-a"))
+        assertNull(activity.pendingChatLaunch)
+        collector.cancel()
+    }
+
+    @Test
+    fun `cancelled launch leaves pending request for recreation`() = runTest {
+        val activity = MainActivity()
+        activity.initializeChatLaunchState(null, Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-a")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "draft")
+        })
+        val navController = NavHostController(ApplicationProvider.getApplicationContext())
+
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+            activity.collectChatLaunches(navController) {
+                throw kotlinx.coroutines.CancellationException("cancelled")
+            }
+        }
+        runCurrent()
+        collector.join()
+
+        assertTrue(
+            "cancellation must propagate out of the launch instead of being swallowed",
+            collector.isCancelled
+        )
+        assertEquals(ChatLaunchRequest("peer-a", "draft"), activity.pendingChatLaunch)
+    }
+
+    @Test
+    fun `second onNewIntent during a suspended launch is not lost`() = runTest {
+        val controller = testNavController()
+        val activity = MainActivity()
+        activity.initializeChatLaunchState(null, Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-a")
+            putExtra(NotificationHelper.EXTRA_REPLY_TEXT, "first draft")
+        })
+
+        val firstNameLoaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseFirstName = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+            activity.collectChatLaunches(controller, loadChatName = { peerId ->
+                if (peerId == "peer-a") {
+                    firstNameLoaded.complete(Unit)
+                    releaseFirstName.await()
+                }
+                "Name"
+            })
+        }
+        runCurrent()
+        firstNameLoaded.await()
+
+        // A newer request arrives while the first launch is suspended inside
+        // loadChatName: the first launch must not clear it on completion.
+        callOnNewIntent(activity, Intent().apply {
+            putExtra(NotificationHelper.EXTRA_CHAT_PEER_ID, "peer-b")
+        })
+        releaseFirstName.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(
+            "the first launch must not clear the newer request",
+            ChatLaunchRequest("peer-b", null),
+            activity.pendingChatLaunch
+        )
+
+        // snapshotFlow sees state changes only when apply notifications are
+        // sent; the Recomposer does that on every frame in production, and
+        // the test pumps it explicitly here.
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(
+            "the newer request must be delivered instead of being overwritten",
+            "peer-b",
+            controller.currentBackStackEntry?.toRoute<Screen.Chat>()?.peerId
+        )
+        assertNull(
+            "the delivered request must still be cleared so snapshotFlow cannot stick",
+            activity.pendingChatLaunch
+        )
+        collector.cancel()
     }
 
     @Test
@@ -477,7 +702,20 @@ private fun callOnNewIntent(activity: MainActivity, intent: Intent) {
         .invoke(activity, intent)
 }
 
-private class FakeSettings : ISettingsRepository {
+/** Real [NavHostController] with the same typed routes as [MeshifyNavHost]. */
+private fun testNavController(): NavHostController {
+    val controller = NavHostController(ApplicationProvider.getApplicationContext())
+    controller.navigatorProvider.addNavigator(ComposeNavigator())
+    val builder = NavGraphBuilder(controller.navigatorProvider, Screen.Home::class.qualifiedName!!, null)
+    builder.composable<Screen.Home>(content = {})
+    builder.composable<Screen.Chat>(content = {})
+    builder.composable<Screen.Settings>(content = {})
+    builder.composable<Screen.Discovery>(content = {})
+    controller.graph = builder.build()
+    return controller
+}
+
+internal class FakeSettings : ISettingsRepository {
     private val _displayName = MutableStateFlow("Tester")
     private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
     private val _dynamicColorEnabled = MutableStateFlow(true)
@@ -496,6 +734,10 @@ private class FakeSettings : ISettingsRepository {
 
     var setOnboardingCompletedResult: Result<Unit> = Result.success(Unit)
     var resetOnboardingCompletedResult: Result<Unit> = Result.success(Unit)
+
+    internal fun setHasCompletedOnboardingForTest(completed: Boolean) {
+        _hasCompletedOnboarding.value = completed
+    }
 
     override val displayName get() = _displayName.asStateFlow()
     override val themeMode get() = _themeMode.asStateFlow()

@@ -137,7 +137,7 @@ class MessageRepositoryTest {
         coEvery { messageDao.getAllMessagesForChat(any()) } returns flowOf(emptyList())
         coEvery { messageDao.observeLatestMessages(any(), any()) } returns flowOf(emptyList())
         coEvery { messageDao.searchMessagesInChat(any(), any()) } returns flowOf(emptyList())
-        coEvery { messageDao.getMessagesBefore(any(), any(), any()) } returns emptyList()
+        coEvery { messageDao.getMessagesBefore(any(), any(), any(), any()) } returns emptyList()
         coEvery { messageDao.getMessagesByIds(any()) } returns emptyList()
         coEvery { messageDao.getAttachmentsForGroups(any()) } returns emptyList()
 
@@ -329,8 +329,9 @@ class MessageRepositoryTest {
     fun getMessagesBefore_delegatesToMessageDao() = runTest {
         val scheduler = testScheduler
         val s = setup(scheduler, FakeTransport("lan"))
-        val out = s.repo.getMessagesBefore("peerA", beforeTimestamp = 100L, limit = 5)
+        val out = s.repo.getMessagesBefore("peerA", beforeTimestamp = 100L, limit = 5, beforeId = "m-3")
         assertNotNull(out)
+        coVerify(exactly = 1) { s.messageDao.getMessagesBefore("peerA", 100L, 5, "m-3") }
     }
 
     @Test

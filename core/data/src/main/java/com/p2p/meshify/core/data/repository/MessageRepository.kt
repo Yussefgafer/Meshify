@@ -510,13 +510,15 @@ class MessageRepository(
     ): Flow<List<MessageEntity>> = messageDao.observeLatestMessages(chatId, limit)
 
     /**
-     * Fetch up to [limit] messages strictly older than [beforeTimestamp], newest first.
+     * Fetch up to [limit] messages at or before the (beforeTimestamp, beforeId)
+     * cursor, newest first.
      */
     suspend fun getMessagesBefore(
         chatId: String,
         beforeTimestamp: Long,
         limit: Int,
-    ): List<MessageEntity> = messageDao.getMessagesBefore(chatId, beforeTimestamp, limit)
+        beforeId: String = "",
+    ): List<MessageEntity> = messageDao.getMessagesBefore(chatId, beforeTimestamp, limit, beforeId)
 
     /**
      * Batched attachment fetch for album messages (groupId == attachments' messageId).

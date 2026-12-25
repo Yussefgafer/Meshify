@@ -48,29 +48,36 @@ interface MessageDao {
 
     /**
      * Observe the most recent [limit] messages of a chat, newest first.
-     * Caller reverses to display ascending.
+     * Ties on timestamp break by id descending so the window and older pages
+     * share one total order. Caller reverses to display ascending.
      */
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC LIMIT :limit")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC, id DESC LIMIT :limit")
     fun observeLatestMessages(
         chatId: String,
         limit: Int,
     ): Flow<List<MessageEntity>>
 
     /**
-     * Fetch up to [limit] messages strictly older than [beforeTimestamp], newest first.
+     * Fetch up to [limit] messages at or before the (beforeTimestamp, beforeId)
+     * cursor in descending order, newest first. The id tie-breaker makes pages
+     * of rows sharing one millisecond reachable; an empty [beforeId] restricts
+     * to timestamps strictly less than [beforeTimestamp].
      * Caller reverses to display ascending.
      */
     @Query(
         """
         SELECT * FROM messages
-        WHERE chatId = :chatId AND timestamp < :beforeTimestamp
-        ORDER BY timestamp DESC LIMIT :limit
+        WHERE chatId = :chatId
+          AND (timestamp < :beforeTimestamp
+               OR (timestamp = :beforeTimestamp AND id <= :beforeId))
+        ORDER BY timestamp DESC, id DESC LIMIT :limit
     """,
     )
     suspend fun getMessagesBefore(
         chatId: String,
         beforeTimestamp: Long,
         limit: Int,
+        beforeId: String = "",
     ): List<MessageEntity>
 
     /**

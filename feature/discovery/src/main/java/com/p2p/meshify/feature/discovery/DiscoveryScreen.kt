@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
@@ -38,6 +39,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +71,19 @@ import com.p2p.meshify.domain.model.SignalStrength
 import com.p2p.meshify.domain.model.TransportType
 import kotlinx.coroutines.launch
 
+/** Refresh icon tint: emphasized while a refresh runs, muted while it cannot run, plain otherwise. */
+internal fun discoveryRefreshIconTint(
+    isRefreshing: Boolean,
+    isEnabled: Boolean,
+    refreshingColor: Color,
+    disabledColor: Color,
+    enabledColor: Color
+): Color = when {
+    isRefreshing -> refreshingColor
+    !isEnabled -> disabledColor
+    else -> enabledColor
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun DiscoveryScreen(
@@ -80,13 +96,20 @@ fun DiscoveryScreen(
     val scope = rememberCoroutineScope()
     val wifiSettingsOpenFailed = stringResource(R.string.discovery_wifi_settings_open_failed)
     val settingsOpenFailed = stringResource(DiscoveryR.string.discovery_settings_open_failed)
+    val nonFatalErrorRes = uiState.nonFatalErrorRes
+    val nonFatalErrorMessage = uiState.nonFatalError ?: if (nonFatalErrorRes != null) {
+        stringResource(nonFatalErrorRes)
+    } else {
+        null
+    }
 
     // The fatal error is shown full-screen with a retry action below, so it
     // is not also sent to the Snackbar. Only non-fatal errors use the Snackbar.
-    LaunchedEffect(uiState.nonFatalError) {
-        uiState.nonFatalError?.let {
+    // The token restarts this effect when a repeated error reuses the same text.
+    LaunchedEffect(nonFatalErrorMessage, uiState.nonFatalErrorToken) {
+        nonFatalErrorMessage?.let {
             snackbarHostState.showSnackbar(it)
-            viewModel.clearNonFatalError()
+            viewModel.clearNonFatalError(uiState.nonFatalErrorToken)
         }
     }
 
@@ -107,19 +130,23 @@ fun DiscoveryScreen(
                 },
                 actions = {
                     // Manual refresh restarts discovery.
+                    val refreshEnabled =
+                        !uiState.isRefreshing && uiState.canDiscover && uiState.hasLoadedSettings
                     IconButton(
                         onClick = { viewModel.refresh() },
-                        enabled = !uiState.isRefreshing && uiState.canDiscover,
+                        enabled = refreshEnabled,
                         shapes = IconButtonDefaults.shapes()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.content_desc_refresh),
-                            tint = when {
-                                uiState.isRefreshing -> MaterialTheme.colorScheme.primary
-                                !uiState.canDiscover -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
+                            tint = discoveryRefreshIconTint(
+                                isRefreshing = uiState.isRefreshing,
+                                isEnabled = refreshEnabled,
+                                refreshingColor = MaterialTheme.colorScheme.primary,
+                                disabledColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                enabledColor = MaterialTheme.colorScheme.onSurface
+                            )
                         )
                     }
                 }
@@ -137,9 +164,23 @@ fun DiscoveryScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Only LAN_ONLY truly requires Wi-Fi; BLE can discover without it.
-            if (uiState.showWifiRequired) {
-                WifiDisabledState(
+            // Retained peers and a fatal error outrank the blocked states, so
+            // losing discovery capability never hides either one. The blocked
+            // states also wait for the settings flows to emit, so the
+            // provisional defaults cannot flash them on entry.
+            val errorMessageRes = uiState.errorMessageRes
+            val errorMessage = uiState.errorMessage ?: if (errorMessageRes != null) {
+                stringResource(errorMessageRes)
+            } else {
+                null
+            }
+            val blockedUi = when {
+                // Only LAN_ONLY truly requires Wi-Fi; BLE can discover without it.
+                uiState.showWifiRequired && uiState.hasLoadedSettings -> BlockedDiscoveryUi(
+                    title = stringResource(R.string.discovery_wifi_disabled_title),
+                    message = stringResource(R.string.discovery_wifi_disabled_message),
+                    iconDescription = stringResource(R.string.discovery_wifi_off_desc),
+                    buttonText = stringResource(R.string.discovery_open_wifi_settings),
                     onOpenSettings = {
                         try {
                             val intent = Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
@@ -150,8 +191,11 @@ fun DiscoveryScreen(
                         }
                     }
                 )
-            } else if (!uiState.canDiscover) {
-                DiscoveryUnavailableState(
+                !uiState.canDiscover && uiState.hasLoadedSettings -> BlockedDiscoveryUi(
+                    title = stringResource(DiscoveryR.string.discovery_unavailable_title),
+                    message = stringResource(DiscoveryR.string.discovery_unavailable_message),
+                    iconDescription = stringResource(DiscoveryR.string.discovery_unavailable_desc),
+                    buttonText = stringResource(DiscoveryR.string.discovery_open_settings),
                     onOpenSettings = {
                         try {
                             val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
@@ -162,16 +206,31 @@ fun DiscoveryScreen(
                         }
                     }
                 )
+                else -> null
             }
-            // Show the fatal error full-screen with a retry action.
-            else {
-                val errorMessage = uiState.errorMessage
-                if (errorMessage != null) {
-                    ErrorState(
-                        message = errorMessage,
-                        onRetry = { viewModel.refresh() }
-                    )
-                } else if (uiState.isSearching && uiState.discoveredPeers.isEmpty()) {
+            when {
+                uiState.discoveredPeers.isNotEmpty() -> PeerList(
+                    modifier = Modifier.fillMaxSize(),
+                    peers = uiState.discoveredPeers,
+                    onPeerClick = onPeerClick
+                )
+                errorMessage != null -> ErrorState(
+                    message = errorMessage,
+                    // Refresh is a no-op when discovery is disabled, so the
+                    // retained error still offers the action that can fix it.
+                    onRetry = blockedUi?.onOpenSettings ?: { viewModel.refresh() },
+                    actionText = blockedUi?.buttonText ?: stringResource(R.string.discovery_error_retry),
+                    actionIcon = if (blockedUi != null) Icons.Default.Settings else Icons.Default.Refresh,
+                    actionIconDescription = if (blockedUi != null) null else stringResource(R.string.content_desc_retry),
+                )
+                blockedUi != null -> DiscoveryBlockedState(
+                    title = blockedUi.title,
+                    message = blockedUi.message,
+                    iconDescription = blockedUi.iconDescription,
+                    buttonText = blockedUi.buttonText,
+                    onOpenSettings = blockedUi.onOpenSettings
+                )
+                uiState.isSearching -> {
                     // MD3E: the loading indicator is the focus of the screen.
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -184,18 +243,11 @@ fun DiscoveryScreen(
                                 .semantics { contentDescription = scanningDesc }
                         )
                     }
-                } else if (uiState.discoveredPeers.isEmpty()) {
-                    EmptyDiscoveryState(
-                        modifier = Modifier.fillMaxSize(),
-                        onRefresh = { viewModel.refresh() }
-                    )
-                } else {
-                    PeerList(
-                        modifier = Modifier.fillMaxSize(),
-                        peers = uiState.discoveredPeers,
-                        onPeerClick = onPeerClick
-                    )
                 }
+                else -> EmptyDiscoveryState(
+                    modifier = Modifier.fillMaxSize(),
+                    onRefresh = { viewModel.refresh() }
+                )
             }
         }
     }
@@ -219,11 +271,15 @@ fun PeerList(
             )
     ) {
         DxSettingsSection(title = stringResource(R.string.discovery_peers_found)) {
+            // Keying by peer id keeps each row's remembered state with its
+            // peer when peers appear, leave, or reorder around it.
             peers.forEach { peer ->
-                PeerListItem(
-                    peer = peer,
-                    onClick = { onPeerClick(peer) }
-                )
+                key(peer.id) {
+                    PeerListItem(
+                        peer = peer,
+                        onClick = { onPeerClick(peer) }
+                    )
+                }
             }
         }
     }
@@ -459,7 +515,11 @@ fun EmptyDiscoveryState(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun WifiDisabledState(
+private fun DiscoveryBlockedState(
+    title: String,
+    message: String,
+    iconDescription: String,
+    buttonText: String,
     onOpenSettings: () -> Unit
 ) {
     Column(
@@ -479,7 +539,7 @@ private fun WifiDisabledState(
         ) {
             Icon(
                 imageVector = Icons.Outlined.WifiOff,
-                contentDescription = stringResource(R.string.discovery_wifi_off_desc),
+                contentDescription = iconDescription,
                 tint = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.size(52.dp)
             )
@@ -488,7 +548,7 @@ private fun WifiDisabledState(
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
 
         Text(
-            text = stringResource(R.string.discovery_wifi_disabled_title),
+            text = title,
             style = MaterialTheme.typography.titleLargeEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
@@ -497,72 +557,7 @@ private fun WifiDisabledState(
         Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
 
         Text(
-            text = stringResource(R.string.discovery_wifi_disabled_message),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 32.dp)
-        )
-
-        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Lg))
-
-        Button(
-            onClick = onOpenSettings,
-            shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.height(48.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = stringResource(R.string.content_desc_open_wifi_settings),
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.discovery_open_wifi_settings))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DiscoveryUnavailableState(
-    onOpenSettings: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(MeshifyDesignSystem.Spacing.Xl),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        val badgeShape = remember { DxPolygonShape(DxExpressiveShapes.Cookie9Sided) }
-        Box(
-            modifier = Modifier
-                .size(112.dp)
-                .clip(badgeShape)
-                .background(MaterialTheme.colorScheme.errorContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.WifiOff,
-                contentDescription = stringResource(DiscoveryR.string.discovery_unavailable_desc),
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(52.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Md))
-
-        Text(
-            text = stringResource(DiscoveryR.string.discovery_unavailable_title),
-            style = MaterialTheme.typography.titleLargeEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(MeshifyDesignSystem.Spacing.Sm))
-
-        Text(
-            text = stringResource(DiscoveryR.string.discovery_unavailable_message),
+            text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -582,10 +577,18 @@ private fun DiscoveryUnavailableState(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(DiscoveryR.string.discovery_open_settings))
+            Text(buttonText)
         }
     }
 }
+
+private data class BlockedDiscoveryUi(
+    val title: String,
+    val message: String,
+    val iconDescription: String,
+    val buttonText: String,
+    val onOpenSettings: () -> Unit,
+)
 
 // Full-screen discovery error with a retry action. The parent Box already
 // applies the Scaffold padding, so this column adds no inset of its own.
@@ -593,7 +596,10 @@ private fun DiscoveryUnavailableState(
 @Composable
 private fun ErrorState(
     message: String,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    actionText: String = stringResource(R.string.discovery_error_retry),
+    actionIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Refresh,
+    actionIconDescription: String? = stringResource(R.string.content_desc_retry),
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -643,12 +649,12 @@ private fun ErrorState(
             modifier = Modifier.height(48.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = stringResource(R.string.content_desc_retry),
+                imageVector = actionIcon,
+                contentDescription = actionIconDescription,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Sm))
-            Text(stringResource(R.string.discovery_error_retry))
+            Text(actionText)
         }
     }
 }

@@ -172,9 +172,18 @@ object AppConfig {
         const val SWATCH_BORDER_ALPHA = 0.3f
     }
 
+    // Bounded SQLCipher chat lookup before an inline reply is treated as
+    // retryable instead of reporting "chat not found".
+    const val REPLY_CHAT_LOOKUP_TIMEOUT_MS: Long = 2_000L
+
     // Connection Management
     const val SOCKET_TIMEOUT_MS = 15_000
     const val DISCOVERY_SCAN_INTERVAL_MS = 60_000L // Increased from 30s to 60s to reduce frequent restarts
+
+    // Bounded startup retry with exponential backoff so a transient transport
+    // start or discovery failure does not leave the mesh dead until restart.
+    const val TRANSPORT_START_MAX_ATTEMPTS = 3
+    const val TRANSPORT_START_RETRY_BASE_DELAY_MS = 500L
 
     // Crypto
     // How long a send waits for a peer's public key to arrive. The wait only

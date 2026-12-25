@@ -45,7 +45,8 @@ class TransportManagerExtendedTest {
         override val isAvailable: Boolean = true,
         override val capabilities: Set<TransportCapability> = emptySet(),
         private val throwOnStart: Boolean = false,
-        private val throwOnStartDiscovery: Boolean = false
+        private val throwOnStartDiscovery: Boolean = false,
+        private val throwOnStopDiscovery: Boolean = false
     ) : IMeshTransport {
         val eventsFlow = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
         private val _online = MutableStateFlow<Set<String>>(emptySet())
@@ -70,7 +71,10 @@ class TransportManagerExtendedTest {
             startDiscoveryCalled = true
             if (throwOnStartDiscovery) throw RuntimeException("discovery fail")
         }
-        override suspend fun stopDiscovery() { stopDiscoveryCalled = true }
+        override suspend fun stopDiscovery() {
+            stopDiscoveryCalled = true
+            if (throwOnStopDiscovery) throw RuntimeException("stop discovery fail")
+        }
         override suspend fun sendPayload(targetDeviceId: String, payload: com.p2p.meshify.domain.model.Payload): Result<Unit> = Result.success(Unit)
     }
 
@@ -290,6 +294,20 @@ class TransportManagerExtendedTest {
         manager.registerTransport("lan", lan)
         manager.stopDiscoveryOnAll()
         assertTrue(lan.stopDiscoveryCalled)
+    }
+
+    @Test
+    fun stopDiscoveryOnAll_swallowsTransportFailureAndStillStopsOthers() = runTest {
+        // Production stop failures are logged per transport and never thrown to
+        // callers; restart failure is reported by startDiscoveryOnAll instead.
+        val (manager, _) = makeManager(testScheduler)
+        val lan = FakeTransport("lan")
+        val bad = FakeTransport("bad", throwOnStopDiscovery = true)
+        manager.registerTransport("lan", lan)
+        manager.registerTransport("bad", bad)
+        manager.stopDiscoveryOnAll()
+        assertTrue(lan.stopDiscoveryCalled)
+        assertTrue(bad.stopDiscoveryCalled)
     }
 
     @Test

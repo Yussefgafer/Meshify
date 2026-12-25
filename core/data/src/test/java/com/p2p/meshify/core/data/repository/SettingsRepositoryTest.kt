@@ -336,6 +336,31 @@ class SettingsRepositoryTest {
     }
 
     @Test
+    fun clearCache_unlistableAvatarsDirectoryReturnsFailure() = runTest {
+        val filesRoot = Files.createTempDirectory("clearcache-files")
+        val avatarsDir = filesRoot.resolve("avatars")
+        try {
+            Files.createDirectories(avatarsDir)
+            Files.write(avatarsDir.resolve("stale-hash"), byteArrayOf(1))
+            every { context.filesDir } returns filesRoot.toFile()
+            every { context.cacheDir } returns filesRoot.toFile()
+            // Without read permission an existing directory cannot be listed,
+            // so the clear cannot know whether avatars remain.
+            avatarsDir.toFile().setReadable(false)
+
+            val result = repository.clearCache()
+
+            avatarsDir.toFile().setReadable(true)
+            assertTrue("unlistable avatar directory must fail clearCache", result.isFailure)
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertTrue("file in unlistable directory must remain", Files.exists(avatarsDir.resolve("stale-hash")))
+        } finally {
+            avatarsDir.toFile().setReadable(true)
+            filesRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun clearCache_coilDeletionFailureReturnsFailure() = runTest {
         val cacheRoot = Files.createTempDirectory("clearcache-cache")
         val coilDir = cacheRoot.resolve("image_manager_disk_cache")

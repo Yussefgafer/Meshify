@@ -59,6 +59,11 @@ class TransportManager(
     private val transportJobs = ConcurrentHashMap<String, Job>()
     private val runtimeActiveJobs = ConcurrentHashMap<String, Job>()
 
+    // Transports that completed start() and startDiscovery() in the current
+    // startup cycle. Bounded startup retries skip them so a healthy transport
+    // is not started and discovered again while another transport recovers.
+    private val startedTransportNames = ConcurrentHashMap.newKeySet<String>()
+
     internal val managerScope: CoroutineScope = injectedManagerScope
         ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -107,6 +112,7 @@ class TransportManager(
         // from the registry so it will never be returned by getTransport/... calls.
         transportJobs.remove(name)?.cancel()
         runtimeActiveJobs.remove(name)?.cancel()
+        startedTransportNames.remove(name)
         transports[name] = transport
         if (name == "ble") {
             runtimeActiveJobs[name] = transport.runtimeActive
@@ -144,6 +150,7 @@ class TransportManager(
         if (transports.remove(name) != null) {
             transportJobs.remove(name)?.cancel()
             runtimeActiveJobs.remove(name)?.cancel()
+            startedTransportNames.remove(name)
             if (name == "ble") _bleRuntimeActive.value = false
             purgeDiscoveredTransport(name)
         }
@@ -360,19 +367,24 @@ class TransportManager(
     }
 
     /**
-     * Start all registered transports.
-     * Each transport is started independently so one failure does not stop the
-     * others, and returns whether every transport started. Callers that track
-     * lifecycle state use the result to avoid marking a partial start complete.
+     * Start all registered transports and discovery on each transport that
+     * started. Each transport is handled independently so one failure neither
+     * stops the others nor leaves a started transport without discovery, and
+     * returns whether every transport started and began discovery. Callers that
+     * track lifecycle state use the result to avoid marking a partial start
+     * complete while a bounded retry can still recover it.
      */
     suspend fun startAllTransports(): Boolean {
         var allStarted = true
         transports.forEach { (name, transport) ->
+            if (startedTransportNames.contains(name)) return@forEach
             try {
                 transport.start()
+                transport.startDiscovery()
+                startedTransportNames.add(name)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 allStarted = false
                 Logger.e("TransportManager -> Failed to start transport '$name': ${e.message}", e)
             }
@@ -385,12 +397,16 @@ class TransportManager(
      * Each transport is stopped independently. Failures are logged but don't stop other transports.
      */
     suspend fun stopAllTransports() {
-        transports.forEach { (name, transport) ->
-            try {
-                transport.stop()
-            } catch (e: Exception) {
-                Logger.e("TransportManager -> Failed to stop transport '$name': ${e.message}", e)
+        try {
+            transports.forEach { (name, transport) ->
+                try {
+                    transport.stop()
+                } catch (e: Exception) {
+                    Logger.e("TransportManager -> Failed to stop transport '$name': ${e.message}", e)
+                }
             }
+        } finally {
+            startedTransportNames.clear()
         }
     }
 

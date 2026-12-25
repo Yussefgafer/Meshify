@@ -123,8 +123,8 @@ class ChatManagementRepositoryTest {
 
     @Test
     fun getMessagesBefore_delegatesToDaoWithLimit() = runTest {
-        repo.getMessagesBefore("peerA", beforeTimestamp = 100L, limit = 7)
-        coVerify(exactly = 1) { messageDao.getMessagesBefore("peerA", 100L, 7) }
+        repo.getMessagesBefore("peerA", beforeTimestamp = 100L, limit = 7, beforeId = "m-3")
+        coVerify(exactly = 1) { messageDao.getMessagesBefore("peerA", 100L, 7, "m-3") }
     }
 
     @Test

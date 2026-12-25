@@ -48,6 +48,7 @@ class DiscoveryViewModelRefreshTest {
         every { wifiStateChecker.isWifiEnabled } returns true
         every { settings.transportMode } returns MutableStateFlow(TransportMode.MULTI_PATH)
         every { settings.bleEnabled } returns MutableStateFlow(false)
+        coEvery { transportManager.startDiscoveryOnAll() } returns true
     }
 
     @Test
@@ -123,7 +124,9 @@ class DiscoveryViewModelRefreshTest {
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         assertNull(viewModel.uiState.value.errorMessage)
+        assertNull(viewModel.uiState.value.errorMessageRes)
         assertNull(viewModel.uiState.value.nonFatalError)
+        assertNull(viewModel.uiState.value.nonFatalErrorRes)
         assertTrue(viewModel.uiState.value.isRefreshing)
 
         // Also verify the non-fatal lane is cleared on a subsequent refresh cycle
@@ -313,38 +316,117 @@ class DiscoveryViewModelRefreshTest {
     }
 
     @Test
-    fun refresh_stopFailureAttemptsRestartAndSurfacesError() = runTest {
-        coEvery { transportManager.stopDiscoveryOnAll() } throws RuntimeException("stop failed")
+    fun refresh_startFailureBooleanSurfacesErrorWhenNoPeers() = runTest {
+        coEvery { transportManager.startDiscoveryOnAll() } returns false
 
         val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.refresh()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(200L)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 1) { transportManager.stopDiscoveryOnAll() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
-        assertEquals("Refresh failed: stop failed", viewModel.uiState.value.errorMessage)
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertEquals(
+            R.string.discovery_refresh_failed,
+            viewModel.uiState.value.errorMessageRes
+        )
+        assertNull(viewModel.uiState.value.nonFatalError)
+        assertNull(viewModel.uiState.value.nonFatalErrorRes)
+
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(2_000L)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertFalse(viewModel.uiState.value.isRefreshing)
         assertFalse(viewModel.uiState.value.isSearching)
     }
 
     @Test
-    fun refresh_stopFailureWithRecoveryFailureStillSurfacesStopError() = runTest {
-        coEvery { transportManager.stopDiscoveryOnAll() } throws RuntimeException("stop failed")
-        coEvery { transportManager.startDiscoveryOnAll() } throws RuntimeException("start failed")
+    fun refresh_startFailureBooleanSurfacesNonFatalErrorAndKeepsPeers() = runTest {
+        coEvery { transportManager.startDiscoveryOnAll() } returns false
 
         val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        eventsFlow.emit(discovered("seed", "Seed", -60, TransportType.LAN))
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.refresh()
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(200L)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
-        coVerify(exactly = 1) { transportManager.stopDiscoveryOnAll() }
-        coVerify(exactly = 1) { transportManager.startDiscoveryOnAll() }
-        assertEquals("Refresh failed: stop failed", viewModel.uiState.value.errorMessage)
-        assertFalse(viewModel.uiState.value.isRefreshing)
-        assertFalse(viewModel.uiState.value.isSearching)
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertNull(viewModel.uiState.value.errorMessageRes)
+        assertNull(viewModel.uiState.value.nonFatalError)
+        assertEquals(
+            R.string.discovery_refresh_failed,
+            viewModel.uiState.value.nonFatalErrorRes
+        )
+        assertEquals(listOf("seed"), viewModel.uiState.value.discoveredPeers.map { it.id })
+    }
+
+    @Test
+    fun blankLanAddressFallsBackToBleAddress() = runTest {
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        eventsFlow.emit(discoveredAt("shared", "Alice", "", -70, TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        eventsFlow.emit(discoveredAt("shared", "Alice", "AA:BB:CC:DD:EE:FF", -65, TransportType.BLE))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        val peer = viewModel.uiState.value.discoveredPeers.single()
+        assertEquals("AA:BB:CC:DD:EE:FF", peer.address)
+        assertEquals(TransportType.BOTH, peer.transportType)
+        assertEquals(-65, peer.rssi)
+    }
+
+    @Test
+    fun identicalNonFatalErrorsEachIncrementTokenAndStaleClearDoesNotClearNewer() = runTest {
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        eventsFlow.emit(discovered("seed", "Seed", -60, TransportType.LAN))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        eventsFlow.emit(TransportEvent.Error("ble transport down"))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        val firstToken = viewModel.uiState.value.nonFatalErrorToken
+        assertEquals("ble transport down", viewModel.uiState.value.nonFatalError)
+
+        eventsFlow.emit(TransportEvent.Error("ble transport down"))
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        val secondToken = viewModel.uiState.value.nonFatalErrorToken
+        assertEquals(firstToken + 1, secondToken)
+        assertEquals("ble transport down", viewModel.uiState.value.nonFatalError)
+
+        viewModel.clearNonFatalError(firstToken)
+        assertEquals("ble transport down", viewModel.uiState.value.nonFatalError)
+
+        viewModel.clearNonFatalError(secondToken)
+        assertNull(viewModel.uiState.value.nonFatalError)
+    }
+
+    @Test
+    fun hasLoadedSettingsStaysFalseUntilBothSettingsFlowsEmit() = runTest {
+        val modeFlow = MutableSharedFlow<TransportMode>()
+        val bleFlow = MutableSharedFlow<Boolean>()
+        every { settings.transportMode } returns modeFlow
+        every { settings.bleEnabled } returns bleFlow
+        every { wifiStateChecker.isWifiEnabled } returns false
+
+        val viewModel = DiscoveryViewModel(transportManager, wifiStateChecker, settings)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertFalse(viewModel.uiState.value.hasLoadedSettings)
+
+        modeFlow.emit(TransportMode.BLE_ONLY)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertFalse(viewModel.uiState.value.hasLoadedSettings)
+
+        bleFlow.emit(true)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.hasLoadedSettings)
+        assertTrue(viewModel.uiState.value.canDiscover)
     }
 
     private fun discovered(

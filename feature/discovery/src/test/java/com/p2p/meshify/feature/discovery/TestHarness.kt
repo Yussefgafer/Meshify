@@ -13,14 +13,3 @@ class FakePremiumHaptics(val calls: MutableList<HapticPattern> = mutableListOf()
 private class FakeHapticFeedback: HapticFeedback { override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {} }
 @Composable fun DxThemeTestDisc(content: @Composable () -> Unit){ val f=FakePremiumHaptics(); CompositionLocalProvider(LocalPremiumHaptics provides f){ DxTheme(dynamicColor=false){content()}} }
 @Composable fun DxThemeTestDiscFake(fake: FakePremiumHaptics, content: @Composable () -> Unit){ CompositionLocalProvider(LocalPremiumHaptics provides fake){ DxTheme(dynamicColor=false){content()}} }
-
-@Suppress("UNCHECKED_CAST")
-fun <T> injectDiscoveryState(vm: Any, fieldName: String, value: T) {
-    try {
-        val f = vm.javaClass.getDeclaredField(fieldName)
-        f.isAccessible = true
-        (f.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<T>).value = value
-    } catch (e: Exception) {
-        throw IllegalStateException("test state injection failed — was $fieldName renamed?", e)
-    }
-}

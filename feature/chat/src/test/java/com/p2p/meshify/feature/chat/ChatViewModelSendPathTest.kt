@@ -97,7 +97,7 @@ class ChatViewModelSendPathTest {
         every { repository.typingPeers } returns MutableStateFlow(emptySet<String>())
         every { repository.peerAvatarHashes } returns avatarHashesFlow
         every { repository.securityEvents } returns securityEventsFlow
-        coEvery { repository.getMessagesBefore(any(), any(), any()) } returns emptyList()
+        coEvery { repository.getMessagesBefore(any(), any(), any(), any()) } returns emptyList()
         coEvery { repository.getMessagesByIds(any()) } returns emptyList()
         coEvery { repository.getAttachmentsForGroups(any()) } returns emptyList()
         coEvery { repository.markChatAsRead(any()) } returns Unit

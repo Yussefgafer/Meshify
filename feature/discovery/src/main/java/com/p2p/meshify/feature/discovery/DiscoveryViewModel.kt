@@ -33,9 +33,15 @@ data class DiscoveryUiState(
     val isSearching: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
+    val errorMessageRes: Int? = null,
     val nonFatalError: String? = null,
+    val nonFatalErrorRes: Int? = null,
+    /** Incremented for every non-fatal error so an identical repeated message still restarts the snackbar effect. */
+    val nonFatalErrorToken: Long = 0L,
     val isWifiEnabled: Boolean = true,
     val canDiscover: Boolean = true,
+    /** True only after both settings flows have emitted; the provisional defaults before that must not show the unavailable state. */
+    val hasLoadedSettings: Boolean = false,
     /** True only when LAN is the sole usable transport and has no connection. */
     val showWifiRequired: Boolean = false,
     val transportMode: TransportMode = TransportMode.MULTI_PATH,
@@ -75,6 +81,7 @@ class DiscoveryViewModel @Inject constructor(
                 transportMode = mode,
                 bleEnabled = bleEnabled,
                 canDiscover = canDiscover,
+                hasLoadedSettings = transportModeLoaded && bleEnabledLoaded,
                 showWifiRequired = mode == TransportMode.LAN_ONLY && !wifiAvailable
             )
         }
@@ -95,6 +102,11 @@ class DiscoveryViewModel @Inject constructor(
     // to both) so losing one transport recomputes the merged peer from the rest.
     private val peerTransports = mutableMapOf<String, MutableMap<TransportType, PeerTransportDetail>>()
 
+    // Settings capabilities are trustworthy only once each flow has emitted;
+    // the ui-state defaults would otherwise flash the unavailable state.
+    private var transportModeLoaded = false
+    private var bleEnabledLoaded = false
+
     init {
         observeTransportEvents()
         // Seed already-known peers so returning to Discovery doesn't blank the list.
@@ -112,10 +124,16 @@ class DiscoveryViewModel @Inject constructor(
         _uiState.update { it.copy(discoveredPeers = peerMap.values.toList()) }
         checkWifiState()
         viewModelScope.launch {
-            settings.transportMode.collect { mode -> updateCapability(mode = mode) }
+            settings.transportMode.collect { mode ->
+                transportModeLoaded = true
+                updateCapability(mode = mode)
+            }
         }
         viewModelScope.launch {
-            settings.bleEnabled.collect { enabled -> updateCapability(bleEnabled = enabled) }
+            settings.bleEnabled.collect { enabled ->
+                bleEnabledLoaded = true
+                updateCapability(bleEnabled = enabled)
+            }
         }
         // Fallback so the spinner does not spin forever if no DeviceDiscovered ever
         // arrives; handleDeviceDiscovered clears it earlier the moment a peer shows up,
@@ -168,7 +186,8 @@ class DiscoveryViewModel @Inject constructor(
             it.copy(
                 discoveredPeers = peerMap.values.toList(),
                 isSearching = false,
-                errorMessage = null
+                errorMessage = null,
+                errorMessageRes = null
             )
         }
     }
@@ -248,14 +267,34 @@ class DiscoveryViewModel @Inject constructor(
         // failure as a transient non-fatal message instead of swallowing it, so the
         // user is not left with a silently broken transport.
         if (peerMap.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = event.message) }
+            _uiState.update { it.copy(errorMessage = event.message, errorMessageRes = null) }
         } else {
-            _uiState.update { it.copy(nonFatalError = event.message) }
+            // The token changes even when the message repeats, so the snackbar
+            // effect restarts instead of the identical StateFlow value coalescing.
+            _uiState.update {
+                it.copy(
+                    nonFatalError = event.message,
+                    nonFatalErrorRes = null,
+                    nonFatalErrorToken = it.nonFatalErrorToken + 1
+                )
+            }
         }
     }
 
-    fun clearNonFatalError() {
-        _uiState.update { it.copy(nonFatalError = null) }
+    /**
+     * Clears the non-fatal error only when [expectedToken] is still the current
+     * token, so finishing an older snackbar cannot clear a newer error. A
+     * still-pending error is shown again if the screen is recreated before its
+     * snackbar completes; the token does not prevent that replay.
+     */
+    fun clearNonFatalError(expectedToken: Long = _uiState.value.nonFatalErrorToken) {
+        _uiState.update {
+            if (it.nonFatalErrorToken == expectedToken) {
+                it.copy(nonFatalError = null, nonFatalErrorRes = null)
+            } else {
+                it
+            }
+        }
     }
 
     /**
@@ -266,37 +305,49 @@ class DiscoveryViewModel @Inject constructor(
         checkWifiState()
         if (!_uiState.value.canDiscover) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true, isSearching = true, errorMessage = null, nonFatalError = null) }
+            _uiState.update {
+                it.copy(
+                    isRefreshing = true,
+                    isSearching = true,
+                    errorMessage = null,
+                    errorMessageRes = null,
+                    nonFatalError = null,
+                    nonFatalErrorRes = null
+                )
+            }
 
-            var stopCompleted = false
             try {
-                // Stop and restart discovery to find fresh devices
+                // StopDiscoveryOnAll logs per-transport failures itself, so it
+                // does not throw for a failed stop. StartDiscoveryOnAll reports
+                // a failed transport through its Boolean result instead, and
+                // throws only on cancellation.
                 transportManager.stopDiscoveryOnAll()
-                stopCompleted = true
                 kotlinx.coroutines.delay(DISCOVERY_CLEANUP_DELAY_MS) // Brief pause for cleanup
-                transportManager.startDiscoveryOnAll()
-                // Give discovery some time to find devices
+                if (!transportManager.startDiscoveryOnAll()) {
+                    Logger.e("DiscoveryViewModel -> Refresh failed: discovery did not start on all transports")
+                    // A populated list stays visible under a transient message,
+                    // matching handleError; an empty list gets the fatal state.
+                    _uiState.update {
+                        if (it.discoveredPeers.isEmpty()) {
+                            it.copy(
+                                errorMessage = null,
+                                errorMessageRes = R.string.discovery_refresh_failed
+                            )
+                        } else {
+                            it.copy(
+                                nonFatalError = null,
+                                nonFatalErrorRes = R.string.discovery_refresh_failed,
+                                nonFatalErrorToken = it.nonFatalErrorToken + 1
+                            )
+                        }
+                    }
+                }
+                // Give discovery some time to find devices, including the
+                // transports that did start after a partial failure; a peer
+                // found in this window clears the error above.
                 kotlinx.coroutines.delay(DISCOVERY_SCAN_DELAY_MS)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e // Don't catch cancellation
-            } catch (e: Exception) {
-                Logger.e("DiscoveryViewModel -> Refresh failed: ${e.message}", e)
-                _uiState.update { it.copy(errorMessage = "Refresh failed: ${e.message}") }
-                if (!stopCompleted) {
-                    // Stopping failed before the restart above could run. Attempt
-                    // the restart now so discovery is not left stopped; a recovery
-                    // failure is logged and the original error stays visible.
-                    try {
-                        transportManager.startDiscoveryOnAll()
-                    } catch (recoveryException: kotlinx.coroutines.CancellationException) {
-                        throw recoveryException
-                    } catch (recoveryException: Exception) {
-                        Logger.e(
-                            "DiscoveryViewModel -> Failed to restart discovery after stop failure: ${recoveryException.message}",
-                            recoveryException
-                        )
-                    }
-                }
             } finally {
                 _uiState.update { it.copy(isRefreshing = false, isSearching = false) }
             }

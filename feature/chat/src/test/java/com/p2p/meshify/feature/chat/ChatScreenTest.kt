@@ -56,7 +56,7 @@ class ChatScreenTest {
         every { impl.observeLatestMessages(any(), any()) } returns latestMessages
         io.mockk.coEvery { impl.getMessagesByIds(any()) } returns emptyList()
         io.mockk.coEvery { impl.getAttachmentsForGroups(any()) } returns emptyList()
-        io.mockk.coEvery { impl.getMessagesBefore(any(), any(), any()) } returns emptyList()
+        io.mockk.coEvery { impl.getMessagesBefore(any(), any(), any(), any()) } returns emptyList()
         io.mockk.coEvery { impl.markChatAsRead(any()) } returns Unit
         configureRepository(impl)
         return ChatViewModel(context, handle, impl)
@@ -285,7 +285,7 @@ class ChatScreenTest {
         val queried = CountDownLatch(1)
         val vm =
             createVm(latestMessages = latestMessages) { impl ->
-                io.mockk.coEvery { impl.getMessagesBefore("p1", 101L, 100) } coAnswers {
+                io.mockk.coEvery { impl.getMessagesBefore("p1", 100L, 101, "old-1") } coAnswers {
                     queried.countDown()
                     emptyList()
                 }
