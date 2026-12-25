@@ -1,13 +1,15 @@
 package com.p2p.meshify.feature.discovery
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -37,10 +39,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -50,14 +54,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.feature.discovery.R as DiscoveryR
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.ui.components.MeshifyAvatar
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
+import com.p2p.meshify.core.ui.designsystem.components.DxSettingsSection
+import com.p2p.meshify.core.ui.designsystem.components.rememberDxSettingsRowPosition
+import com.p2p.meshify.core.ui.designsystem.components.rememberPressedRowShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxExpressiveShapes
-import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.theme.MeshifyDesignSystem
+import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.model.PeerDevice
 import com.p2p.meshify.domain.model.SignalStrength
 import com.p2p.meshify.domain.model.TransportType
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -67,15 +76,13 @@ fun DiscoveryScreen(
     onBackClick: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val wifiSettingsOpenFailed = stringResource(R.string.discovery_wifi_settings_open_failed)
+    val settingsOpenFailed = stringResource(DiscoveryR.string.discovery_settings_open_failed)
 
-    LaunchedEffect(uiState.errorMessage) {
-        uiState.errorMessage?.let {
-            snackbarHostState.showSnackbar(it)
-        }
-    }
-
+    // The fatal error is shown full-screen with a retry action below, so it
+    // is not also sent to the Snackbar. Only non-fatal errors use the Snackbar.
     LaunchedEffect(uiState.nonFatalError) {
         uiState.nonFatalError?.let {
             snackbarHostState.showSnackbar(it)
@@ -99,7 +106,7 @@ fun DiscoveryScreen(
                     }
                 },
                 actions = {
-                    // UX-04: Refresh button in app bar
+                    // Manual refresh restarts discovery.
                     IconButton(
                         onClick = { viewModel.refresh() },
                         enabled = !uiState.isRefreshing && uiState.canDiscover,
@@ -134,25 +141,34 @@ fun DiscoveryScreen(
             if (uiState.showWifiRequired) {
                 WifiDisabledState(
                     onOpenSettings = {
-                        val intent = Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
-                        context.startActivity(intent)
+                        try {
+                            val intent = Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                            context.startActivity(intent)
+                        } catch (e: ActivityNotFoundException) {
+                            Logger.w("DiscoveryScreen -> No activity can open Wi-Fi settings: ${e.message}")
+                            scope.launch { snackbarHostState.showSnackbar(wifiSettingsOpenFailed) }
+                        }
                     }
                 )
             } else if (!uiState.canDiscover) {
                 DiscoveryUnavailableState(
                     onOpenSettings = {
-                        val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
-                        context.startActivity(intent)
+                        try {
+                            val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
+                            context.startActivity(intent)
+                        } catch (e: ActivityNotFoundException) {
+                            Logger.w("DiscoveryScreen -> No activity can open Settings: ${e.message}")
+                            scope.launch { snackbarHostState.showSnackbar(settingsOpenFailed) }
+                        }
                     }
                 )
             }
-            // P0-4: Error state — display error message with retry
+            // Show the fatal error full-screen with a retry action.
             else {
                 val errorMessage = uiState.errorMessage
                 if (errorMessage != null) {
                     ErrorState(
                         message = errorMessage,
-                        padding = padding,
                         onRetry = { viewModel.refresh() }
                     )
                 } else if (uiState.isSearching && uiState.discoveredPeers.isEmpty()) {
@@ -177,8 +193,7 @@ fun DiscoveryScreen(
                     PeerList(
                         modifier = Modifier.fillMaxSize(),
                         peers = uiState.discoveredPeers,
-                        onPeerClick = onPeerClick,
-                        listState = listState
+                        onPeerClick = onPeerClick
                     )
                 }
             }
@@ -190,93 +205,93 @@ fun DiscoveryScreen(
 fun PeerList(
     modifier: Modifier = Modifier,
     peers: List<PeerDevice>,
-    onPeerClick: (PeerDevice) -> Unit,
-    listState: LazyListState = rememberLazyListState()
+    onPeerClick: (PeerDevice) -> Unit
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        state = listState,
-        contentPadding = PaddingValues(
-            horizontal = MeshifyDesignSystem.Spacing.Md,
-            vertical = MeshifyDesignSystem.Spacing.Sm
-        ),
-        verticalArrangement = Arrangement.spacedBy(MeshifyDesignSystem.Spacing.Xxs)
-    ) {
-        itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
-            PeerListItem(
-                peer = peer,
-                shape = groupShape(index, peers.size),
-                onClick = { onPeerClick(peer) }
+    // One grouped section: the shared group state assigns each row its
+    // position automatically, so corners re-round when peers appear or go.
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(
+                horizontal = MeshifyDesignSystem.Spacing.Md,
+                vertical = MeshifyDesignSystem.Spacing.Sm
             )
+    ) {
+        DxSettingsSection(title = stringResource(R.string.discovery_peers_found)) {
+            peers.forEach { peer ->
+                PeerListItem(
+                    peer = peer,
+                    onClick = { onPeerClick(peer) }
+                )
+            }
         }
     }
-}
-
-/** MD3E group shape: rounded outer ends, sharp inner seams, driven by tokens. */
-private fun groupShape(index: Int, count: Int): RoundedCornerShape {
-    val outer = DxShape.Large.topStart
-    val inner = DxShape.ExtraSmall.topStart
-    if (count == 1) return RoundedCornerShape(outer)
-    val top = if (index == 0) outer else inner
-    val bottom = if (index == count - 1) outer else inner
-    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
 }
 
 @Composable
 private fun PeerListItem(
     peer: PeerDevice,
-    shape: RoundedCornerShape,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        onClick = onClick
+    val position = rememberDxSettingsRowPosition()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) AppConfig.SettingsUi.ROW_PRESSED_SCALE else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "discovery_peer_row_scale"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .clip(rememberPressedRowShape(position, isPressed))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) { onClick() }
+            .padding(MeshifyDesignSystem.Spacing.Md),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(MeshifyDesignSystem.Spacing.Md),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MeshifyAvatar(
-                initials = peer.name.take(2),
-                size = 48.dp
+        MeshifyAvatar(
+            initials = peer.name.take(2),
+            size = 48.dp
+        )
+
+        Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Md))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = peer.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
-
-            Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Md))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = peer.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                // Presentation only: strip any IPv6 zone suffix and use a
-                // friendly label for link-local peers instead of the raw,
-                // wrapping address. The peer address itself is unchanged.
-                val subtitle = when (val display = formatPeerAddressForDisplay(peer.address)) {
-                    is PeerAddressDisplay.Address -> display.text
-                    PeerAddressDisplay.LocalNetwork -> stringResource(R.string.discovery_peer_local_network)
-                    PeerAddressDisplay.Unavailable -> stringResource(R.string.discovery_peer_address_unavailable)
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // Presentation only: strip any IPv6 zone suffix and use a
+            // friendly label for link-local peers instead of the raw,
+            // wrapping address. The peer address itself is unchanged.
+            val subtitle = when (val display = formatPeerAddressForDisplay(peer.address)) {
+                is PeerAddressDisplay.Address -> display.text
+                PeerAddressDisplay.LocalNetwork -> stringResource(R.string.discovery_peer_local_network)
+                PeerAddressDisplay.Unavailable -> stringResource(R.string.discovery_peer_address_unavailable)
             }
-
-            // T3: Transport type badge
-            TransportBadge(peer.transportType)
-
-            Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Sm))
-
-            SignalStrengthIndicator(peer.signalStrength)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+
+        // Transport badge identifies how this peer was discovered.
+        TransportBadge(peer.transportType)
+
+        Spacer(modifier = Modifier.width(MeshifyDesignSystem.Spacing.Sm))
+
+        SignalStrengthIndicator(peer.signalStrength)
     }
 }
 
@@ -352,8 +367,17 @@ private fun SignalStrengthIndicator(signalStrength: SignalStrength) {
         SignalStrength.WEAK -> 1 to MaterialTheme.colorScheme.tertiary
         SignalStrength.OFFLINE -> 0 to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     }
+    val description = stringResource(
+        when (signalStrength) {
+            SignalStrength.STRONG -> R.string.signal_strong
+            SignalStrength.MEDIUM -> R.string.signal_medium
+            SignalStrength.WEAK -> R.string.signal_weak
+            SignalStrength.OFFLINE -> R.string.signal_offline
+        }
+    )
 
     Row(
+        modifier = Modifier.semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
@@ -563,18 +587,16 @@ private fun DiscoveryUnavailableState(
     }
 }
 
-// P0-4: Error state composable for discovery errors
+// Full-screen discovery error with a retry action. The parent Box already
+// applies the Scaffold padding, so this column adds no inset of its own.
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ErrorState(
     message: String,
-    padding: PaddingValues,
     onRetry: () -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding),
+        modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

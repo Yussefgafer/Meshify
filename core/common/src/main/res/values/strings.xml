@@ -374,6 +374,7 @@
     <!-- P0-4: Discovery Error State -->
     <string name="discovery_error_title">An error occurred</string>
     <string name="discovery_error_retry">Retry</string>
+    <string name="discovery_wifi_settings_open_failed">Could not open Wi-Fi settings</string>
     <string name="chat_content_desc_transport_icon">Transport method icon</string>
 
     <!-- Chat Transport Labels -->

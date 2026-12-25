@@ -1,17 +1,28 @@
 package com.p2p.meshify.feature.discovery
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.p2p.meshify.core.domain.interfaces.WifiStateChecker
 import com.p2p.meshify.core.network.TransportManager
 import com.p2p.meshify.domain.model.PeerDevice
@@ -88,6 +99,36 @@ class DiscoveryScreenTest {
         compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
         compose.onNodeWithText("An error occurred").assertIsDisplayed()
         compose.onNodeWithText("Retry").assertIsDisplayed()
+    }
+
+    @Test fun fatalErrorShownOnceNotDuplicatedInSnackbar() {
+        val vm = createVm(error = "Transport error")
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onAllNodesWithText("Transport error").assertCountEquals(1)
+    }
+
+    @Test fun signalStrengthHasLocalizedContentDescription() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "StrongPeer", address = "addr1", rssi = -40, transportType = TransportType.LAN),
+            PeerDevice(id = "2", name = "MediumPeer", address = "addr2", rssi = -60, transportType = TransportType.LAN),
+            PeerDevice(id = "3", name = "WeakPeer", address = "addr3", rssi = -80, transportType = TransportType.LAN),
+            PeerDevice(id = "4", name = "OfflinePeer", address = "addr4", rssi = 0, transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onNode(hasContentDescription("Excellent Signal ●●●"), useUnmergedTree = true).assertExists()
+        compose.onNode(hasContentDescription("Good Signal ●●○"), useUnmergedTree = true).assertExists()
+        compose.onNode(hasContentDescription("Weak Signal ●○○"), useUnmergedTree = true).assertExists()
+        compose.onNode(hasContentDescription("Offline"), useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun peerListShowsGroupedSectionTitle() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "Alice", address = "192.168.1.2", rssi = -40, transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        compose.onNodeWithText("FOUND PEERS").assertIsDisplayed()
     }
 
     @Test fun searchingWithEmptyShowsCenteredIndicator() {
@@ -217,5 +258,81 @@ class DiscoveryScreenTest {
         val vm = createVm(isWifiEnabled = false, error = "some error")
         compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
         compose.onNodeWithText("Wi-Fi is disabled").assertIsDisplayed()
+    }
+
+    private fun noSettingsActivityContext(): Context {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        return object : ContextWrapper(base) {
+            override fun startActivity(intent: Intent) {
+                throw ActivityNotFoundException("No activity handles $intent")
+            }
+        }
+    }
+
+    @Test fun wifiSettingsOpenFailureShowsFeedbackInsteadOfCrashing() {
+        val vm = createVm(isWifiEnabled = false)
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides noSettingsActivityContext()) {
+                DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) }
+            }
+        }
+        compose.onNodeWithText("Open Wi-Fi Settings").performClick()
+        dispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+        compose.onNodeWithText("Could not open Wi-Fi settings").assertIsDisplayed()
+    }
+
+    @Test fun systemSettingsOpenFailureShowsFeedbackInsteadOfCrashing() {
+        val vm = createVm(isWifiEnabled = false, canDiscover = false, showWifiRequired = false)
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides noSettingsActivityContext()) {
+                DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) }
+            }
+        }
+        compose.onNodeWithText("Open Settings").performClick()
+        dispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+        compose.onNodeWithText("Could not open Settings").assertIsDisplayed()
+    }
+
+    @Test fun peerRowShrinksOnPress() {
+        val peers = listOf(
+            PeerDevice(id = "1", name = "PressPeer", address = "192.168.1.2", rssi = -40, transportType = TransportType.LAN)
+        )
+        val vm = createVm(peers = peers)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        val row = compose.onNodeWithText("PressPeer")
+        val restingWidth = row.fetchSemanticsNode().boundsInRoot.width
+        row.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(300)
+        val pressedWidth = row.fetchSemanticsNode().boundsInRoot.width
+        assertTrue(
+            "pressed peer row width ($pressedWidth) must be smaller than resting ($restingWidth)",
+            pressedWidth < restingWidth
+        )
+        row.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun errorStateIsInsetOnlyOnceByScaffoldContentPadding() {
+        val vm = createVm(error = "Transport error")
+        compose.setContent { DxThemeTestDisc { DiscoveryScreen(viewModel = vm, onPeerClick = {}, onBackClick = {}) } }
+        val iconBounds = compose.onNodeWithContentDescription("Error", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val retryBounds = compose.onNodeWithText("Retry", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val backBounds = compose.onNodeWithContentDescription("Back", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val screenHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
+
+        // The back button is vertically centered in the 64dp TopAppBar.
+        val topBarBottom = backBounds.center.y * 2f
+        val expectedContentCenter = (topBarBottom + screenHeight) / 2f
+        val errorBlockCenter = (iconBounds.top + retryBounds.bottom) / 2f
+        val tolerancePx = with(compose.density) { 8.dp.toPx() }
+        assertTrue(
+            "error block center ($errorBlockCenter) must match the single-inset content center " +
+                "($expectedContentCenter) within $tolerancePx px; a second padding(padding) shifts it by half the top inset",
+            kotlin.math.abs(errorBlockCenter - expectedContentCenter) <= tolerancePx
+        )
     }
 }
