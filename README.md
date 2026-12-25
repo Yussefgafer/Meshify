@@ -17,29 +17,21 @@
 
 ---
 
-## 🤖 Full Slop Code
-
-> This codebase was written and implemented using LLM.
-
----
-
 <p align="center">
   <strong>Built for offline-first, decentralized communication.</strong>
 </p>
 
 ## Overview
 
-Meshify is a decentralized peer-to-peer messaging application that enables real-time communication between Android devices on the same local network - without requiring internet connectivity or central servers.
+Meshify is a decentralized peer-to-peer messaging application that enables real-time communication between Android devices on the same local network without requiring internet connectivity or central servers.
 
-Built with Clean Architecture, Jetpack Compose, and Material 3, Meshify delivers a modern, performant, and privacy -respecting messaging experience.
+Built with Clean Architecture, Jetpack Compose, and Material 3, Meshify delivers a modern, performant, and privacy-respecting messaging experience.
 
 ### Core Philosophy
 
 - Zero Infrastructure: No servers, no cloud, no accounts. Just direct device-to-device communication.
-- Offline-First: Works entirely on local networks (WiFi / LAN). Internet is optional.
+- Offline-First: Works entirely on local networks (WiFi/LAN). Internet is optional.
 - Privacy: No telemetry, no analytics, no data collection.
-
-**working on encryption rn**
 
 Text messages are end-to-end encrypted (Tink hybrid encryption). Public keys are exchanged in the handshake over both LAN and BLE; a send that cannot be encrypted (no local cipher or no peer key) fails and keeps the draft instead of silently downgrading to plaintext.
 
@@ -52,28 +44,28 @@ Stored messages are encrypted at rest in a SQLCipher database whose passphrase i
 ### Rich Messaging
 
 - 1-on-1 messaging with threaded replies
-- File attachments - images, videos, documents
+- File attachments: images, videos, documents
 - Message reactions, delete, and forward
-- Message status tracking - Queued, Sending, Sent, Delivered, Read, Failed
+- Message status tracking: Queued, Sending, Sent, Delivered, Read, Failed
 - Offline storage with Room database and pagination
 
 ### Peer Discovery & Transport
 
 - mDNS/NSD automatic peer discovery on local networks
-- BLE transport (Beta) (optional) - proximity-based messaging via Bluetooth Low Energy
-- Real-time presence - instant online/offline status indicators
+- BLE transport (beta, optional): proximity-based messaging via Bluetooth Low Energy
+- Real-time presence: instant online/offline status indicators
 - TCP-based transport with connection pooling and keep-alive monitoring
 - UUID-based peer identification (no phone numbers, no accounts)
 
 ### Modern UI/UX
 
-- Material 3 Expressive (trying) design system with dynamic colors
+- Material 3 Expressive design system with dynamic colors
 - Light / Dark / System theme support + custom seed color picker
 - Full Arabic & English localization with RTL layout support
 
 ---
 
-### Usage
+## Usage
 
 1. Connect two or more Android devices to the same WiFi network
 2. Launch Meshify on each device
@@ -81,4 +73,10 @@ Stored messages are encrypted at rest in a SQLCipher database whose passphrase i
 4. Peers appear automatically via mDNS discovery
 5. Tap a peer to start messaging
 
-> Note: Meshify operates on local networks only. No internet connection required - At least for now.
+> Note: Meshify operates on local networks only. No internet connection is required.
+
+---
+
+## Development
+
+This codebase was written with LLM assistance.
