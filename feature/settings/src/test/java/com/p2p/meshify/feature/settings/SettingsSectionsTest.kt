@@ -2,7 +2,12 @@ package com.p2p.meshify.feature.settings
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
+import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
+import com.p2p.meshify.core.ui.designsystem.components.rowPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -65,6 +70,81 @@ class SettingsSectionsTest {
         assertEquals("", committed)
         compose.onNodeWithText("Name must be at least 1 character").assertIsDisplayed()
         compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun `IdentitySection clearing then retyping saved name clears validation error`() {
+        var committed: String? = null
+        val current = androidx.compose.runtime.mutableStateOf(SettingsUiState(displayName="Alex"))
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            DxThemeSettings {
+                IdentitySection(
+                    state = current.value,
+                    onNameChanged = {
+                        committed = it
+                        current.value = if (it.isBlank()) {
+                            // Real ViewModel behavior: the saved name is unchanged on validation failure.
+                            current.value.copy(
+                                displayNameError = com.p2p.meshify.core.common.R.string.settings_error_display_name_empty
+                            )
+                        } else {
+                            current.value.copy(displayName = it, displayNameError = null)
+                        }
+                    }
+                )
+            }
+        }
+        compose.onNodeWithText("Alex").performTextClearance()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("", committed)
+        compose.onNodeWithText("Name must be at least 1 character").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Display Name"), useUnmergedTree = true).performTextInput("Alex")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("Alex", committed)
+        compose.onNodeWithText("Name must be at least 1 character").assertDoesNotExist()
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun `IdentitySection row shrinks on press`() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { DxThemeSettings { IdentitySection(state=SettingsUiState(displayName="Alex")) } }
+        val title = compose.onNodeWithText("Display Name")
+        val restingWidth = title.fetchSemanticsNode().boundsInRoot.width
+        title.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(300)
+        val pressedWidth = title.fetchSemanticsNode().boundsInRoot.width
+        assertTrue(
+            "pressed identity row width ($pressedWidth) must be smaller than resting ($restingWidth)",
+            pressedWidth < restingWidth
+        )
+        title.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun `grouped row corners round only the outer ends`() {
+        val outer = com.p2p.meshify.core.config.AppConfig.SettingsUi.CONNECTED_OUTER_RADIUS_DP.dp
+        val inner = com.p2p.meshify.core.config.AppConfig.SettingsUi.CONNECTED_INNER_RADIUS_DP.dp
+        // The identity section's sole row derives Single: rounded on every corner.
+        assertEquals(DxSettingsRowPosition.Single, rowPosition(0, 1))
+        assertEquals(
+            RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = outer, bottomEnd = outer),
+            connectedRowShape(DxSettingsRowPosition.Single)
+        )
+        assertEquals(DxSettingsRowPosition.First, rowPosition(0, 3))
+        assertEquals(
+            RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner),
+            connectedRowShape(DxSettingsRowPosition.First)
+        )
+        assertEquals(DxSettingsRowPosition.Middle, rowPosition(1, 3))
+        assertEquals(
+            RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = inner, bottomEnd = inner),
+            connectedRowShape(DxSettingsRowPosition.Middle)
+        )
+        assertEquals(DxSettingsRowPosition.Last, rowPosition(2, 3))
+        assertEquals(
+            RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer),
+            connectedRowShape(DxSettingsRowPosition.Last)
+        )
     }
 
     @Test fun `AppearanceSection shows theme and dynamic toggle on`() {

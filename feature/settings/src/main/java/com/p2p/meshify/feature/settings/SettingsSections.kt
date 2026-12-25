@@ -177,7 +177,10 @@ private fun InlineNameField(
 ) {
     var draft by rememberSaveable(value) { mutableStateOf(value) }
     LaunchedEffect(draft) {
-        if (draft == value) return@LaunchedEffect
+        // Retyping the saved name after a rejected blank draft must commit
+        // again: the saved value never changed, so skipping the commit here
+        // would leave its validation error under a now-valid name.
+        if (draft == value && error == null) return@LaunchedEffect
         delay(AppConfig.SettingsUi.INLINE_EDIT_DEBOUNCE_MS)
         // Blank drafts commit too, so the repository validation error
         // surfaces below instead of the input being silently dropped.
