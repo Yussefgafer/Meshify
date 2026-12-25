@@ -1,9 +1,12 @@
 package com.p2p.meshify.core.network.ble
 
+import com.p2p.meshify.core.util.PayloadSerializer
 import com.p2p.meshify.domain.model.Payload
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -113,5 +116,85 @@ class BlePayloadSerializerTest {
         val totalChunksA = bufA.int
         assertTrue("totalSize should be positive", totalSizeA > 0)
         assertTrue("chunkIndex in range", chunkIndexA in 0 until totalChunksA)
+    }
+
+    // Type-name bytes start after totalLength(4) + version(4) + timestamp(8) + typeLength(4).
+    private val typeNameOffset = 20
+
+    private fun wrapInSingleChunk(msgId: Long, frame: ByteArray): ByteArray {
+        val buffer = ByteBuffer.allocate(20 + frame.size)
+        buffer.putLong(msgId)
+        buffer.putInt(frame.size)
+        buffer.putInt(0)
+        buffer.putInt(1)
+        buffer.put(frame)
+        return buffer.array()
+    }
+
+    private fun validTextFrame(): ByteArray = PayloadSerializer.serialize(makePayload(20))
+
+    @Test
+    fun corruptFrame_unknownTypeName_isDroppedAtIngress() {
+        val frame = validTextFrame().copyOf().also { bytes ->
+            val buffer = ByteBuffer.wrap(bytes)
+            buffer.position(typeNameOffset)
+            buffer.put("BOGU".toByteArray(StandardCharsets.UTF_8))
+        }
+
+        val result = BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1001L, frame))
+
+        assertNull(result)
+    }
+
+    @Test
+    fun corruptFrame_mismatchedTotalLength_isDroppedAtIngress() {
+        val frame = validTextFrame()
+        val mismatched = frame.copyOf().also { ByteBuffer.wrap(it).putInt(frame.size - 1) }
+
+        val result = BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1002L, mismatched))
+
+        assertNull(result)
+    }
+
+    @Test
+    fun corruptFrame_trailingBytesBeyondDeclaredLength_isDroppedAtIngress() {
+        val framed = validTextFrame() + byteArrayOf(99)
+
+        val result = BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1003L, framed))
+
+        assertNull(result)
+    }
+
+    @Test
+    fun corruptFrame_truncated_isDroppedAtIngress() {
+        val frame = validTextFrame()
+
+        val result =
+            BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1004L, frame.copyOf(frame.size - 1)))
+
+        assertNull(result)
+    }
+
+    @Test
+    fun corruptFrame_unsupportedVersion_isDroppedAtIngress() {
+        val frame = validTextFrame().copyOf().also { ByteBuffer.wrap(it).putInt(4, 99) }
+
+        val result = BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1005L, frame))
+
+        assertNull(result)
+    }
+
+    @Test
+    fun corruptFrame_garbage_isDroppedAtIngress() {
+        val garbage = ByteBuffer.allocate(64)
+            .putInt(64)
+            .putInt(6)
+            .putLong(0L)
+            .putInt(999)
+            .array()
+
+        val result = BlePayloadSerializer.processChunkForKey("peerCorrupt", wrapInSingleChunk(1006L, garbage))
+
+        assertNull(result)
     }
 }

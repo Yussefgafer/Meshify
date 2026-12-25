@@ -162,12 +162,14 @@ object BlePayloadSerializer {
 
         reassemblyBuffers.remove(key)
 
-        return try {
-            val fullBytes = buffer.array()
-            PayloadSerializer.deserialize(fullBytes)
-        } catch (e: Exception) {
-            Logger.e("Reassembly failed: ${e.message}", tag = TAG)
-            null
+        val fullBytes = buffer.array()
+        return when (val result = PayloadSerializer.deserializeSafe(fullBytes)) {
+            is PayloadSerializer.DeserializeResult.Success -> result.payload
+
+            is PayloadSerializer.DeserializeResult.Error -> {
+                Logger.w("Dropping corrupt BLE payload for $key: ${result.reason}", tag = TAG)
+                null
+            }
         }
     }
 

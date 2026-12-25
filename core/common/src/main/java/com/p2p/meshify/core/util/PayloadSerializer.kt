@@ -161,29 +161,12 @@ object PayloadSerializer {
         val replyToId: String? = null,
     )
 
-    fun deserialize(bytes: ByteArray): Payload =
-        when (val result = deserializeSafe(bytes)) {
-            is DeserializeResult.Success -> {
-                result.payload
-            }
-
-            is DeserializeResult.Error -> {
-                // Log corrupted payload for debugging
-                Logger.e("Corrupted payload received: ${result.reason}", tag = TAG)
-                // Return a safe empty payload instead of preserving corrupted data
-                Payload(
-                    id = UUID.randomUUID().toString(),
-                    senderId = "unknown",
-                    timestamp = System.currentTimeMillis(),
-                    type = Payload.PayloadType.SYSTEM_CONTROL,
-                    data = ByteArray(0), // Empty data instead of corrupted bytes
-                )
-            }
-        }
-
     /**
      * Safe deserialization with bounds checking and version validation.
-     * Returns a Result wrapper instead of throwing exceptions.
+     * Returns a Result wrapper instead of throwing exceptions. Corrupt,
+     * truncated, unsupported-version, and unknown-type frames return
+     * [DeserializeResult.Error]; callers at transport ingress drop them
+     * instead of receiving a fabricated payload.
      */
     fun deserializeSafe(bytes: ByteArray): DeserializeResult {
         // Minimum size check
@@ -196,8 +179,10 @@ object PayloadSerializer {
         try {
             val totalLength = buffer.getInt()
 
-            // Validate total length
-            if (totalLength <= 0 || totalLength > bytes.size) {
+            // Validate total length: the declared length must cover the whole
+            // frame exactly, so a shorter declaration cannot smuggle trailing
+            // bytes into the data and a longer one cannot read past the buffer.
+            if (totalLength != bytes.size) {
                 return DeserializeResult.Error("Invalid payload length: $totalLength (actual: ${bytes.size})", bytes)
             }
 
@@ -228,7 +213,7 @@ object PayloadSerializer {
                 try {
                     Payload.PayloadType.valueOf(typeName)
                 } catch (e: IllegalArgumentException) {
-                    Payload.PayloadType.SYSTEM_CONTROL
+                    return DeserializeResult.Error("Unknown payload type: $typeName", bytes)
                 }
 
             // Validate remaining bytes for UUIDs (32 bytes)

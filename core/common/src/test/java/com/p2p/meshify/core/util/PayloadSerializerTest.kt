@@ -143,6 +143,72 @@ class PayloadSerializerTest {
     }
 
     @Test
+    fun deserializeSafe_unknownTypeName_isError() {
+        val result = PayloadSerializer.deserializeSafe(buildFrame(version = 6, type = "FUTURE_TYPE"))
+
+        assertTrue(result is DeserializeResult.Error)
+        assertTrue((result as DeserializeResult.Error).reason.contains("Unknown payload type: FUTURE_TYPE"))
+    }
+
+    @Test
+    fun deserializeSafe_totalLengthShorterThanBuffer_isError() {
+        val frame = buildFrame(version = 6, type = "TEXT", data = byteArrayOf(1, 2, 3))
+        val mismatched = frame.copyOf().also { ByteBuffer.wrap(it).putInt(frame.size - 1) }
+
+        val result = PayloadSerializer.deserializeSafe(mismatched)
+
+        assertTrue(result is DeserializeResult.Error)
+        assertTrue((result as DeserializeResult.Error).reason.contains("Invalid payload length"))
+    }
+
+    @Test
+    fun deserializeSafe_totalLengthLongerThanBuffer_isError() {
+        val frame = buildFrame(version = 6, type = "TEXT", data = byteArrayOf(1, 2, 3))
+        val mismatched = frame.copyOf().also { ByteBuffer.wrap(it).putInt(frame.size + 1) }
+
+        val result = PayloadSerializer.deserializeSafe(mismatched)
+
+        assertTrue(result is DeserializeResult.Error)
+        assertTrue((result as DeserializeResult.Error).reason.contains("Invalid payload length"))
+    }
+
+    @Test
+    fun deserializeSafe_trailingBytesBeyondDeclaredLength_isError() {
+        val payload =
+            Payload(
+                id = UUID.randomUUID().toString(),
+                senderId = UUID.randomUUID().toString(),
+                timestamp = 10L,
+                type = Payload.PayloadType.TEXT,
+                data = byteArrayOf(1, 2),
+            )
+        val framed = PayloadSerializer.serialize(payload) + byteArrayOf(99)
+
+        val result = PayloadSerializer.deserializeSafe(framed)
+
+        assertTrue(result is DeserializeResult.Error)
+        assertTrue((result as DeserializeResult.Error).reason.contains("Invalid payload length"))
+    }
+
+    @Test
+    fun deserializeSafe_truncatedFrame_isError() {
+        val payload =
+            Payload(
+                id = UUID.randomUUID().toString(),
+                senderId = UUID.randomUUID().toString(),
+                timestamp = 10L,
+                type = Payload.PayloadType.TEXT,
+                data = byteArrayOf(1, 2),
+            )
+        val valid = PayloadSerializer.serialize(payload)
+        val truncated = valid.copyOf(valid.size - 1)
+
+        val result = PayloadSerializer.deserializeSafe(truncated)
+
+        assertTrue(result is DeserializeResult.Error)
+    }
+
+    @Test
     fun deserializeSafe_unknownVersion_isError() {
         val result = PayloadSerializer.deserializeSafe(buildFrame(version = 99))
 

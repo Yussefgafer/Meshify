@@ -212,9 +212,13 @@ class SocketManager(
                     // Update last used timestamp
                     connectionPool.updateLastUsed(address)
 
-                    // Deserialize payload and emit
-                    val payload = PayloadSerializer.deserialize(bytes)
-                    _incomingPayloads.emit(address to payload)
+                    // Decode the frame and emit it; corrupt frames are
+                    // dropped inside decodeFrameForIngress. The outer length
+                    // prefix was consumed in full, so a dropped frame leaves
+                    // the stream frame-aligned for the next read.
+                    decodeFrameForIngress(address, bytes)?.let { payload ->
+                        _incomingPayloads.emit(address to payload)
+                    }
 
                 } catch (e: EOFException) {
                     Logger.d("SocketManager -> Connection closed normally: $address")
@@ -239,6 +243,22 @@ class SocketManager(
             connectionPool.removePooledSocket(address, pooledConnection, closeSocket = false)
         }
     }
+
+    /**
+     * Decodes one length-prefixed LAN frame at ingress. Returns the payload
+     * on success; on any deserialization error (corrupt, truncated,
+     * unsupported version, unknown type, mismatched declared length) logs a
+     * warning and returns null so the frame is dropped instead of emitted.
+     */
+    internal fun decodeFrameForIngress(address: String, bytes: ByteArray): Payload? =
+        when (val result = PayloadSerializer.deserializeSafe(bytes)) {
+            is PayloadSerializer.DeserializeResult.Success -> result.payload
+
+            is PayloadSerializer.DeserializeResult.Error -> {
+                Logger.w("SocketManager -> Dropping corrupt payload from $address: ${result.reason}")
+                null
+            }
+        }
 
     /**
      * Attaches a reader to an outbound client socket. Only sockets created in
