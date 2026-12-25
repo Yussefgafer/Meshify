@@ -70,6 +70,105 @@ class RateLimiterTest {
     }
 
     @Test
+    fun cleanup_afterWindowExpires_freesAllowance() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val limiter = RateLimiter(maxRequests = 2, windowMs = 1000, scope = scope)
+
+        assertTrue(limiter.allowRequest("a"))
+        assertTrue(limiter.allowRequest("a"))
+        assertFalse(limiter.allowRequest("a"))
+
+        // Simulate time past the window: cleanup prunes the expired
+        // timestamps and evicts the now-empty entry.
+        limiter.cleanup(nowMs = System.currentTimeMillis() + 2_000)
+        assertEquals(2, limiter.getRemainingRequests("a"))
+
+        assertTrue(limiter.allowRequest("a"))
+        assertTrue(limiter.allowRequest("a"))
+        assertFalse(limiter.allowRequest("a"))
+    }
+
+    @Test
+    fun cleanup_keepsRequestsInsideWindow() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val limiter = RateLimiter(maxRequests = 3, windowMs = 10_000, scope = scope)
+
+        limiter.allowRequest("a")
+        limiter.allowRequest("a")
+        limiter.cleanup(nowMs = System.currentTimeMillis())
+
+        assertEquals(1, limiter.getRemainingRequests("a"))
+        assertTrue(limiter.allowRequest("a"))
+        assertFalse(limiter.allowRequest("a"))
+    }
+
+    @Test
+    fun cleanup_evictsOldestIdentifiersOverTheLimit() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val limiter = RateLimiter(
+            maxRequests = 5, windowMs = 10_000, maxIdentifiers = 1, scope = scope
+        )
+
+        limiter.allowRequest("a")
+        Thread.sleep(10)
+        limiter.allowRequest("b")
+        Thread.sleep(10)
+        limiter.allowRequest("c")
+
+        limiter.cleanup(nowMs = System.currentTimeMillis())
+
+        // Only the newest identifier survives; evicted ones start fresh.
+        assertEquals(5, limiter.getRemainingRequests("a"))
+        assertEquals(5, limiter.getRemainingRequests("b"))
+        assertEquals(4, limiter.getRemainingRequests("c"))
+    }
+
+    @Test
+    fun cleanup_doesNotDiscardRequestsRecordedDuringEviction() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val limiter = RateLimiter(maxRequests = 2, windowMs = 1000, scope = scope)
+        assertTrue(limiter.allowRequest("a"))
+
+        var recordedDuringEviction = false
+        limiter.cleanup(
+            nowMs = System.currentTimeMillis() + 2_000,
+            onBeforeEmptyEviction = {
+                // A request recorded into the still-mapped list must survive
+                // cleanup's re-check and identity-safe eviction.
+                assertTrue(limiter.allowRequest("a"))
+                recordedDuringEviction = true
+            }
+        )
+        assertTrue(recordedDuringEviction)
+        assertEquals(1, limiter.getRemainingRequests("a"))
+        assertTrue(limiter.allowRequest("a"))
+        assertFalse(limiter.allowRequest("a"))
+    }
+
+    @Test
+    fun cleanup_doesNotDiscardRequestsRecordedIntoAReplacementList() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val limiter = RateLimiter(maxRequests = 2, windowMs = 1000, scope = scope)
+        assertTrue(limiter.allowRequest("a"))
+
+        var recordedDuringEviction = false
+        limiter.cleanup(
+            nowMs = System.currentTimeMillis() + 2_000,
+            onBeforeEmptyEviction = {
+                // If the identifier is replaced with a fresh list before the
+                // identity-safe removal, that replacement must stay mapped.
+                limiter.reset("a")
+                assertTrue(limiter.allowRequest("a"))
+                recordedDuringEviction = true
+            }
+        )
+        assertTrue(recordedDuringEviction)
+        assertEquals(1, limiter.getRemainingRequests("a"))
+        assertTrue(limiter.allowRequest("a"))
+        assertFalse(limiter.allowRequest("a"))
+    }
+
+    @Test
     fun close_cancelsInternalCleanupJob() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val limiter = RateLimiter(maxRequests = 5, windowMs = 1000, scope = scope)

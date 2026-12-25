@@ -16,7 +16,7 @@ object MimeTypeDetector {
      * Gets MIME type from file extension.
      */
     fun getMimeTypeFromExtension(extension: String): String {
-        val ext = extension.lowercase(Locale.getDefault()).trimStart('.')
+        val ext = extension.lowercase(Locale.ROOT).trimStart('.')
         return mimeTypeMap.getMimeTypeFromExtension(ext) 
             ?: getMimeTypeFromExtensionManual(ext)
     }
@@ -35,14 +35,14 @@ object MimeTypeDetector {
      */
     fun getExtensionFromPath(filePath: String): String {
         val file = File(filePath)
-        return file.extension.lowercase(Locale.getDefault())
+        return file.extension.lowercase(Locale.ROOT)
     }
     
     /**
      * Checks if file type is supported.
      */
     fun isSupportedType(extension: String): Boolean {
-        val ext = extension.lowercase(Locale.getDefault()).trimStart('.')
+        val ext = extension.lowercase(Locale.ROOT).trimStart('.')
         return SUPPORTED_EXTENSIONS.contains(ext)
     }
     
@@ -50,7 +50,7 @@ object MimeTypeDetector {
      * Gets human-readable type name.
      */
     fun getReadableTypeName(extension: String): String {
-        val ext = extension.lowercase(Locale.getDefault()).trimStart('.')
+        val ext = extension.lowercase(Locale.ROOT).trimStart('.')
         return when (ext) {
             in IMAGE_EXTENSIONS -> "Image"
             in VIDEO_EXTENSIONS -> "Video"

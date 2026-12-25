@@ -7,6 +7,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 /**
  * Unit tests for [MimeTypeDetector].
@@ -31,6 +32,23 @@ class MimeTypeDetectorTest {
     fun `getMimeTypeFromExtension — strips leading dot and lowercases`() {
         // ".PNG" -> "png" -> "image/png" (manual fallback covers png)
         assertEquals("image/png", MimeTypeDetector.getMimeTypeFromExtension(".PNG"))
+    }
+
+    @Test
+    fun `extension handling — uppercase I extensions work under Turkish locale`() {
+        // In tr-TR, ASCII "I" lowercases to a dotless "i" with the default
+        // locale, so "GIF"/"TIF" would become unrecognised extensions.
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals("gif", MimeTypeDetector.getExtensionFromPath("/a/b/c.GIF"))
+            assertEquals("tif", MimeTypeDetector.getExtensionFromPath("/a/b/c.TIF"))
+            assertEquals("image/gif", MimeTypeDetector.getMimeTypeFromExtension("GIF"))
+            assertTrue(MimeTypeDetector.isSupportedType("GIF"))
+            assertEquals("Image", MimeTypeDetector.getReadableTypeName("GIF"))
+        } finally {
+            Locale.setDefault(original)
+        }
     }
 
     @Test

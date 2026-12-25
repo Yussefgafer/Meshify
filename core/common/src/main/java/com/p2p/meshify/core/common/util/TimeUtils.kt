@@ -1,16 +1,17 @@
 package com.p2p.meshify.core.common.util
 
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Thread-safe lazy-initialized date formatter for message timestamps.
+ * Thread-safe formatter for message timestamps.
  * Format: "hh:mm a" (e.g., "02:30 PM") using US locale.
+ * DateTimeFormatter is immutable and thread-safe, unlike SimpleDateFormat.
  */
-private val messageTimeFormatter by lazy {
-    SimpleDateFormat("hh:mm a", Locale.US)
-}
+private val messageTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("hh:mm a", Locale.US)
 
 /**
  * Formats a Unix timestamp (in milliseconds) to a human-readable time string.
@@ -19,5 +20,6 @@ private val messageTimeFormatter by lazy {
  * @return Formatted time string in "hh:mm a" format, e.g., "02:30 PM".
  */
 fun formatMessageTime(timestamp: Long): String {
-    return messageTimeFormatter.format(Date(timestamp))
+    val zonedDateTime = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
+    return messageTimeFormatter.format(zonedDateTime)
 }

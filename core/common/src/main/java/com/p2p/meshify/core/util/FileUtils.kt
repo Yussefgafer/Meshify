@@ -2,9 +2,11 @@ package com.p2p.meshify.core.util
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
+import com.p2p.meshify.core.config.AppConfig
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 
 /** Avatar names are SHA-256 hex digests; peers can supply them in handshakes. */
@@ -12,17 +14,46 @@ private val AVATAR_HASH_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
 object FileUtils {
     /**
-     * Reads bytes from a URI.
+     * Reads bytes from a URI, up to [AppConfig.MAX_PAYLOAD_SIZE_BYTES].
+     * Returns null when the stream cannot be opened, exceeds the bound, or
+     * fails to read, so an oversized picked file fails the caller instead of
+     * crashing the process with an OutOfMemoryError.
      */
     fun getBytesFromUri(context: Context, uri: Uri): ByteArray? {
         return try {
             context.contentResolver.openInputStream(uri)?.use {
-                it.readBytes()
+                readBytesWithLimit(it, AppConfig.MAX_PAYLOAD_SIZE_BYTES)
             }
+        } catch (e: OutOfMemoryError) {
+            Logger.e("Failed to read bytes from URI: out of memory", e, tag = "FileUtils")
+            null
         } catch (e: Exception) {
-            Log.e("FileUtils", "Failed to read bytes from URI", e)
+            Logger.e("Failed to read bytes from URI", e, tag = "FileUtils")
             null
         }
+    }
+
+    /**
+     * Reads [input] fully, returning null as soon as more than [maxBytes]
+     * bytes have been read. Allocation stays bounded by [maxBytes] plus one
+     * buffer, so an oversized stream is rejected instead of being loaded
+     * into memory in full.
+     */
+    internal fun readBytesWithLimit(input: InputStream, maxBytes: Int): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(AppConfig.DEFAULT_BUFFER_SIZE)
+        var totalBytes = 0
+        while (true) {
+            val readCount = input.read(buffer)
+            if (readCount == -1) break
+            totalBytes += readCount
+            if (totalBytes > maxBytes) {
+                Logger.e("Input exceeds the $maxBytes byte limit", tag = "FileUtils")
+                return null
+            }
+            output.write(buffer, 0, readCount)
+        }
+        return output.toByteArray()
     }
 
     /**
@@ -55,7 +86,7 @@ object FileUtils {
             }
             file.absolutePath
         } catch (e: Exception) {
-            Log.e("FileUtils", "Save Failed to $category/$fileName", e)
+            Logger.e("Failed to save bytes to internal storage", e, tag = "FileUtils")
             null
         }
     }

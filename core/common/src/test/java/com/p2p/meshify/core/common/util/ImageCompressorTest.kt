@@ -1,14 +1,22 @@
 package com.p2p.meshify.core.common.util
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
 import com.p2p.meshify.core.util.ImageCompressor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.random.Random
 
 /**
  * Unit tests for [ImageCompressor].
@@ -34,6 +42,20 @@ class ImageCompressorTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val stream = ByteArrayOutputStream()
         // Robolectric must be able to encode the synthetic bitmap to PNG.
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+        bitmap.recycle()
+        return stream.toByteArray()
+    }
+
+    private fun noisyPngOf(width: Int, height: Int): ByteArray {
+        // Random opaque pixels: incompressible content whose WEBP size grows
+        // strongly with the requested quality under a real encoder.
+        val random = Random(1234)
+        val pixels = IntArray(width * height) {
+            (0xFF shl 24) or (random.nextInt() and 0x00FFFFFF)
+        }
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        val stream = ByteArrayOutputStream()
         assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
         bitmap.recycle()
         return stream.toByteArray()
@@ -116,6 +138,116 @@ class ImageCompressorTest {
         val result = ImageCompressor.compressQuick(png)
         assertEquals(1280, result.width)
         assertEquals(960, result.height)
+    }
+
+    // ---- compressQuick quality ----
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `compressQuick honors its quality parameter`() {
+        // A real (native) encoder is required: the legacy shadow encodes
+        // WEBP as lossless PNG and ignores quality entirely. With random
+        // pixels the high-quality output must be larger than the low one;
+        // before threading, both ran at the hardcoded quality and matched.
+        val png = noisyPngOf(320, 240)
+        val low = ImageCompressor.compressQuick(png, quality = 10)
+        val high = ImageCompressor.compressQuick(png, quality = 95)
+
+        assertEquals(320, low.width)
+        assertEquals(240, low.height)
+        assertEquals(320, high.width)
+        assertEquals(240, high.height)
+        assertTrue(
+            "quality 95 output (${high.compressedSize}) must exceed quality 10 (${low.compressedSize})",
+            high.compressedSize > low.compressedSize
+        )
+    }
+
+    // ---- EXIF orientation matrices ----
+
+    private fun assertOrientationMatrix(
+        orientation: Int,
+        scaleX: Float,
+        skewX: Float,
+        skewY: Float,
+        scaleY: Float
+    ) {
+        val matrix = ImageCompressor.orientationMatrix(orientation)
+        assertNotNull("expected a matrix for orientation $orientation", matrix)
+        val values = FloatArray(9)
+        matrix!!.getValues(values)
+        assertEquals(scaleX.toDouble(), values[Matrix.MSCALE_X].toDouble(), 1e-4)
+        assertEquals(skewX.toDouble(), values[Matrix.MSKEW_X].toDouble(), 1e-4)
+        assertEquals(skewY.toDouble(), values[Matrix.MSKEW_Y].toDouble(), 1e-4)
+        assertEquals(scaleY.toDouble(), values[Matrix.MSCALE_Y].toDouble(), 1e-4)
+    }
+
+    @Test
+    fun `orientationMatrix covers all eight EXIF orientations`() {
+        assertOrientationMatrix(ExifInterface.ORIENTATION_FLIP_HORIZONTAL, -1f, 0f, 0f, 1f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_ROTATE_180, -1f, 0f, 0f, -1f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_FLIP_VERTICAL, 1f, 0f, 0f, -1f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_TRANSPOSE, 0f, 1f, 1f, 0f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_ROTATE_90, 0f, -1f, 1f, 0f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_TRANSVERSE, 0f, -1f, -1f, 0f)
+        assertOrientationMatrix(ExifInterface.ORIENTATION_ROTATE_270, 0f, 1f, -1f, 0f)
+    }
+
+    @Test
+    fun `orientationMatrix returns null when no correction is needed`() {
+        assertNull(ImageCompressor.orientationMatrix(ExifInterface.ORIENTATION_NORMAL))
+        assertNull(ImageCompressor.orientationMatrix(ExifInterface.ORIENTATION_UNDEFINED))
+        assertNull(ImageCompressor.orientationMatrix(999))
+    }
+
+    private fun patternedJpegWithOrientation(orientation: Int): ByteArray {
+        val width = 80
+        val height = 40
+        val pixels = IntArray(width * height) { index ->
+            if (index % width < width / 2) 0xFFFF0000.toInt() else 0xFF00FF00.toInt()
+        }
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        val stream = ByteArrayOutputStream()
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, stream))
+        bitmap.recycle()
+        val file = File.createTempFile("meshify_exif", ".jpg")
+        try {
+            file.writeBytes(stream.toByteArray())
+            val exif = ExifInterface(file)
+            exif.setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+            exif.saveAttributes()
+            return file.readBytes()
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `compress applies transpose and transverse EXIF orientations`() {
+        val normal = ImageCompressor.compress(
+            patternedJpegWithOrientation(ExifInterface.ORIENTATION_NORMAL),
+            maxSize = 400,
+            targetSizeKB = 0
+        )
+        val transpose = ImageCompressor.compress(
+            patternedJpegWithOrientation(ExifInterface.ORIENTATION_TRANSPOSE),
+            maxSize = 400,
+            targetSizeKB = 0
+        )
+        val transverse = ImageCompressor.compress(
+            patternedJpegWithOrientation(ExifInterface.ORIENTATION_TRANSVERSE),
+            maxSize = 400,
+            targetSizeKB = 0
+        )
+
+        assertEquals(80, normal.width)
+        assertEquals(40, normal.height)
+        for (oriented in listOf(transpose, transverse)) {
+            assertEquals(40, oriented.width)
+            assertEquals(80, oriented.height)
+        }
+        assertFalse(transpose.bytes.contentEquals(transverse.bytes))
     }
 
     // ---- safe handling of degenerate input ----

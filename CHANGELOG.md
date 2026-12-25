@@ -11,6 +11,7 @@
 - [Fix] Settings writes report DataStore failures as localized errors and skip success callbacks, all avatar update failures show feedback, developer clear-all reports DAO failure and states that settings are kept, and opening GitHub handles a missing browser.
 - [Fix] Peer avatar hashes are validated as 64-character hex names and resolved only inside the avatars directory, non-media staged attachments render a file tile, staged entries are removed by stable id so duplicate URIs stay independent, and stored filenames strip only one internal prefix.
 - [Fix] Corrupt, truncated, unsupported-version, unknown-type, and length-mismatched frames are dropped at LAN and BLE ingress instead of being delivered as fabricated control payloads.
+- [Fix] Shared utilities now use thread-safe time formatting, bounded URI reads with Logger, Locale.ROOT extension lowercasing, all eight EXIF orientations, honored compressQuick quality, identity-safe rate-limiter eviction, and RFC 1918 WiFi address selection.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.

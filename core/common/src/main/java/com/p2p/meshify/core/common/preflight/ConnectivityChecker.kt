@@ -7,7 +7,21 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import com.p2p.meshify.core.util.Logger
 import java.net.Inet4Address
-import java.net.NetworkInterface
+
+/**
+ * Whether [ipAddress] is a dotted-quad IPv4 address in an RFC 1918 private
+ * range: 10.0.0.0/8, 172.16.0.0/12 (second octet 16-31), or 192.168.0.0/16.
+ * Public addresses such as 172.217.x.x are not private.
+ */
+private fun isPrivateIpv4Address(ipAddress: String): Boolean {
+    val parts = ipAddress.split('.')
+    if (parts.size != 4 || parts.any { it.isEmpty() || !it.all(Char::isDigit) }) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] in 16..31) ||
+        (octets[0] == 192 && octets[1] == 168)
+}
 
 /**
  * Result of connectivity checks.
@@ -33,12 +47,11 @@ data class ConnectivityResult(
         get() = wifiEnabled && wifiConnected && hasIpAddress && canReachLocalPort
 
     /**
-     * Whether device is on the same subnet as typical home routers (192.168.x.x or 10.x.x.x).
+     * Whether the address is in an RFC 1918 private range
+     * (10.x.x.x, 172.16-31.x.x, or 192.168.x.x).
      */
     val isOnLocalSubnet: Boolean
-        get() = ipAddress?.let { ip ->
-            ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")
-        } ?: false
+        get() = ipAddress?.let(::isPrivateIpv4Address) ?: false
 }
 
 /**
@@ -136,46 +149,28 @@ class ConnectivityChecker(
     }
 
     /**
-     * Get the device's current IPv4 address on the WiFi interface.
-     * Iterates network interfaces to find the first non-loopback IPv4 address.
+     * Get the device's current IPv4 address on the WiFi network.
+     * Reads the link properties of the network with the WiFi transport, so
+     * an address from a cellular, VPN, or other interface is never reported
+     * as the WiFi address. Returns null when no WiFi network or no IPv4
+     * link address is present.
      */
     private fun getWifiIpAddress(): String? {
         return try {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
-            while (interfaces.hasMoreElements()) {
-                val networkInterface = interfaces.nextElement()
+            val wifiNetwork = connectivityManager.allNetworks.firstOrNull { network ->
+                connectivityManager.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } ?: return null
 
-                // Skip loopback, down, or virtual interfaces
-                if (networkInterface.isLoopback || !networkInterface.isUp) continue
-
-                findFirstValidIpv4OnInterface(networkInterface)?.let { ip ->
-                    Logger.d("Found IP address: $ip on ${networkInterface.name}", tag = "ConnectivityChecker")
-                    return ip
-                }
-            }
-            null
+            val linkProperties = connectivityManager.getLinkProperties(wifiNetwork) ?: return null
+            linkProperties.linkAddresses.firstOrNull { linkAddress ->
+                val address = linkAddress.address
+                address is Inet4Address && !address.isLoopbackAddress
+            }?.address?.hostAddress
         } catch (e: Exception) {
             Logger.e("Failed to get WiFi IP address: ${e.message}", tag = "ConnectivityChecker")
             null
         }
-    }
-
-    /**
-     * Find the first valid non-loopback IPv4 address on a network interface.
-     * Extracted to reduce nesting in getWifiIpAddress().
-     */
-    private fun findFirstValidIpv4OnInterface(networkInterface: NetworkInterface): String? {
-        val addresses = networkInterface.inetAddresses
-        while (addresses.hasMoreElements()) {
-            val address = addresses.nextElement()
-            if (address !is Inet4Address || address.isLoopbackAddress) continue
-
-            val hostAddress = address.hostAddress
-            if (!hostAddress.isNullOrEmpty()) {
-                return hostAddress
-            }
-        }
-        return null
     }
 
     /**

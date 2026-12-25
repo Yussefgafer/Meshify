@@ -15,7 +15,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.p2p.meshify.core.config.AppConfig
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Unit tests for [FileUtils].
@@ -149,6 +152,61 @@ class FileUtilsTest {
         // A uri that doesn't exist triggers the catch block.
         val bogus = Uri.fromFile(File("/this/path/does/not/exist-${System.nanoTime()}.bin"))
         assertNull(FileUtils.getBytesFromUri(context, bogus))
+    }
+
+    @Test
+    fun `getBytesFromUri — returns null when the file exceeds the size bound`() {
+        // One byte past AppConfig.MAX_PAYLOAD_SIZE_BYTES must fail as a
+        // normal null result, not load fully into memory.
+        val tmp = File.createTempFile("fu_big_", ".bin", context.cacheDir)
+        try {
+            val chunk = ByteArray(1024)
+            FileOutputStream(tmp).use { out ->
+                var remaining = AppConfig.MAX_PAYLOAD_SIZE_BYTES + 1
+                while (remaining > 0) {
+                    val toWrite = minOf(chunk.size, remaining)
+                    out.write(chunk, 0, toWrite)
+                    remaining -= toWrite
+                }
+            }
+            assertNull(FileUtils.getBytesFromUri(context, Uri.fromFile(tmp)))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    // ---- readBytesWithLimit (bounded stream read) ----
+
+    @Test
+    fun `readBytesWithLimit — returns bytes within the limit`() {
+        val bytes = FileUtils.readBytesWithLimit(
+            ByteArrayInputStream("hello".toByteArray()), maxBytes = 10
+        )
+        assertArrayEquals("hello".toByteArray(), bytes)
+    }
+
+    @Test
+    fun `readBytesWithLimit — returns bytes exactly at the limit`() {
+        val bytes = FileUtils.readBytesWithLimit(
+            ByteArrayInputStream("hello".toByteArray()), maxBytes = 5
+        )
+        assertNotNull(bytes)
+        assertEquals(5, bytes!!.size)
+    }
+
+    @Test
+    fun `readBytesWithLimit — returns null when the stream exceeds the limit`() {
+        val bytes = FileUtils.readBytesWithLimit(
+            ByteArrayInputStream("hello!".toByteArray()), maxBytes = 5
+        )
+        assertNull(bytes)
+    }
+
+    @Test
+    fun `readBytesWithLimit — empty stream returns empty bytes`() {
+        val bytes = FileUtils.readBytesWithLimit(ByteArrayInputStream(ByteArray(0)), maxBytes = 5)
+        assertNotNull(bytes)
+        assertEquals(0, bytes!!.size)
     }
 
     // ---- input-shape sanity ----

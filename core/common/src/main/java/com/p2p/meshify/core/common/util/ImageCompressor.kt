@@ -37,12 +37,15 @@ object ImageCompressor {
      * @param imageBytes Original image bytes
      * @param maxSize Max dimension (width or height)
      * @param targetSizeKB Target file size in KB (0 = no target)
+     * @param initialQuality Starting WEBP quality (0-100); reduced in steps
+     *        only when needed to meet [targetSizeKB]
      * @return CompressionResult with compressed bytes
      */
     fun compress(
         imageBytes: ByteArray,
         maxSize: Int = 1920, // Full HD width
-        targetSizeKB: Int = 500 // Target 500KB
+        targetSizeKB: Int = 500, // Target 500KB
+        initialQuality: Int = 85
     ): CompressionResult {
         // Decode bitmap bounds
         val options = BitmapFactory.Options().apply {
@@ -80,8 +83,8 @@ object ImageCompressor {
             
             outputStream = ByteArrayOutputStream(initialBufferSize)
 
-            // First pass: compress with 85% quality
-            var quality = 85
+            // First pass: compress with the requested starting quality
+            var quality = initialQuality.coerceIn(0, 100)
             orientedBitmap.compress(Bitmap.CompressFormat.WEBP, quality, outputStream)
 
             // Second pass: reduce quality if needed to meet target size
@@ -131,13 +134,20 @@ object ImageCompressor {
     
     /**
      * Quick compress without target size.
+     *
+     * @param quality WEBP quality (0-100) used as the starting quality.
      */
     fun compressQuick(
         imageBytes: ByteArray,
         maxSize: Int = 1280, // HD width
         quality: Int = 80
     ): CompressionResult {
-        return compress(imageBytes, maxSize, 0)
+        return compress(
+            imageBytes = imageBytes,
+            maxSize = maxSize,
+            targetSizeKB = 0,
+            initialQuality = quality.coerceIn(0, 100)
+        )
     }
     
     /**
@@ -155,6 +165,34 @@ object ImageCompressor {
     }
     
     /**
+     * Build the correcting matrix for an EXIF orientation value, or null
+     * when the bitmap needs no correction (normal, undefined, or unknown).
+     *
+     * TRANSPOSE and TRANSVERSE combine a horizontal flip with a rotation in
+     * the direction the EXIF specification defines for each value.
+     */
+    internal fun orientationMatrix(orientation: Int): Matrix? {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return null
+        }
+        return matrix
+    }
+
+    /**
      * Fix image orientation from EXIF.
      */
     private fun fixOrientation(bitmap: Bitmap, imageBytes: ByteArray): Bitmap {
@@ -164,17 +202,9 @@ object ImageCompressor {
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_NORMAL
             )
-            
-            val matrix = Matrix()
-            when (orientation) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
-                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
-                else -> return bitmap
-            }
-            
+
+            val matrix = orientationMatrix(orientation) ?: return bitmap
+
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         } catch (e: Exception) {
             Logger.e("ImageCompressor -> Rotation failed", e)

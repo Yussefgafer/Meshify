@@ -61,28 +61,36 @@ class RateLimiter(
     /**
      * Cleanup old timestamps and enforce max identifiers limit.
      * Called periodically to prevent memory exhaustion.
+     *
+     * Eviction happens under the list lock and re-checks both emptiness and
+     * mapping identity before map `remove(key, list)` with the exact list
+     * instance, so a request recorded concurrently with cleanup is never
+     * discarded together with the snapshotted empty list.
+     *
+     * @param onBeforeEmptyEviction Test seam invoked under the list lock after
+     *   the list becomes empty and before the identity-safe removal re-check.
      */
-    private fun cleanup() {
-        val now = System.currentTimeMillis()
-        val windowStart = now - windowMs
+    internal fun cleanup(
+        nowMs: Long = System.currentTimeMillis(),
+        onBeforeEmptyEviction: () -> Unit = {}
+    ) {
+        val windowStart = nowMs - windowMs
 
-        // FIX: Use snapshot iteration to avoid concurrent modification issues
-        // First, clean up expired timestamps from each list
-        val keysToRemove = mutableListOf<String>()
         timestamps.forEach { (key, requestTimestamps) ->
             synchronized(requestTimestamps) {
                 requestTimestamps.removeAll { it < windowStart }
                 if (requestTimestamps.isEmpty()) {
-                    keysToRemove.add(key)
+                    onBeforeEmptyEviction()
+                    if (requestTimestamps.isEmpty() && timestamps[key] === requestTimestamps) {
+                        timestamps.remove(key, requestTimestamps)
+                    }
                 }
             }
         }
-        // Remove empty entries after iteration
-        keysToRemove.forEach { timestamps.remove(it) }
 
         // Enforce max identifiers limit - remove oldest entries if exceeded
         if (timestamps.size > maxIdentifiers) {
-            // FIX: Create a snapshot to avoid holding the map lock during sort
+            // Create a snapshot to avoid holding the map lock during sort
             val snapshot = timestamps.entries.toList()
             val oldestEntries = snapshot
                 .sortedBy { entry ->
@@ -91,7 +99,13 @@ class RateLimiter(
                     }
                 }
                 .take(timestamps.size - maxIdentifiers)
-            oldestEntries.forEach { timestamps.remove(it.key) }
+            oldestEntries.forEach { (key, list) ->
+                synchronized(list) {
+                    if (timestamps[key] === list) {
+                        timestamps.remove(key, list)
+                    }
+                }
+            }
         }
     }
 
@@ -105,22 +119,33 @@ class RateLimiter(
         val now = System.currentTimeMillis()
         val windowStart = now - windowMs
 
-        // Get or create timestamp list for this identifier
-        val requestTimestamps = timestamps.getOrPut(identifier) { mutableListOf() }
+        while (true) {
+            // Get or create timestamp list for this identifier
+            val requestTimestamps = timestamps.getOrPut(identifier) { mutableListOf() }
 
-        // Synchronize on the list to prevent concurrent modification
-        synchronized(requestTimestamps) {
-            // Remove timestamps outside the current window
-            requestTimestamps.removeAll { it < windowStart }
+            var retryWithMappedList = false
+            var allowed = false
+            // Synchronize on the list to prevent concurrent modification
+            synchronized(requestTimestamps) {
+                if (timestamps[identifier] !== requestTimestamps) {
+                    // Cleanup evicted this list after getOrPut returned it.
+                    // Recording into the orphaned list would lose the
+                    // request, so retry with the currently mapped list.
+                    retryWithMappedList = true
+                } else {
+                    // Remove timestamps outside the current window
+                    requestTimestamps.removeAll { it < windowStart }
 
-            // Check if we're at the limit
-            if (requestTimestamps.size >= maxRequests) {
-                return false
+                    // Check if we're at the limit, otherwise record
+                    if (requestTimestamps.size < maxRequests) {
+                        requestTimestamps.add(now)
+                        allowed = true
+                    }
+                }
             }
-
-            // Record this request
-            requestTimestamps.add(now)
-            return true
+            if (!retryWithMappedList) {
+                return allowed
+            }
         }
     }
 
@@ -137,6 +162,9 @@ class RateLimiter(
         val requestTimestamps = timestamps[identifier] ?: return maxRequests
 
         synchronized(requestTimestamps) {
+            // The mapping may have been evicted (and replaced) after the
+            // lookup above; an orphaned list no longer counts.
+            if (timestamps[identifier] !== requestTimestamps) return maxRequests
             val validTimestamps = requestTimestamps.filter { it >= windowStart }
             return maxRequests - validTimestamps.size
         }
