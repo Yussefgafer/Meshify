@@ -6,6 +6,7 @@ import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.data.repository.ChatRepositoryImpl
 import com.p2p.meshify.core.util.Logger
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,9 +122,21 @@ class RecentChatsViewModel
             viewModelScope.launch {
                 try {
                     chatRepository.deleteChat(peerId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Logger.e("RecentChatsViewModel -> Failed to delete chat", e)
+                    _uiState.update { it.copy(deleteFailureCount = it.deleteFailureCount + 1) }
                 }
+            }
+        }
+
+        /**
+         * Clear the delete-failure signal after the screen has shown it.
+         */
+        fun clearDeleteError(shownCount: Int) {
+            _uiState.update {
+                if (it.deleteFailureCount == shownCount) it.copy(deleteFailureCount = 0) else it
             }
         }
 
@@ -142,7 +155,15 @@ class RecentChatsViewModel
          */
         fun markChatAsRead(peerId: String) {
             viewModelScope.launch {
-                chatRepository.markChatAsRead(peerId)
+                try {
+                    chatRepository.markChatAsRead(peerId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Best-effort: opening a chat must never crash on a failed
+                    // badge clear, matching ChatViewModel.observeMessageWindow.
+                    Logger.e("RecentChatsViewModel -> Failed to mark chat as read", e)
+                }
             }
         }
     }

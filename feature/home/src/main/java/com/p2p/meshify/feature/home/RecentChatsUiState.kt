@@ -14,4 +14,10 @@ data class RecentChatsUiState(
     val peerAvatarRevisions: Map<String, Long> = emptyMap(),
     val isLoading: Boolean = true,
     val error: String? = null,
+    /**
+     * Monotonic count of failed chat deletions. Each failure emits a new value
+     * so a second failure while a snackbar is still showing is not collapsed;
+     * the screen clears it via `clearDeleteError` after showing the message.
+     */
+    val deleteFailureCount: Int = 0,
 )

@@ -73,12 +73,25 @@ fun RecentChatsScreen(
     // One settings read for the whole list, not one per avatar row.
     val reducedMotion = rememberReducedMotion()
 
+    // A failed deletion leaves the chat in the list; say so instead of
+    // letting the closed confirmation dialog look like a success.
+    val snackbarHostState = remember { SnackbarHostState() }
+    val deleteFailedMessage = stringResource(R.string.home_delete_failed)
+    LaunchedEffect(uiState.deleteFailureCount) {
+        val shownCount = uiState.deleteFailureCount
+        if (shownCount > 0) {
+            snackbarHostState.showSnackbar(deleteFailedMessage)
+            viewModel.clearDeleteError(shownCount)
+        }
+    }
+
     // Track swipe state for magnetic neighbor effect
     var swipingIndex by remember { mutableIntStateOf(-1) }
     var swipeProgress by remember { mutableFloatStateOf(0f) }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             LargeFlexibleTopAppBar(
                 title = {

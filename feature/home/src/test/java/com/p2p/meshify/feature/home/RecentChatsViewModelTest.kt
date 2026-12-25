@@ -9,6 +9,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -44,8 +46,10 @@ import org.junit.Test
  *   - init loads all chats (after the 300ms search debounce) and flips isLoading off.
  *   - debounced `updateSearchQuery` collapses intermediate keystrokes and finally
  *     routes to `searchChats(latest)` (flatMapLatest).
- *   - `deleteChat` delegates to the repository.
- *   - `markChatAsRead` delegates to the repository.
+ *   - `deleteChat` delegates to the repository; a repository failure sets
+ *     `deleteFailed` (and cancellation does not).
+ *   - `markChatAsRead` delegates to the repository; a repository failure is
+ *     logged and swallowed instead of crashing.
  *   - `onlinePeers` collector mirrors the repository flow into uiState.
  *
  * Limitations:
@@ -177,6 +181,110 @@ class RecentChatsViewModelTest {
             runCurrent()
 
             coVerify(exactly = 1) { repository.markChatAsRead("p1") }
+        }
+
+    @Test
+    fun `deleteChat — repository failure increments deleteFailureCount and keeps the chat list`() =
+        runTest {
+            coEvery { repository.deleteChat("p1") } throws RuntimeException("db down")
+            allChatsFlow.value = listOf(chat("p1"))
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.deleteChat("p1")
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.deleteChat("p1") }
+            assertEquals(1, vm.uiState.value.deleteFailureCount)
+            // The failure is a transient signal, not the full-screen load error,
+            // and the undeleted chat stays in the list.
+            assertNull(vm.uiState.value.error)
+            assertEquals(listOf("p1"), vm.uiState.value.chats.map { it.peerId })
+
+            vm.clearDeleteError(1)
+            assertEquals(0, vm.uiState.value.deleteFailureCount)
+        }
+
+    @Test
+    fun `clearDeleteError — ignores a stale shown count`() =
+        runTest {
+            coEvery { repository.deleteChat(any()) } throws RuntimeException("db down")
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.deleteChat("p1")
+            runCurrent()
+            vm.deleteChat("p2")
+            runCurrent()
+            assertEquals(2, vm.uiState.value.deleteFailureCount)
+
+            vm.clearDeleteError(1)
+            assertEquals(2, vm.uiState.value.deleteFailureCount)
+            vm.clearDeleteError(2)
+            assertEquals(0, vm.uiState.value.deleteFailureCount)
+        }
+
+    @Test
+    fun `deleteChat — repeated failures each emit a distinct signal`() =
+        runTest {
+            coEvery { repository.deleteChat(any()) } throws RuntimeException("db down")
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.deleteChat("p1")
+            runCurrent()
+            assertEquals(1, vm.uiState.value.deleteFailureCount)
+            vm.deleteChat("p2")
+            runCurrent()
+            assertEquals(2, vm.uiState.value.deleteFailureCount)
+        }
+
+    @Test
+    fun `deleteChat — cancellation does not surface a delete failure`() =
+        runTest {
+            coEvery { repository.deleteChat("p1") } throws CancellationException("cancelled")
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.deleteChat("p1")
+            runCurrent()
+
+            assertEquals(0, vm.uiState.value.deleteFailureCount)
+        }
+
+    @Test
+    fun `markChatAsRead — repository failure does not crash`() =
+        runTest {
+            coEvery { repository.markChatAsRead("p1") } throws RuntimeException("db down")
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.markChatAsRead("p1")
+            runCurrent()
+
+            coVerify(exactly = 1) { repository.markChatAsRead("p1") }
+            assertNull(vm.uiState.value.error)
+            assertEquals(0, vm.uiState.value.deleteFailureCount)
+        }
+
+    @Test
+    fun `markChatAsRead — cancellation propagates without touching state`() =
+        runTest {
+            coEvery { repository.markChatAsRead("p1") } throws CancellationException("cancelled")
+            val vm = newVm()
+            advanceTimeBy(350L)
+            runCurrent()
+
+            vm.markChatAsRead("p1")
+            runCurrent()
+
+            assertNull(vm.uiState.value.error)
+            assertEquals(0, vm.uiState.value.deleteFailureCount)
         }
 
     @Test

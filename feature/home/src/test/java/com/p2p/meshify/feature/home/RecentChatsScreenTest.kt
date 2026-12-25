@@ -32,6 +32,7 @@ class RecentChatsScreenTest {
         val onlineFlow = MutableStateFlow(emptySet<String>())
         every { repo.getAllChats() } returns chatsFlow
         every { repo.onlinePeers } returns onlineFlow
+        every { repo.peerAvatarHashes } returns MutableStateFlow(emptyMap())
         every { repo.searchChats(any()) } returns chatsFlow
         val vm = RecentChatsViewModel(repo)
         injectHomeState(vm, "_uiState", initial)
@@ -124,6 +125,20 @@ class RecentChatsScreenTest {
         val vm = fakeVm(RecentChatsUiState(isLoading=false, chats=chats))
         compose.setContent { DxTestTheme2 { RecentChatsScreen(viewModel=vm, onChatClick={}, onDiscoverClick={}, onSettingsClick={}) } }
         compose.onNodeWithText("Recent Chats").assertIsDisplayed()
+    }
+
+    @Test fun `delete failure shows localized snackbar and clears the signal`() {
+        val vm = fakeVm(RecentChatsUiState(isLoading=false, chats=emptyList(), deleteFailureCount=1))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { DxTestTheme2 { RecentChatsScreen(viewModel=vm, onChatClick={}, onDiscoverClick={}, onSettingsClick={}) } }
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText("Couldn't delete conversation").assertIsDisplayed()
+
+        compose.mainClock.advanceTimeBy(10_000)
+        dispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+        compose.mainClock.advanceTimeBy(100)
+        assert(vm.uiState.value.deleteFailureCount == 0)
+        compose.mainClock.autoAdvance = true
     }
 
     @Test fun `row click triggers navigation and markRead`() {

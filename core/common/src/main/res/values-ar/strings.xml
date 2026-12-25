@@ -251,6 +251,7 @@
     <string name="home_loading_desc">جارٍ تحميل المحادثات</string>
     <string name="home_error_title">فشل التحميل</string>
     <string name="home_error_retry">إعادة المحاولة</string>
+    <string name="home_delete_failed">تعذّر حذف المحادثة</string>
 
     <!-- MD3E Settings - Shape Morphing -->
     <string name="settings_shape_style">تشكيل الأشكال</string>

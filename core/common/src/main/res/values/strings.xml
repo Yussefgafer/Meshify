@@ -227,6 +227,7 @@
     <!-- Home Screen - Delete Dialog -->
     <string name="home_dialog_delete_title">Delete Conversation</string>
     <string name="home_dialog_delete_text">Are you sure you want to delete the conversation with %s?</string>
+    <string name="home_delete_failed">Couldn\'t delete conversation</string>
     
     <!-- Home Screen - Empty State -->
     <string name="home_empty_state_desc">Tap the + button to discover nearby devices</string>
