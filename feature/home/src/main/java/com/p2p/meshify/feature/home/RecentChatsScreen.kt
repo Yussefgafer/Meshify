@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.config.AppConfig
 import com.p2p.meshify.core.data.local.entity.ChatEntity
 import com.p2p.meshify.core.ui.components.DeleteConfirmationDialog
 import com.p2p.meshify.core.ui.components.ItemPosition
@@ -198,12 +199,15 @@ fun RecentChatsScreen(
                             index = index,
                             swipingIndex = swipingIndex,
                             swipeProgress = swipeProgress,
+                            reducedMotion = reducedMotion,
                         ) {
                             PhysicsSwipeToDelete(
                                 onDelete = { chatToDelete = chat },
                                 position = position,
-                                groupCornerRadius = 28.dp,
+                                groupCornerRadius = AppConfig.SettingsUi.CONNECTED_OUTER_RADIUS_DP.dp,
+                                itemCornerRadius = AppConfig.SettingsUi.CONNECTED_INNER_RADIUS_DP.dp,
                                 itemIndex = index,
+                                reducedMotion = reducedMotion,
                                 onSwipeProgress = { idx, progress ->
                                     swipingIndex = idx
                                     swipeProgress = progress

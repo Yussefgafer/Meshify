@@ -16,6 +16,7 @@
 - [Fix] Discovery error states are inset once and shown through one channel, peer rows use grouped MD3E press morph, signal strength has a screen-reader label, and missing Wi-Fi or Settings activities show feedback instead of crashing.
 - [Fix] Settings rows follow the grouped-row and press-morph contract, plain circle containers are replaced, blank display names surface validation feedback, and the transport selector has an accurate title with live BLE status.
 - [Fix] The onboarding skip-confirmation dialog uses the shared dialog component, its test asserts the actual button label, and test fakes report the current app version.
+- [Fix] Hidden swipe actions are absent from accessibility semantics, disabled switch rows are not clickable, seed-color swatches are labeled radio buttons, the full-image viewer uses a localized description, warnings go through Logger, and core UI containers use DxShape.Full with reduced-motion-aware swipe transitions.
 - [Test] Added Hilt instrumentation wiring and shared on-device test helpers.
 - [Test] Added on-device Keystore failure, process-death, screen-lock, and reply-key tests.
 - [Test] Added on-device Room migrations, pagination measurements, and process-kill persistence tests.

@@ -28,6 +28,16 @@
     <string name="dialog_selected">Selected</string>
     <string name="settings_avatar">User Avatar</string>
 
+    <!-- Seed color choices -->
+    <string name="seed_color_teal">Teal</string>
+    <string name="seed_color_purple">Purple</string>
+    <string name="seed_color_green">Green</string>
+    <string name="seed_color_red">Red</string>
+    <string name="seed_color_amber">Amber</string>
+    <string name="seed_color_blue">Blue</string>
+    <string name="seed_color_pink">Pink</string>
+    <string name="seed_color_neutral">Neutral</string>
+
     <!-- Messages -->
     <string name="message_image">Message Image</string>
     <string name="message_status">Message Status</string>

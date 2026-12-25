@@ -1,17 +1,28 @@
 package com.p2p.meshify.core.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import com.p2p.meshify.core.ui.components.DeleteConfirmationDialog
 import com.p2p.meshify.core.ui.components.FullImageViewer
 import com.p2p.meshify.core.ui.components.MeshifySelectionDialog
 import com.p2p.meshify.core.ui.components.MeshifyTextInputDialog
 import com.p2p.meshify.core.ui.components.SeedColorPickerGrid
 import com.p2p.meshify.core.ui.components.ThemeSelectionBottomSheet
+import com.p2p.meshify.core.ui.theme.ColorPresetPurple
+import com.p2p.meshify.core.ui.theme.ColorPresetTeal
 import com.p2p.meshify.domain.repository.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -144,6 +155,48 @@ class MeshifyKitDialogsTest {
             DxTestTheme(dynamicColor=false) {
                 FullImageViewer(imagePath="/fake/path.jpg", onDismiss={})
             }
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar")
+    fun `FullImageViewer uses localized content description`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                FullImageViewer(imagePath="/fake/path.jpg", onDismiss={})
+            }
+        }
+        rule.onNodeWithContentDescription("الصورة الكاملة").assertExists()
+    }
+
+    @Test fun `SeedColorPickerGrid marks selected swatch and selects on click`() {
+        var selected: Color? = null
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                SeedColorPickerGrid(selectedColor = ColorPresetTeal, onColorSelected = { selected = it })
+            }
+        }
+        rule.onNodeWithContentDescription("Teal").assertIsSelected()
+        assertEquals(
+            Role.RadioButton,
+            rule.onNodeWithContentDescription("Teal").fetchSemanticsNode().config[SemanticsProperties.Role]
+        )
+        rule.onNodeWithContentDescription("Purple").assertIsNotSelected()
+
+        rule.onNodeWithContentDescription("Purple").performClick()
+        assertEquals(ColorPresetPurple, selected)
+    }
+
+    @Test fun `SeedColorPickerGrid wraps in compact width`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                Box(Modifier.width(200.dp)) {
+                    SeedColorPickerGrid(selectedColor = Color.Red, onColorSelected = {})
+                }
+            }
+        }
+        listOf("Teal", "Purple", "Green", "Red", "Amber", "Blue", "Pink", "Neutral").forEach { label ->
+            rule.onNodeWithContentDescription(label).assertIsDisplayed()
         }
     }
 }

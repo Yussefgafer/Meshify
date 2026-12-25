@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -38,6 +37,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.p2p.meshify.core.common.R
+import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
 import com.p2p.meshify.core.ui.model.StagedAttachment
 import com.p2p.meshify.domain.model.MessageType
 
@@ -149,7 +149,7 @@ private fun StagedMediaThumbnail(
                 .align(Alignment.TopEnd)
                 .padding(4.dp)
                 .size(20.dp)
-                .clip(CircleShape)
+                .clip(DxShape.Full)
                 .background(MaterialTheme.colorScheme.error.copy(alpha = removeBackgroundAlpha))
                 .semantics(mergeDescendants = true) { contentDescription = removeDescription }
                 .clickable(enabled = removeEnabled) { onRemoveClick(attachment.id) },
@@ -169,7 +169,7 @@ private fun StagedMediaThumbnail(
                 .align(Alignment.BottomStart)
                 .padding(4.dp)
                 .size(18.dp)
-                .clip(CircleShape)
+                .clip(DxShape.Full)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {

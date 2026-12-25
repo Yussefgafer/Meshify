@@ -1,5 +1,8 @@
 package com.p2p.meshify.core.ui
 
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +19,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +33,7 @@ import com.p2p.meshify.core.ui.components.ItemPosition
 import com.p2p.meshify.core.ui.components.MagneticChatItem
 import com.p2p.meshify.core.ui.components.PhysicsSwipeToDelete
 import com.p2p.meshify.core.ui.components.clampedSwipeCornerRadiusPx
+import com.p2p.meshify.core.ui.components.swipeAnimationSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -162,6 +167,76 @@ class PhysicsSwipeTest {
             }
         }
         rule.onNodeWithText("NoDelete").assertIsDisplayed()
+    }
+
+    @Test fun `hidden swipe actions are absent from semantics at rest`() {
+        setSwipeRowContent(LayoutDirection.Ltr)
+
+        rule.onNodeWithContentDescription("Delete").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Close").assertDoesNotExist()
+    }
+
+    @Test fun `revealed swipe actions are enabled after swipe`() {
+        setSwipeRowContent(LayoutDirection.Ltr)
+
+        dragRow(-0.4f)
+
+        rule.onNodeWithContentDescription("Delete").assertIsEnabled()
+        rule.onNodeWithContentDescription("Close").assertIsEnabled()
+    }
+
+    @Test fun `reduced motion selects snap spec and full motion keeps spring`() {
+        assertTrue(
+            swipeAnimationSpec(reducedMotion = true, springSpec = spring(0.6f)) is SnapSpec<*>,
+        )
+        assertTrue(
+            swipeAnimationSpec(reducedMotion = false, springSpec = spring(0.6f)) is SpringSpec<*>,
+        )
+    }
+
+    @Test fun `reduced motion magnetic shift applies without spring frames`() {
+        val progress = mutableStateOf(0f)
+        val neighborClicked = mutableStateOf(false)
+        rule.setContent {
+            DxTestTheme(dynamicColor = false) {
+                MagneticChatItem(
+                    index = 1,
+                    swipingIndex = 0,
+                    swipeProgress = progress.value,
+                    reducedMotion = true,
+                ) {
+                    Box(
+                        Modifier
+                            .width(80.dp)
+                            .height(48.dp)
+                            .clickable { neighborClicked.value = true },
+                    ) {
+                        Text("Neighbor")
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText("Neighbor").assertIsDisplayed()
+        val restingBounds = neighborBounds()
+
+        rule.mainClock.autoAdvance = false
+        rule.runOnIdle { progress.value = 1f }
+        // Only enough frames for a snap to land; a spring would still be near rest.
+        // Keep the clock manual so a spring cannot settle before the tap hit-test.
+        repeat(3) {
+            rule.mainClock.advanceTimeByFrame()
+            rule.runOnIdle {}
+        }
+        // The full -12px snap moves the 80px row to [-12, 68]: a tap near the
+        // old left edge hits the shifted row, while a tap near the old right
+        // edge misses. A spring that has not settled still covers the right edge.
+        val hitLeft = tapHitsNeighbor(restingBounds.left - 6f, restingBounds.center.y, neighborClicked)
+        val hitRight = tapHitsNeighbor(restingBounds.right - 6f, restingBounds.center.y, neighborClicked)
+        assertTrue(
+            "reduced-motion magnetic neighbor should snap left immediately (hitLeft=$hitLeft, hitRight=$hitRight)",
+            hitLeft && !hitRight
+        )
+        rule.mainClock.autoAdvance = true
     }
 
     @Test fun `RTL rightward swipe moves row right reveals actions and close resets it`() {

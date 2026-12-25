@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -31,10 +32,12 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.p2p.meshify.core.common.R
 import com.p2p.meshify.core.config.AppConfig
+import com.p2p.meshify.core.ui.R as UiR
 import com.p2p.meshify.core.ui.designsystem.components.DxSettingsRowPosition
 import com.p2p.meshify.core.ui.designsystem.components.connectedRowShape
 import com.p2p.meshify.core.ui.designsystem.components.DxPolygonShape
 import com.p2p.meshify.core.ui.designsystem.foundation.DxShape
+import com.p2p.meshify.core.ui.designsystem.foundation.DxSpacing
 import com.p2p.meshify.core.ui.hooks.HapticPattern
 import com.p2p.meshify.core.ui.hooks.LocalPremiumHaptics
 import com.p2p.meshify.core.ui.theme.ColorPresetAmber
@@ -84,7 +87,7 @@ fun FullImageViewer(imagePath: String, onDismiss: () -> Unit) {
                 .data(File(imagePath))
                 .crossfade(true)
                 .build(),
-            contentDescription = "Full Image",
+            contentDescription = stringResource(R.string.full_image_desc),
             modifier = Modifier.fillMaxWidth(),
             contentScale = ContentScale.Fit
         )
@@ -398,30 +401,35 @@ fun ThemeSelectionBottomSheet(
 }
 
 /**
- * Enhanced color picker grid for seed color selection.
+ * Enhanced color picker grid for seed color selection. Swatches wrap onto
+ * extra rows in compact widths instead of clipping, and each swatch is a
+ * labeled radio button so the selection is announced to assistive tech.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SeedColorPickerGrid(
     selectedColor: Color,
     onColorSelected: (Color) -> Unit
 ) {
-    val colors = listOf(
-        ColorPresetTeal,
-        ColorPresetPurple,
-        ColorPresetGreen,
-        ColorPresetRed,
-        ColorPresetAmber,
-        ColorPresetBlue,
-        ColorPresetPink,
-        ColorPresetNeutral
+    val presets: List<Pair<Color, Int>> = listOf(
+        ColorPresetTeal to UiR.string.seed_color_teal,
+        ColorPresetPurple to UiR.string.seed_color_purple,
+        ColorPresetGreen to UiR.string.seed_color_green,
+        ColorPresetRed to UiR.string.seed_color_red,
+        ColorPresetAmber to UiR.string.seed_color_amber,
+        ColorPresetBlue to UiR.string.seed_color_blue,
+        ColorPresetPink to UiR.string.seed_color_pink,
+        ColorPresetNeutral to UiR.string.seed_color_neutral
     )
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalArrangement = Arrangement.spacedBy(DxSpacing.Sm)
     ) {
-        colors.forEach { color ->
+        presets.forEach { (color, labelRes) ->
             val isSelected = selectedColor == color
+            val label = stringResource(labelRes)
             Box(
                 modifier = Modifier
                     .size(AppConfig.SettingsUi.SWATCH_SIZE_DP.dp)
@@ -442,7 +450,12 @@ fun SeedColorPickerGrid(
                             )
                         }
                     )
-                    .clickable { onColorSelected(color) }
+                    .semantics { contentDescription = label }
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onColorSelected(color) }
+                    )
             )
         }
     }

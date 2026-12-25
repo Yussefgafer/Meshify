@@ -4,7 +4,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -14,6 +13,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.p2p.meshify.core.util.Logger
 import com.p2p.meshify.domain.repository.ISettingsRepository
 
 /**
@@ -49,11 +49,11 @@ open class PremiumHaptics(
                 hapticFeedback.performHapticFeedback(fallback)
             }
         } catch (e: Exception) {
-            Log.w("PremiumHaptics", "Vibration failed, using fallback", e)
+            Logger.e("Vibration failed, using fallback: ${e.message}", e, "PremiumHaptics")
             try {
                 hapticFeedback.performHapticFeedback(fallback)
             } catch (e2: Exception) {
-                Log.w("PremiumHaptics", "Fallback haptic also failed", e2)
+                Logger.e("Fallback haptic also failed: ${e2.message}", e2, "PremiumHaptics")
             }
         }
     }
@@ -228,7 +228,7 @@ fun rememberPremiumHaptics(settingsRepository: ISettingsRepository): PremiumHapt
                 context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as Vibrator
             }
         } catch (e: Exception) {
-            Log.w("PremiumHaptics", "Failed to get vibrator service", e)
+            Logger.e("Failed to get vibrator service: ${e.message}", e, "PremiumHaptics")
             null
         }
     }

@@ -15,6 +15,16 @@
     <string name="permission_check">موافق</string>
     <string name="permission_all_set">كل شيء جاهز</string>
 
+    <!-- Seed color choices -->
+    <string name="seed_color_teal">تركوازي</string>
+    <string name="seed_color_purple">بنفسجي</string>
+    <string name="seed_color_green">أخضر</string>
+    <string name="seed_color_red">أحمر</string>
+    <string name="seed_color_amber">كهرماني</string>
+    <string name="seed_color_blue">أزرق</string>
+    <string name="seed_color_pink">وردي</string>
+    <string name="seed_color_neutral">محايد</string>
+
     <string name="message_image">صورة الرسالة</string>
     <string name="message_status">حالة الرسالة</string>
     <string name="message_reaction">تفاعل</string>

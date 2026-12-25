@@ -73,16 +73,15 @@ fun DxSwitchSettingItem(
         modifier = modifier
             .fillMaxWidth()
             .scale(scale)
-            .clip(rememberPressedRowShape(position, isPressed))
+            .clip(rememberPressedRowShape(position, isPressed && enabled))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null
             ) {
-                if (enabled) {
-                    haptics.perform(HapticPattern.Tick)
-                    onCheckedChange(!checked)
-                }
+                haptics.perform(HapticPattern.Tick)
+                onCheckedChange(!checked)
             }
             .padding(
                 horizontal = AppConfig.SettingsUi.ROW_PADDING_H_DP.dp,

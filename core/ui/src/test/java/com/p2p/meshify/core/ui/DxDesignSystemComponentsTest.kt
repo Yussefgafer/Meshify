@@ -5,7 +5,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -75,6 +77,22 @@ class DxDesignSystemComponentsTest {
         }
         rule.onNodeWithText("Vibrate").performClick()
         assert(!fired)
+    }
+
+    @Test fun `DxSwitch disabled exposes no click action`() {
+        rule.setContent {
+            DxTestTheme(dynamicColor=false) {
+                DxSwitchSettingItem(icon=Icons.Default.Settings, title="Vibrate", subtitle="Off when disabled", checked=true, enabled=false, onCheckedChange={})
+            }
+        }
+        rule.onNodeWithText("Vibrate").assertIsDisplayed()
+        // Compose keeps OnClick actions defined but disabled, so neither the
+        // row clickable nor the switch toggleable may remain enabled targets.
+        val clickNodes = rule.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue(
+            "disabled rows must not expose enabled click targets",
+            clickNodes.isNotEmpty() && clickNodes.all { SemanticsProperties.Disabled in it.config }
+        )
     }
 
     @Test fun `DxSettingsDivider renders without crash`() {
